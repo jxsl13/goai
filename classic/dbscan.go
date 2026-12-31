@@ -273,29 +273,43 @@ func (m *DBSCAN) fitLine(x [][]float64, labels []int) bool {
 	return true
 }
 
+type radiusSearch func(i int, masks []uint64, dst []int) []int
+
 func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 	n := len(x)
 	eps2 := m.cfg.eps * m.cfg.eps
-	var packed *packedKNN
-	if m.cfg.metric == DBSCANEuclidean && eps2 > 0 && !math.IsInf(eps2, 1) {
-		packed = newPackedIndex(x)
-		if packed != nil && m.packedDense(packed, labels, eps2) {
-			return
-		}
-	}
-	if n >= 256 && len(x[0]) == 2 {
+	d := len(x[0])
+	if n >= 256 && d == 2 {
 		if grid := newPlaneGrid(x, m.cfg.eps); grid != nil {
 			grid.fit(x, m, labels, eps2)
 			return
 		}
 	}
-	var tree *ballTree
-	if packed == nil {
-		tree = buildBallTree(x, ballMetricOfDBSCAN(m.cfg.metric))
+	// Keep packed adjacency for moderately sized, high-dimensional
+	// data. Otherwise check for dense neighborhoods before encoding.
+	var packed *packedKNN
+	var manhattan radiusSearch
+	canPack := m.cfg.metric == DBSCANEuclidean && eps2 > 0 && !math.IsInf(eps2, 1)
+	if canPack && d >= 16 && n <= 8192 {
+		packed = newPackedIndex(x)
+		if packed != nil && m.packedDense(packed, labels, eps2) {
+			return
+		}
 	}
-	if n >= 256 && (tree != nil || n > 8192) && m.denseSample(x, eps2) {
-		m.fitTree(tree, x, labels, eps2)
-		return
+	if packed == nil && n >= 256 {
+		if m.denseSample(x, eps2) {
+			m.fitTree(nil, x, labels, eps2)
+			return
+		}
+		if canPack && (d < 16 || n > 8192) {
+			packed = newPackedIndex(x)
+		} else if m.cfg.metric == DBSCANManhattan && n <= 65536 {
+			manhattan = newManhattanRadius(x, m.cfg.eps)
+		}
+	}
+	var tree *ballTree
+	if packed == nil && manhattan == nil {
+		tree = buildBallTree(x, ballMetricOfDBSCAN(m.cfg.metric))
 	}
 	var overflow atomic.Bool
 	neighbors := make([][]int, n)
@@ -307,7 +321,7 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 	neigh := func(lo, hi int) {
 		var buf []int
 		var masks []uint64
-		if packed != nil {
+		if packed != nil || manhattan != nil {
 			masks = make([]uint64, (n+knnTile-1)/knnTile)
 		}
 		// Core neighbourhoods are carved from a per-goroutine SLAB rather than allocated one at a
@@ -327,6 +341,8 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 		for i := lo; i < hi; i++ {
 			if packed != nil {
 				buf, _ = packed.radiusCandidates(x[i], m.cfg.eps, eps2, masks, buf[:0], 0)
+			} else if manhattan != nil {
+				buf = manhattan(i, masks, buf[:0])
 			} else if tree != nil {
 				buf = tree.searchRadius(tree.root, x[i], m.cfg.eps, eps2, buf[:0])
 			} else {

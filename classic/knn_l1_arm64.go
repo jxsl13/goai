@@ -79,3 +79,17 @@ func newManhattanSearch(x [][]float64, cfg knnConfig) knnSearch {
 		return h.ranked()
 	}
 }
+
+func manhattanTiles(codes []byte, order []int, d int, limit uint64) func(int, int, []uint64) {
+	tiles := (len(order) + knnTile - 1) / knnTile
+	packed := make([]byte, tiles*knnTile*d)
+	for k, i := range order {
+		start := k/knnTile*knnTile*d + k%knnTile
+		for j, b := range codes[i*d : (i+1)*d] {
+			packed[start+j*knnTile] = b
+		}
+	}
+	return func(i, start int, masks []uint64) {
+		knnL1Masks(&masks[0], &packed[start*knnTile*d], &codes[i*d], d, len(masks), limit)
+	}
+}

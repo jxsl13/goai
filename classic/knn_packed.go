@@ -60,7 +60,13 @@ func knnMinPackedFeatures(n int) int {
 
 // Radius queries in DBSCAN have a different crossover.
 func newPackedIndex(x [][]float64) *packedKNN {
-	return buildPackedIndex(x, 16)
+	// For larger data sets, a narrow tree query can skip more
+	// work than even a projected scan of low-dimensional tiles.
+	minFeatures := 4
+	if len(x) > 8192 {
+		minFeatures = knnMinPackedFeatures(len(x))
+	}
+	return buildPackedIndex(x, minFeatures)
 }
 
 func buildPackedIndex(x [][]float64, minFeatures int) *packedKNN {

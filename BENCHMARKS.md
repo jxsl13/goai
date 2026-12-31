@@ -1289,12 +1289,16 @@ scikit-learn's final reassignment.
 
 ### DBSCAN neighborhood search
 
-On M2 Pro with 12 workers, dense 4096×8 Euclidean clustering took
-1.05 ms in GoAI and 31.57 ms in the fastest tested scikit-learn backend.
-On mixed-density data the same comparison was 11.19 ms versus 12.29 ms.
-With one worker scikit-learn led on mixed and noise inputs. All labels
-and core indices matched on ten fixtures.
-[Backend comparisons, allocation logs and reproduction](internal/benchcompare/leadership/evidence/m2-dbscan-20261231/README.md).
+Streaming dense neighborhoods reduced allocation traffic on a 4096×8
+Euclidean fit from 45.1 MB to 267 KB at 12 workers.
+[Dense search and planar grid measurements](internal/benchcompare/leadership/evidence/m2-dbscan-20261231/README.md).
+
+With packed radius filtering on M2 Pro, the single-worker mixed-density
+fit took 6.67 ms against 24.58 ms for the fastest scikit-learn backend.
+The noise case took 1.39 ms against 18.64 ms. Labels and core indices
+matched for all 21 fixtures across four scikit-learn modes. The sparse
+Manhattan filter traded extra index storage for faster fits.
+[Radius filters, controls and reproduction](internal/benchcompare/leadership/evidence/m2-radius-20261231/README.md).
 
 ## 6. End-to-end training step — vs PyTorch
 
