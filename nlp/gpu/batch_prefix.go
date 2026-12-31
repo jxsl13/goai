@@ -253,7 +253,7 @@ func (s *BatchScheduler) planQueuedPrefix(running []*scheduledBatchRequest) {
 // When each prompt prefix extends the previous one, the longest
 // prefill contains every shorter KV state. Let it run uninterrupted.
 // The next iteration can copy the exact prefix for each sampling row.
-func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest, first, last int) bool {
+func (b *batchIteration) nestedPrompts(running []*scheduledBatchRequest, first, last, header int) bool {
 	order := b.prefixOrder[first:last]
 	if len(order) < 2 {
 		return false
@@ -264,25 +264,81 @@ func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest, fir
 	short := len(running[order[0]].history) - 1
 	// Avoid reshaping first-page forks or delaying a short prompt
 	// for a much longer peer. Full pages are already shared.
-	if short < sharedPromptBlock || short%sharedPromptBlock < 8 || end == short || end-short >= sharedPromptBlock {
+	if short-header < sharedPromptBlock || short%sharedPromptBlock < 8 || end == short || end-short >= sharedPromptBlock {
 		return false
 	}
 	for i, index := range order {
 		r := running[index]
-		if !r.batchPrompt() || r.promptLen != len(r.history) || r.pos != longest.pos || r.pos >= short {
+		if !r.batchPrompt() || r.promptLen != len(r.history) || header == 0 && r.pos != longest.pos || r.pos >= short {
 			return false
 		}
 		if i > 0 && b.prefixShared[first+i] != len(running[order[i-1]].history)-1 {
 			return false
 		}
 	}
-	if !longest.hasOutputSpace() {
+	return longest.hasOutputSpace()
+}
+
+func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest, first, last int) bool {
+	if !b.nestedPrompts(running, first, last, 0) {
+		return b.planHeaderChains(running, first, last)
+	}
+	leader := b.prefixOrder[last-1]
+	for _, i := range b.prefixOrder[first : last-1] {
+		b.prefillWait[i] = true
+	}
+	b.prefillEnd[leader] = len(running[leader].history) - 1
+	return true
+}
+
+// A newly computed header can still connect several nested chains.
+// Fork its full pages to each chain leader. Followers can copy their
+// complete prefix from the leader once its prompt has run.
+func (b *batchIteration) planHeaderChains(running []*scheduledBatchRequest, first, last int) bool {
+	if last-first < 4 {
 		return false
 	}
-	for _, i := range order {
-		b.prefillWait[i] = i != leader
+	header := slices.Min(b.prefixShared[first+1 : last])
+	if header < sharedPromptBlock || header%sharedPromptBlock != 0 {
+		return false
 	}
-	b.prefillEnd[leader] = end
+	var source *scheduledBatchRequest
+	for _, i := range b.prefixOrder[first:last] {
+		r := running[i]
+		if r.pos > header {
+			return false
+		}
+		if r.pos == header {
+			source = r
+		}
+	}
+	if source == nil {
+		return false
+	}
+	// Validate every chain before changing the plan. A bystander
+	// or a blocked leader leaves the ordinary fork planner in charge.
+	lo := first
+	for hi := first + 1; hi <= last; hi++ {
+		if hi < last && b.prefixShared[hi] > header {
+			continue
+		}
+		if !b.nestedPrompts(running, lo, hi, header) {
+			return false
+		}
+		lo = hi
+	}
+	for j := first; j < last; j++ {
+		i := b.prefixOrder[j]
+		if j+1 < last && b.prefixShared[j+1] > header {
+			b.prefillWait[i] = true
+			continue
+		}
+		leader := running[i]
+		b.prefillEnd[i] = len(leader.history) - 1
+		if leader.pos < header {
+			b.prefixCandidates = append(b.prefixCandidates, scheduledPrefixFork{source, leader, header})
+		}
+	}
 	return true
 }
 

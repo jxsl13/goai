@@ -12539,3 +12539,91 @@ parent, revision order with six sweeps per process and
 discard the first sweep for timing. The 25, 41 and 57 token
 controls moved at most 1.1 ms. At 42 tokens the median fell
 from 167.0 to 140.0 ms. All 48 distinct responses matched.
+
+## Nested groups behind a cold header
+
+The [cached header experiment](#nested-groups-behind-a-cached-header)
+started every client at the same restored position. At
+`00eac12aa`, a new 64-token header kept the groups connected
+after the first client computed it. The scheduler could
+repeat the partial page at the end of each shorter prompt.
+
+Once a request holds the common full pages and none has
+advanced beyond them, split the sorted group at the minimum
+adjacent match. Check every chain before changing the plan.
+If all qualify, copy the header to each longest prompt that
+still needs it. The shorter prompts can then reuse their
+complete prefix. A blocked leader, unrelated singleton or
+incomplete chain keeps the ordinary planner.
+
+Prequeue eight clients in two groups. Each group has four
+nested prefixes of lengths L through L+3 after the header.
+Exclude the final sampling token. The minimum work is
+`64 + 2*(L+3)` rows per burst. With Qwen3-4B on a 19-core
+M2 Pro, the parent computed 332, 332 and 460 rows for L of
+56, 80 and 120. The new planner computed 182, 230 and 310.
+
+```sh
+go test -race ./nlp/gpu -run '^TestNestedPrompt' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseNested(Cold|Cached)Header$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDenseNestedColdHeader$' -benchtime=4x
+```
+
+With headers both cold and primed, check each client's
+cached count and compare the next-token distribution with
+independent inference. Use Qwen3-4B and 8B, Phi-4-mini,
+Granite-4.2-3B and Qwen2.5-Coder-7B Q4_K_M. All 400
+greedy decisions agreed. Maximum total variation was
+0.001116.
+
+For HTTP follow the [interleaved prompt protocol](#separate-planning-from-collection)
+with Go 1.27.5. Prime with ID 13 alone. Prepend the first
+64 IDs of the same sequence to each request, replacing
+the first ID with `5000 + 20*r + j` for a new header
+per burst. Time from the earliest send. Visit each length
+twice per process, parent then revision and revision then
+parent. Run llama-server build 10566 with 16 slots, 8192
+unified KV tokens, all layers on GPU and flash attention.
+
+Median milliseconds across 32 bursts per GoAI build and
+16 llama.cpp bursts follow. The first two columns of
+timings measure the first and last client to receive text.
+The final column measures completion of the whole burst.
+
+| Model | Server | Earliest | Last first text | Completion |
+| --- | --- | ---: | ---: | ---: |
+| 4B | Parent | 514.3 | 625.0 | 699.7 |
+| 4B | Revision | 333.7 | 435.8 | 509.5 |
+| 4B | llama.cpp | 1826.7 | 1828.0 | 2057.6 |
+| 8B | Parent | 995.0 | 1014.6 | 1141.9 |
+| 8B | Revision | 568.7 | 690.4 | 822.8 |
+| 8B | llama.cpp | 3370.0 | 3371.1 | 3765.6 |
+
+The llama.cpp server reported no cached tokens. This test
+measures sharing within a burst and says little about
+unrelated requests. The mean number of prompt rows after
+subtracting reported hits and sampling tokens fell from
+310.7 to 228.3 on 4B and 322.3 to 228.6 on 8B.
+
+Repeat with automatic calibration, revision first, 16 bursts
+per build and model. All four processes selected 16 slots
+and F16 KV. Time until all clients saw text fell from 625.5
+to 490.9 ms on 4B and 978.0 to 739.7 ms on 8B. Completion
+fell from 699.7 to 562.5 ms and 1104.4 to 870.4 ms.
+
+All 256 distinct client responses matched the parent in
+both fixed orders and with automatic calibration. Five
+differed from llama.cpp in both GoAI builds.
+Replay the differing prompts one token at a time with
+GoAI's CPU Qwen3 decoder, choosing the largest logit for
+each of four output tokens. Decoded text matched GoAI
+Metal on all five. To reproduce, use the following
+zero-based pass, length and client indices.
+
+| Model | Pass | L | Client |
+| --- | ---: | ---: | ---: |
+| 4B | 0 | 56 | 3 |
+| 4B | 1 | 60 | 7 |
+| 8B | 0 | 88 | 4 |
+| 8B | 1 | 112 | 5 |
+| 8B | 1 | 112 | 6 |
