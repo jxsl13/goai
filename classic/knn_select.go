@@ -14,6 +14,9 @@ func newKNNClassifierSearch(x [][]float64, cfg knnConfig) knnIndex {
 	if cfg.weights != KNNUniform || cfg.k < 128 || cfg.k < (len(x)+7)/8 {
 		return newKNNSearch(x, cfg)
 	}
+	if search := newBinaryKNNSearch(x, cfg); search != nil {
+		return knnIndex{search: search}
+	}
 	fallback := sync.OnceValue(func() *ballTree { return buildBallTree(x, ballMetricOf(cfg.metric)) })
 	return knnIndex{search: func(q []float64, s *knnScratch) []neighbour {
 		s.h.reset(len(x))

@@ -1280,6 +1280,14 @@ All 39 fixtures matched both reference label sets. The separated
 case allocated 365 KB during fitting, up from 322 KB.
 [Group selection, boundary queries and repeated timings](internal/benchcompare/leadership/evidence/m2-knn-regions-20261231/README.md).
 
+On M2 Pro, exact binary search reduced one-worker prediction for
+128 sparse 512-feature Manhattan queries over 4096 training rows
+from 272.34 to 0.87 ms. An independent run measured 0.880 ms in
+GoAI and 0.904 ms with FAISS IndexBinaryFlat and voting. FAISS
+took 0.869 ms with prepacked queries. The 512-neighbor workload
+traded a longer fit for faster prediction.
+[Binary search, FAISS and SciPy comparisons, and continuous controls](internal/benchcompare/leadership/evidence/m2-knn-bits-20261231/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

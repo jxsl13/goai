@@ -171,6 +171,18 @@ type knnIndex struct {
 }
 
 func newKNNSearch(x [][]float64, cfg knnConfig) knnIndex {
+	// Short Euclidean vectors already fit the byte dot-product kernel,
+	// which can process three queries together.
+	if knnLaneBits == 8 && knnPackedAvailable && cfg.metric == KNNEuclidean && cfg.k <= knnTile && len(x[0]) <= 32 {
+		return newMetricKNNSearch(x, cfg)
+	}
+	if search := newBinaryKNNSearch(x, cfg); search != nil {
+		return knnIndex{search: search}
+	}
+	return newMetricKNNSearch(x, cfg)
+}
+
+func newMetricKNNSearch(x [][]float64, cfg knnConfig) knnIndex {
 	if search := newKDSearch(x, cfg); search != nil {
 		return knnIndex{search: search}
 	}
@@ -306,6 +318,7 @@ type knnScratch struct {
 	h            knnHeap
 	queryCodes   []knnWord
 	packedScores []int32
+	histogram    []int
 	triple       [3]knnHeap
 	w            []float64
 	scores       []float64
@@ -352,7 +365,7 @@ func (index knnIndex) predictRows(x [][]float64, body func(i int, nb []neighbour
 			body(i, index.search(x[i], s), s)
 		}
 		// Don't pin the scratch of an unusually large k or class count.
-		if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 {
+		if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 && cap(s.packedScores) <= 65536 {
 			knnScratchPool.Put(s)
 		}
 	})
