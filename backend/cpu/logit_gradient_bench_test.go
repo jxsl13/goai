@@ -49,7 +49,7 @@ func BenchmarkLogitGradient(b *testing.B) {
 func BenchmarkHeadGradient(b *testing.B) {
 	be, _ := backend.Get(backend.CPU)
 	ctx := backend.NewContext().WithBackend(be)
-	for _, k := range []int{1, 2, 3, 4, 7, 8} {
+	for _, k := range []int{1, 2, 3, 4, 7, 8, 12, 16, 24, 32} {
 		for _, tied := range []bool{false, true} {
 			m, n := 128, 8192
 			if tied {

@@ -15,6 +15,58 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Short weight gradients on ARM64, 2026-12-31
+
+With eight supervised tokens out of 2048, the default CPU projection,
+cross entropy and backward pass fell from **1.81 to 1.29 ms** on eight
+workers. Eager PyTorch took 0.75 ms. Both paths select supervised rows
+before the width-128, vocabulary-8192 trainable projection.
+
+A CPU profile of `BenchmarkHeadGradient/128x4x8192` identified
+`gemmF32Band` as the largest arithmetic cost. This gradient is Xᵀ dY,
+or dYᵀ X with tied weights. A scalar Go loop computing one output at a
+time took 876 µs in an eight-worker pilot on the four-token case.
+The ARM64 kernel instead reads four left and eight right values per
+feature, accumulates 32 ordered FP64 sums in registers and narrows each
+once. This avoids an 8 MiB scratch matrix for the four-token case.
+Pooling already amortized much of that allocation. Measured eight-worker
+allocations went from 5.46 to 4.19 MB per call, including the result.
+
+The default FP32 kernel requires a transposed left matrix, an ordinary
+right matrix, at least 32 rows, 64 columns and 65536 output elements,
+and complete 4 × 8 tiles.
+Inputs with non-finite elements retain the existing fallback. The pilot
+lost on some longer reductions, so dispatch stops at eight tokens, or
+twelve for at least 4096 columns. The experimental SIMD path is unchanged.
+
+| Operation (M × K × N) | Workers | Prior GoAI µs | Updated GoAI µs | PyTorch µs |
+|---|---:|---:|---:|---:|
+| Untied 128 × 4 × 8192 | 1 | 1660.89 | 344.94 | 87.04 |
+| Untied 128 × 4 × 8192 | 8 | 660.98 | 266.76 | 92.91 |
+| Tied 8192 × 4 × 128 | 1 | 819.52 | 347.16 | 36.27 |
+| Tied 8192 × 4 × 128 | 8 | 440.36 | 269.74 | 38.13 |
+| Untied 128 × 12 × 8192 | 8 | 602.05 | 387.19 | 116.38 |
+| Untied 128 × 16 × 8192 (control) | 8 | 570.63 | 623.13 | 131.93 |
+| Untied loss, 8 of 2048 | 1 | 2725.64 | 2038.91 | 501.81 |
+| Untied loss, 8 of 2048 | 8 | 1813.25 | 1290.42 | 747.72 |
+
+M2 Pro, Darwin arm64, Go 1.27.5, CGO disabled, PyTorch 2.12.1 CPU.
+Medians of eight interleaved rounds of ten operations with alternating
+order. Identical FP32 inputs and requested thread counts, native PyTorch
+accumulation and allocation policies. All 13 measured shapes entering
+the new path improved at both worker counts. Unchanged controls include
+a 9% slowdown in the table on this shared host. PyTorch remained faster
+for every measured weight gradient.
+
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-head-gradient-20261231/timings.csv)
+include hidden gradients and longer reductions as controls. To reproduce,
+copy the updated `backend/cpu/logit_gradient_bench_test.go` into a checkout
+of `28b8f9dc4`. Build both revisions with `CGO_ENABLED=0 go test -c`
+for each of `./backend/cpu` and `./nn`. Run
+[the comparison driver](../internal/benchcompare/logit_gradient_compare.py)
+from the updated repository root with absolute binary paths in CPU before,
+CPU after, nn before, nn after order.
+
 ## Short vocabulary gradients on Apple M2 Pro, 2026-12-31
 
 For masked language-model training, the hidden gradient multiplies a short
