@@ -1084,6 +1084,15 @@ Other kernels vs the same-box incumbents:
 | Multi-head attention forward on M2 Pro, 512 tokens, 8 heads, 8 workers | 0.369 ms (native BLAS) | PyTorch CPU SDPA 0.685 ms | [Layouts, worker counts and full trained prompts](internal/benchcompare/leadership/evidence/cpu-prompt-attention-20261204/README.md) |
 | MatMul f32 1024³ on GPU, queued resident | 5,097 GFLOP/s | MLX 4,831, torch-mps 4,743 | GoAI led 8/8 M2 campaigns on December 3 |
 
+### Real image FFTs
+
+The mixed-radix CPU implementation reduced the one-worker 720×1280
+float32 forward transform from 56.90 to 5.74 ms on M2 Pro. In a separate
+12-worker run the same shape took 1.12 ms in GoAI and 0.42 ms in SciPy.
+SciPy led on most shapes. GoAI led both directions for 127×257 images
+and 128 independent 400-sample rows at 12 workers.
+[Forward and inverse timings, memory, errors and reproduction](internal/benchcompare/leadership/evidence/m2-fft-20261231/README.md).
+
 ## 5. Classical ML — vs scikit-learn
 
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded

@@ -1,0 +1,88 @@
+"""Compare GoAI CPU real FFTs with SciPy on identical image batches."""
+import argparse
+import csv
+import os
+from pathlib import Path
+import re
+from statistics import median
+import subprocess
+import sys
+import tempfile
+from time import perf_counter_ns
+
+import numpy as np
+from scipy import fft
+from threadpoolctl import threadpool_limits
+
+
+def arrays(path):
+    case, direction, batch, h, w, kind = path.stem.split("-")
+    b, h, w = int(batch), int(h), int(w)
+    dtype, cdtype = {"f32": ("<f4", "<c8"), "f64": ("<f8", "<c16")}[kind]
+    raw = np.fromfile(path, dtype)
+    real, packed = (b, h, w), (b, h, w // 2 + 1)
+    if direction == "forward":
+        x, y = np.split(raw, [b*h*w])
+        return case, direction, x.reshape(real), y.view(cdtype).reshape(packed)
+    x, y = np.split(raw, [2*b*h*packed[-1]])
+    return case, direction, x.view(cdtype).reshape(packed), y.reshape(real)
+
+
+def compare(args, directory):
+    env = dict(os.environ, GOAI_FFT_DIR=str(directory), GOMAXPROCS=str(args.workers))
+    subprocess.run([args.binary, "-test.run=^TestExportImageFFT$"], check=True,
+                   env=env, stdout=subprocess.DEVNULL)
+    raw = subprocess.check_output(
+        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkImageFFT$",
+         "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
+    times = {}
+    pattern = r"^BenchmarkImageFFT/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    for case, direction, ns in re.findall(pattern, raw, re.M):
+        times.setdefault((case, direction), []).append(float(ns))
+
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["case", "direction", "workers", "go_ns", "scipy_ns", "max_error", "relative_l2"])
+    if not times:
+        raise ValueError("no benchmark timings")
+    for path in sorted(directory.glob("*.bin")):
+        case, direction, x, got = arrays(path)
+        samples = times.pop((case, direction))
+        if len(samples) != args.rounds:
+            raise ValueError(f"missing samples for {case} {direction}")
+
+        def run():
+            if direction == "forward":
+                return fft.rfft2(x, workers=args.workers)
+            return fft.irfft2(x, s=got.shape[-2:], workers=args.workers)
+
+        expected = run()
+        np.testing.assert_equal(got.shape, expected.shape)
+        np.testing.assert_equal(got.dtype, expected.dtype)
+        if not (np.isfinite(got).all() and np.isfinite(expected).all()):
+            raise ValueError("nonfinite spectrum or output")
+        delta = np.abs(got - expected).astype(np.float64)
+        magnitude = np.abs(expected).astype(np.float64)
+        relative = np.linalg.norm(delta) / np.linalg.norm(magnitude)
+        tol = 1e-5 if x.real.dtype == np.float32 else 1e-12
+        if relative > tol or delta.max() > tol * magnitude.max():
+            raise ValueError(f"{case} {direction} relative error {relative}, max {delta.max()}")
+        elapsed = []
+        for _ in range(args.rounds):
+            start = perf_counter_ns()
+            result = run()
+            elapsed.append(perf_counter_ns() - start)
+            del result
+        writer.writerow([case, direction, args.workers, median(samples), median(elapsed),
+                         delta.max(), relative])
+    if times:
+        raise ValueError(f"missing fixtures {list(times)}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--workers", type=int, default=1)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
+        compare(args, Path(tmp))

@@ -1,7 +1,6 @@
 package realfft
 
 import (
-	"math"
 	"math/cmplx"
 
 	"github.com/jxsl13/goai/internal/parallel"
@@ -27,41 +26,51 @@ func Transform(dev tensor.Device, g Geometry, parallelize bool) *tensor.Tensor {
 
 func transform[T float32 | float64](g Geometry, input, output []T, parallelize bool) {
 	h, w, half := g.Height, g.Width, g.Width/2+1
-	temp := make([]complex128, g.Planes*h*half)
-	var rows *Plan
+	// A power-of-two column stride maps successive stores into the
+	// same cache sets. Shift the next column by a cache line.
+	pitch := h
+	if !g.Inverse && h >= 128 && h%128 == 0 {
+		pitch += 4
+	}
+	buffer, class := acquirePlane(g.Planes * pitch * half)
+	defer releasePlane(buffer, class)
+	temp := *buffer
+	var rows *cpuAxis
 	var rotations []complex128
 	if w%2 == 0 {
-		rows = AxisPlan(w / 2)
-		if w&(w-1) == 0 {
-			rotations = AxisPlan(w).roots
-		} else {
-			rotations = make([]complex128, w/2)
-			for k := range rotations {
-				rotations[k] = phase(-2 * math.Pi * float64(k) / float64(w))
-			}
-		}
+		rows = cpuPlan(w / 2)
+		rotations = rows.rotations
 	} else {
-		rows = AxisPlan(w)
+		rows = cpuPlan(w)
 	}
-	cols := AxisPlan(h)
+	cols := cpuPlan(h)
 	scale := g.Scale()
 	if g.Inverse {
+		// Carry the conjugated spectrum through both passes so the same
+		// forward kernels serve both directions. Undo the sign on output
+		// only for the imaginary lanes that hold odd samples.
 		run(parallelize, g.Planes*half, h, func(lo, hi int) {
-			work := make([]complex128, cols.WorkSize())
+			if h == 1 {
+				for i := lo; i < hi; i++ {
+					temp[i] = complex(float64(input[2*i]), -float64(input[2*i+1]))
+				}
+				return
+			}
+			work := make([]complex128, cols.work)
 			for i := lo; i < hi; i++ {
 				plane, x := i/half, i%half
 				for y := range h {
 					at := 2 * ((plane*h+y)*half + x)
-					work[y] = complex(float64(input[at]), float64(input[at+1]))
+					work[y] = complex(float64(input[at]), -float64(input[at+1]))
 				}
-				cols.Apply(work, true)
+				result := cols.apply(work)
 				for y := range h {
-					temp[(plane*h+y)*half+x] = work[y]
+					temp[(plane*h+y)*half+x] = result[y]
 				}
 			}
 		})
 		run(parallelize, g.Planes*h, w, func(lo, hi int) {
-			work := make([]complex128, rows.WorkSize())
+			work := make([]complex128, rows.work)
 			for i := lo; i < hi; i++ {
 				spectrum := temp[i*half:][:half]
 				if rotations != nil {
@@ -73,15 +82,15 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 						work[x] = cmplx.Conj(work[w-x])
 					}
 				}
-				rows.Apply(work, true)
+				result := rows.apply(work)
 				dst := output[i*w:][:w]
 				if rotations != nil {
-					for j, v := range work[:w/2] {
-						dst[2*j], dst[2*j+1] = T(real(v)*scale), T(imag(v)*scale)
+					for j, v := range result[:w/2] {
+						dst[2*j], dst[2*j+1] = T(real(v)*scale), T(-imag(v)*scale)
 					}
 				} else {
 					for x := range dst {
-						dst[x] = T(real(work[x]) * scale)
+						dst[x] = T(real(result[x]) * scale)
 					}
 				}
 			}
@@ -89,36 +98,53 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 		return
 	}
 	run(parallelize, g.Planes*h, w, func(lo, hi int) {
-		work := make([]complex128, rows.WorkSize())
+		work := make([]complex128, rows.work)
 		for i := lo; i < hi; i++ {
 			plane, y := i/h, i%h
 			row := input[i*w:][:w]
-			dst := temp[plane*half*h+y:]
+			dst := temp[plane*half*pitch+y:]
 			if rotations != nil {
 				for k := range w / 2 {
 					work[k] = complex(float64(row[2*k]), float64(row[2*k+1]))
 				}
-				rows.Apply(work, false)
-				packHalfRow(dst, h, work, rotations)
+				result := rows.apply(work)
+				packHalfRow(dst, pitch, result, rotations)
 			} else {
 				for x, v := range row {
 					work[x] = complex(float64(v), 0)
 				}
-				rows.Apply(work, false)
+				result := rows.apply(work)
 				for x := range half {
-					dst[x*h] = work[x]
+					dst[x*pitch] = result[x]
 				}
 			}
 		}
 	})
 	run(parallelize, g.Planes*half, h, func(lo, hi int) {
-		work := make([]complex128, cols.WorkSize())
+		if h == 1 {
+			for i := lo; i < hi; i++ {
+				v := temp[i]
+				output[2*i], output[2*i+1] = T(real(v)*scale), T(imag(v)*scale)
+			}
+			return
+		}
+		scratch := cols.work
+		if cols.chirp == nil {
+			scratch = h
+		}
+		work := make([]complex128, scratch)
 		for i := lo; i < hi; i++ {
 			plane, x := i/half, i%half
-			copy(work[:h], temp[i*h:][:h])
-			cols.Apply(work, false)
+			col := temp[i*pitch:][:h]
+			var result []complex128
+			if cols.chirp == nil {
+				result, _ = cols.forward(col, work)
+			} else {
+				copy(work[:h], col)
+				result = cols.apply(work)
+			}
 			for y := range h {
-				v := work[y]
+				v := result[y]
 				at := 2 * ((plane*h+y)*half + x)
 				output[at], output[at+1] = T(real(v)*scale), T(imag(v)*scale)
 			}
@@ -140,17 +166,17 @@ func packHalfRow(dst []complex128, stride int, work, rotations []complex128) {
 	}
 }
 
-// Recombine the even and odd spectra before the inverse. The paired
+// Recombine the conjugated even and odd spectra before the inverse. The paired
 // transform has half the width, so write twice the complex coefficients
 // to retain the normalization of a full unscaled inverse.
 func unpackHalfRow(work, spectrum, rotations []complex128) {
 	n := len(rotations)
 	a, b := real(spectrum[0]), real(spectrum[n])
-	work[0] = complex(a+b, a-b)
+	work[0] = complex(a+b, b-a)
 	for k := 1; k < n; k++ {
 		z, mirror := spectrum[k], cmplx.Conj(spectrum[n-k])
-		odd := (z - mirror) * cmplx.Conj(rotations[k])
-		work[k] = z + mirror + complex(-imag(odd), real(odd))
+		odd := (z - mirror) * rotations[k]
+		work[k] = z + mirror + complex(imag(odd), -real(odd))
 	}
 }
 
