@@ -123,20 +123,24 @@ func TestNemotronHChunkedCPU(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(cpu)
 	for _, raw := range []*gguf.RawFileHandle{testutil.DenseNemotronHFixture(t), testutil.NemotronHFixture(t)} {
 		arch := raw.Metadata[ggufArch].(string)
-		raw.Metadata[arch+".context_length"] = uint32(320)
+		raw.Metadata[arch+".context_length"] = uint32(544)
 		t.Run(arch, func(t *testing.T) {
 			m, err := loadQuantNemotronH(raw)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			tokens := make([]int, 267)
+			ends := []int{1, 3, 7, 135, 263, 266, 267}
+			if arch == "nemotron_h_moe" {
+				ends = []int{1, 3, 7, 519, 522, 523}
+			}
+			tokens := make([]int, ends[len(ends)-1])
 			for i := range tokens {
 				tokens[i] = (7*i + 11) % 32
 			}
 			serial, batch := m.newState(), m.newState()
 			start := 0
-			for _, end := range []int{1, 3, 7, 135, 263, 266, 267} {
+			for _, end := range ends {
 				part := tokens[start:end]
 				got, err := m.run(ctx, batch, part, true)
 				if err != nil {
@@ -212,7 +216,7 @@ func checkNemotronHCPU(t *testing.T, m *quantNemotronH, prompt []int, cpu backen
 	ctx := backend.NewContext().WithBackend(cpu)
 	serial := m.newState()
 	for i, id := range prompt {
-		score := i == 15 || i == 31 || i == 63 || i == 129
+		score := i == 15 || i == 31 || i == 63 || i == 129 || i == 513
 		logits, err := m.decode(ctx, serial, id, score)
 		if err != nil {
 			t.Fatal(err)
@@ -278,7 +282,11 @@ func nemotronHCPUFixture(t testing.TB) (*quantNemotronH, []int) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	ids := tok.Encode("The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence. ")
-	return m, slices.Repeat(ids, 130/len(ids)+1)[:130]
+	length := 130
+	if raw.Metadata[ggufArch] == "nemotron_h_moe" && m.context > 514 {
+		length = 514
+	}
+	return m, slices.Repeat(ids, length/len(ids)+1)[:length]
 }
 
 func BenchmarkNemotronHCPUGeneration(b *testing.B) {
@@ -294,7 +302,11 @@ func BenchmarkNemotronHCPUGeneration(b *testing.B) {
 		}
 	}
 	generate(3)
-	for _, n := range []int{16, 32, 64, 128} {
+	sizes := []int{16, 32, 64, 128}
+	if len(prompt) >= 512 {
+		sizes = append(sizes, 192, 512)
+	}
+	for _, n := range sizes {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
 			for b.Loop() {
 				generate(n)
