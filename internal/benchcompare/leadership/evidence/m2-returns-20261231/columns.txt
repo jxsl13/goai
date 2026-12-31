@@ -1,0 +1,140 @@
+columns
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutColumns/odd/discount         	   71748	      2534 ns/op	    8064 B/op	       7 allocs/op
+BenchmarkRolloutColumns/odd/gae              	   38100	      4742 ns/op	   16128 B/op	      14 allocs/op
+BenchmarkRolloutColumns/vector/discount      	   15639	     11398 ns/op	   32768 B/op	      32 allocs/op
+BenchmarkRolloutColumns/vector/gae           	    7986	     22875 ns/op	   65536 B/op	      64 allocs/op
+BenchmarkRolloutColumns/wide/discount        	     840	    211936 ns/op	  524288 B/op	     128 allocs/op
+BenchmarkRolloutColumns/wide/gae             	     451	    396868 ns/op	 1048576 B/op	     256 allocs/op
+BenchmarkRolloutColumns/parallel/discount    	      52	   3219417 ns/op	 4194304 B/op	     512 allocs/op
+BenchmarkRolloutColumns/parallel/gae         	      25	   6260363 ns/op	 8388608 B/op	    1024 allocs/op
+PASS
+final
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutBatch/odd/discount         	  315249	       569.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/odd/gae              	  168340	      1094 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/discount      	  265369	       676.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/gae           	   89211	      2019 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/discount        	   12529	     14365 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/gae             	    5479	     32732 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/discount    	    1406	    126548 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/gae         	     652	    271853 ns/op	       0 B/op	       0 allocs/op
+PASS
+final
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutBatch/odd/discount         	  313472	       573.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/odd/gae              	  167461	      1073 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/discount      	  265785	       676.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/gae           	   89078	      2020 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/discount        	   12236	     14740 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/gae             	    5306	     33296 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/discount    	    1386	    109256 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/gae         	     670	    264067 ns/op	       0 B/op	       0 allocs/op
+PASS
+columns
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutColumns/odd/discount         	   75151	      2405 ns/op	    8064 B/op	       7 allocs/op
+BenchmarkRolloutColumns/odd/gae              	   39948	      4488 ns/op	   16128 B/op	      14 allocs/op
+BenchmarkRolloutColumns/vector/discount      	   16398	     10935 ns/op	   32768 B/op	      32 allocs/op
+BenchmarkRolloutColumns/vector/gae           	    8084	     23034 ns/op	   65536 B/op	      64 allocs/op
+BenchmarkRolloutColumns/wide/discount        	     813	    232116 ns/op	  524288 B/op	     128 allocs/op
+BenchmarkRolloutColumns/wide/gae             	     405	    455806 ns/op	 1048576 B/op	     256 allocs/op
+BenchmarkRolloutColumns/parallel/discount    	      44	   3569987 ns/op	 4194304 B/op	     512 allocs/op
+BenchmarkRolloutColumns/parallel/gae         	      22	   8096343 ns/op	 8388608 B/op	    1024 allocs/op
+PASS
+columns
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutColumns/odd/discount         	   37063	      4350 ns/op	    8064 B/op	       7 allocs/op
+BenchmarkRolloutColumns/odd/gae              	   36693	      7632 ns/op	   16128 B/op	      14 allocs/op
+BenchmarkRolloutColumns/vector/discount      	    9339	     17881 ns/op	   32768 B/op	      32 allocs/op
+BenchmarkRolloutColumns/vector/gae           	    7006	     25724 ns/op	   65536 B/op	      64 allocs/op
+BenchmarkRolloutColumns/wide/discount        	     800	    337288 ns/op	  524288 B/op	     128 allocs/op
+BenchmarkRolloutColumns/wide/gae             	     382	    476007 ns/op	 1048576 B/op	     256 allocs/op
+BenchmarkRolloutColumns/parallel/discount    	      43	   3546475 ns/op	 4194304 B/op	     512 allocs/op
+BenchmarkRolloutColumns/parallel/gae         	      24	   6555887 ns/op	 8388608 B/op	    1024 allocs/op
+PASS
+final
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutBatch/odd/discount         	  308211	       583.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/odd/gae              	  163712	      1099 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/discount      	  258866	       811.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/gae           	   61376	      2468 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/discount        	   12250	     14710 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/gae             	    5215	     34854 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/discount    	    1521	    120866 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/gae         	     644	    266130 ns/op	       0 B/op	       0 allocs/op
+PASS
+final
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutBatch/odd/discount         	  313381	       578.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/odd/gae              	  163668	      1100 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/discount      	  258697	       695.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/gae           	   86983	      2110 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/discount        	   10000	     18637 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/gae             	    5151	     37512 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/discount    	    1291	    129856 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/gae         	     589	    290841 ns/op	       0 B/op	       0 allocs/op
+PASS
+columns
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutColumns/odd/discount         	   69877	      2656 ns/op	    8064 B/op	       7 allocs/op
+BenchmarkRolloutColumns/odd/gae              	   12914	     13267 ns/op	   16128 B/op	      14 allocs/op
+BenchmarkRolloutColumns/vector/discount      	    7459	     29141 ns/op	   32768 B/op	      32 allocs/op
+BenchmarkRolloutColumns/vector/gae           	    6603	     26478 ns/op	   65536 B/op	      64 allocs/op
+BenchmarkRolloutColumns/wide/discount        	     793	    228611 ns/op	  524288 B/op	     128 allocs/op
+BenchmarkRolloutColumns/wide/gae             	     380	    510694 ns/op	 1048576 B/op	     256 allocs/op
+BenchmarkRolloutColumns/parallel/discount    	      52	   3340000 ns/op	 4194304 B/op	     512 allocs/op
+BenchmarkRolloutColumns/parallel/gae         	      26	   6480466 ns/op	 8388608 B/op	    1024 allocs/op
+PASS
+columns
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutColumns/odd/discount         	   69303	      2592 ns/op	    8064 B/op	       7 allocs/op
+BenchmarkRolloutColumns/odd/gae              	   37002	      4845 ns/op	   16128 B/op	      14 allocs/op
+BenchmarkRolloutColumns/vector/discount      	   15644	     11693 ns/op	   32768 B/op	      32 allocs/op
+BenchmarkRolloutColumns/vector/gae           	    7196	     26087 ns/op	   65536 B/op	      64 allocs/op
+BenchmarkRolloutColumns/wide/discount        	     805	    227837 ns/op	  524288 B/op	     128 allocs/op
+BenchmarkRolloutColumns/wide/gae             	     380	    462223 ns/op	 1048576 B/op	     256 allocs/op
+BenchmarkRolloutColumns/parallel/discount    	      44	   3745381 ns/op	 4194304 B/op	     512 allocs/op
+BenchmarkRolloutColumns/parallel/gae         	      22	   7944553 ns/op	 8388608 B/op	    1024 allocs/op
+PASS
+final
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkRolloutBatch/odd/discount         	  295326	       595.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/odd/gae              	  161050	      1108 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/discount      	  260392	       700.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/vector/gae           	   71587	      2193 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/discount        	   10000	     15574 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/wide/gae             	    4957	     35240 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/discount    	    1345	    134178 ns/op	       0 B/op	       0 allocs/op
+BenchmarkRolloutBatch/parallel/gae         	     578	    385348 ns/op	       0 B/op	       0 allocs/op
+PASS

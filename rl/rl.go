@@ -113,25 +113,7 @@ func GAE(rewards, values []float64, dones []bool, nextValue float64, nextDone bo
 	}
 	advantages = make([]float64, t)
 	returns = make([]float64, t)
-	var lastGAE float64
-	for i := t - 1; i >= 0; i-- {
-		var nextNonTerminal, nextV float64
-		if i == t-1 {
-			if !nextDone {
-				nextNonTerminal = 1
-			}
-			nextV = nextValue
-		} else {
-			if !dones[i] { // dones[i]: episode ended after step i → s_{i+1} fresh
-				nextNonTerminal = 1
-			}
-			nextV = values[i+1]
-		}
-		delta := rewards[i] + gamma*nextV*nextNonTerminal - values[i]
-		lastGAE = delta + gamma*lambda*nextNonTerminal*lastGAE
-		advantages[i] = lastGAE
-		returns[i] = lastGAE + values[i]
-	}
+	gaeSingle(advantages, returns, rewards, values, dones, nextValue, nextDone, gamma, lambda)
 	return advantages, returns
 }
 
