@@ -221,8 +221,6 @@ func init() {
 	RegisterVJP(backend.OpDiv, func(_ *backend.Context, in, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		a, b := in[0], in[1]
 		outShape := g.Shape()
-		offA, offB := len(outShape)-a.Ndim(), len(outShape)-b.Ndim()
-		ac, bc := make([]int, a.Ndim()), make([]int, b.Ndim())
 		ga := tensor.New(a.Dtype(), a.Shape())
 		gb := tensor.New(b.Dtype(), b.Shape())
 		// No-broadcast fast path: when a, b, g share one shape each output element maps
@@ -251,6 +249,11 @@ func init() {
 				return []*tensor.Tensor{ga, gb}, nil
 			}
 		}
+		if divBroadcastGrad(a, b, g, ga, gb) {
+			return []*tensor.Tensor{ga, gb}, nil
+		}
+		offA, offB := len(outShape)-a.Ndim(), len(outShape)-b.Ndim()
+		ac, bc := make([]int, a.Ndim()), make([]int, b.Ndim())
 		for pos := range g.Numel() {
 			oc := tensor.Unravel(pos, outShape)
 			backend.BroadcastCoords(ac, oc, a.Shape(), offA)

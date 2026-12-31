@@ -15,6 +15,53 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Broadcast division training on Apple M2 Pro, 2026-12-31
+
+A CPU profile of Gated DeltaNet at 256 tokens and width 64 showed repeated
+coordinate conversions while differentiating query and key normalization.
+For contiguous FP32 or FP64 operands of matching type, division backward
+now groups elements by their shared numerator or denominator. Each worker
+owns disjoint gradient entries. Each sum keeps its original order, FP64
+arithmetic and rounding on every store. Strided inputs and broadcasts with
+gaps between shared axes retain the coordinate loop.
+
+Median microseconds for FP32 forward and all input gradients with eight
+workers, including tape construction, on the same M2 Pro CPU follow.
+Row divisors have shape [rows, 1] and feature divisors have shape [1, width].
+Delta dimensions are tokens × key width × value width.
+
+| Workload | GoAI before | GoAI after | Speedup | PyTorch |
+|---|---:|---:|---:|---:|
+| Row 32 × 64 | 45.76 | 9.78 | 4.68× | 20.25 |
+| Feature 32 × 64 | 44.37 | 7.85 | 5.65× | 18.99 |
+| Row 256 × 64 | 334.94 | 50.23 | 6.67× | 28.38 |
+| Feature 256 × 64 | 327.76 | 37.20 | 8.81× | 28.52 |
+| Row 1024 × 256 | 5362.64 | 394.99 | 13.58× | 340.21 |
+| Feature 1024 × 256 | 5302.91 | 351.23 | 15.10× | 319.22 |
+| Gated DeltaNet 64 × 32 × 32 | 477.66 | 403.92 | 1.18× | 493.42 |
+| Gated DeltaNet 128 × 32 × 64 | 1184.96 | 1040.02 | 1.14× | 555.18 |
+| Gated DeltaNet 256 × 64 × 64 | 3505.11 | 2903.02 | 1.21× | 807.48 |
+| Gated DeltaNet 512 × 8 × 8 | 409.84 | 267.46 | 1.53× | 947.49 |
+
+PyTorch 2.12.1 used eager division and autograd with matching inputs and
+cotangents. DeltaNet uses the fastest median of the four triangular solves
+described below. PyTorch led on both larger division sizes and the two
+wider value projections. With one worker GoAI division improved 5.57–9.38×
+over the prior revision. Large division calls add about 0.2 KB of worker
+overhead. At 256 × 64 × 64 the eight-worker DeltaNet allocation median rose
+from 1.98 to 2.06 MB. All 20 plain and gated DeltaNet fixtures produced
+byte-identical outputs and gradients against the previous GoAI binary.
+
+To reproduce, keep the benchmark files on both revisions and restore the
+production autograd files from ded550fdb for the baseline. Build each
+with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn` both
+with default settings and with `GOEXPERIMENT=simd`. From the repository
+root run `python3 internal/benchcompare/division_training_compare.py`
+with absolute binary paths in order before, after, SIMD before, SIMD after.
+Each of eight interleaved rounds reverses the previous order and times
+eight calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-division-training-20261231/timings.csv)
+
 ## DeltaNet training on Apple M2 Pro, 2026-12-31
 
 With eight workers, Gated DeltaNet forward and all five gradients at
