@@ -1,0 +1,225 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureSeparate/single         	     846	    142408 ns/op	   52179 B/op	       8 allocs/op
+BenchmarkMixtureSeparate/diag           	     344	    348644 ns/op	  148041 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/multi          	     201	    591569 ns/op	  109862 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/wide           	     217	    550300 ns/op	   76995 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/small          	    3103	     39787 ns/op	   18216 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/full           	     208	    572108 ns/op	   76996 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/odd            	     404	    298704 ns/op	   22641 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/dense          	      45	   2628285 ns/op	   76998 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/separated      	      74	   1605743 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/paired         	      72	   1651827 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/islands        	     100	   1137073 ns/op	  175592 B/op	      10 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCombined/single/reuse         	    1711	     69184 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/single/allocate      	    1680	     71091 ns/op	   24577 B/op	       3 allocs/op
+BenchmarkMixtureCombined/diag/reuse           	     752	    159477 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/diag/allocate        	     709	    167976 ns/op	   98309 B/op	       3 allocs/op
+BenchmarkMixtureCombined/multi/reuse          	     505	    236138 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/multi/allocate       	     492	    241394 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/wide/reuse           	     591	    202104 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/wide/allocate        	     580	    205286 ns/op	   49153 B/op	       3 allocs/op
+BenchmarkMixtureCombined/small/reuse          	    6384	     18795 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/small/allocate       	    6024	     19646 ns/op	   11136 B/op	       3 allocs/op
+BenchmarkMixtureCombined/full/reuse           	     559	    214698 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/full/allocate        	     546	    218502 ns/op	   49154 B/op	       3 allocs/op
+BenchmarkMixtureCombined/odd/reuse            	    1106	    108153 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/odd/allocate         	    1094	    109523 ns/op	   15488 B/op	       3 allocs/op
+BenchmarkMixtureCombined/dense/reuse          	     132	    906888 ns/op	       1 B/op	       0 allocs/op
+BenchmarkMixtureCombined/dense/allocate       	     130	    910881 ns/op	   49155 B/op	       3 allocs/op
+BenchmarkMixtureCombined/separated/reuse      	     220	    539419 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/separated/allocate   	     219	    544673 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/paired/reuse         	     213	    561125 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/paired/allocate      	     210	    570092 ns/op	   81925 B/op	       3 allocs/op
+BenchmarkMixtureCombined/islands/reuse        	     306	    391298 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/islands/allocate     	     298	    399826 ns/op	  147461 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCombined/single/reuse         	    1729	     69113 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/single/allocate      	    1670	     71361 ns/op	   24577 B/op	       3 allocs/op
+BenchmarkMixtureCombined/diag/reuse           	     753	    159330 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/diag/allocate        	     708	    168292 ns/op	   98309 B/op	       3 allocs/op
+BenchmarkMixtureCombined/multi/reuse          	     505	    236064 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/multi/allocate       	     493	    241112 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/wide/reuse           	     592	    202288 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/wide/allocate        	     583	    205445 ns/op	   49153 B/op	       3 allocs/op
+BenchmarkMixtureCombined/small/reuse          	    6363	     18789 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/small/allocate       	    6202	     19641 ns/op	   11136 B/op	       3 allocs/op
+BenchmarkMixtureCombined/full/reuse           	     558	    214941 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/full/allocate        	     544	    219318 ns/op	   49154 B/op	       3 allocs/op
+BenchmarkMixtureCombined/odd/reuse            	    1107	    108004 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/odd/allocate         	    1101	    109523 ns/op	   15488 B/op	       3 allocs/op
+BenchmarkMixtureCombined/dense/reuse          	     132	    906108 ns/op	       1 B/op	       0 allocs/op
+BenchmarkMixtureCombined/dense/allocate       	     130	    911654 ns/op	   49155 B/op	       3 allocs/op
+BenchmarkMixtureCombined/separated/reuse      	     222	    537730 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/separated/allocate   	     219	    544113 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/paired/reuse         	     213	    561289 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/paired/allocate      	     210	    568762 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/islands/reuse        	     307	    389926 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/islands/allocate     	     300	    398832 ns/op	  147461 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureSeparate/single         	     846	    142429 ns/op	   52179 B/op	       8 allocs/op
+BenchmarkMixtureSeparate/diag           	     346	    347140 ns/op	  148041 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/multi          	     201	    590921 ns/op	  109862 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/wide           	     217	    550269 ns/op	   76995 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/small          	    3099	     39749 ns/op	   18216 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/full           	     210	    571650 ns/op	   76996 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/odd            	     403	    301752 ns/op	   22641 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/dense          	      44	   2642184 ns/op	   76998 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/separated      	      74	   1607027 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/paired         	      72	   1650858 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/islands        	     100	   1136611 ns/op	  175592 B/op	      10 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureSeparate/single         	     848	    142472 ns/op	   52179 B/op	       8 allocs/op
+BenchmarkMixtureSeparate/diag           	     346	    355157 ns/op	  148041 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/multi          	     195	    605619 ns/op	  109862 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/wide           	     213	    559081 ns/op	   76995 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/small          	    3057	     40460 ns/op	   18216 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/full           	     206	    580468 ns/op	   76996 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/odd            	     396	    302834 ns/op	   22641 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/dense          	      44	   2686832 ns/op	   76998 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/separated      	      73	   1630792 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/paired         	      70	   1677554 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/islands        	     100	   1152884 ns/op	  175592 B/op	      10 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCombined/single/reuse         	    1698	     70123 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/single/allocate      	    1656	     72192 ns/op	   24577 B/op	       3 allocs/op
+BenchmarkMixtureCombined/diag/reuse           	     740	    161562 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/diag/allocate        	     698	    170551 ns/op	   98310 B/op	       3 allocs/op
+BenchmarkMixtureCombined/multi/reuse          	     500	    239004 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/multi/allocate       	     486	    245092 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/wide/reuse           	     584	    205015 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/wide/allocate        	     572	    212569 ns/op	   49153 B/op	       3 allocs/op
+BenchmarkMixtureCombined/small/reuse          	    6260	     18952 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/small/allocate       	    6153	     19799 ns/op	   11136 B/op	       3 allocs/op
+BenchmarkMixtureCombined/full/reuse           	     558	    214675 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/full/allocate        	     546	    219343 ns/op	   49154 B/op	       3 allocs/op
+BenchmarkMixtureCombined/odd/reuse            	    1107	    108228 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/odd/allocate         	    1102	    109781 ns/op	   15488 B/op	       3 allocs/op
+BenchmarkMixtureCombined/dense/reuse          	     132	    906618 ns/op	       1 B/op	       0 allocs/op
+BenchmarkMixtureCombined/dense/allocate       	     130	    911957 ns/op	   49155 B/op	       3 allocs/op
+BenchmarkMixtureCombined/separated/reuse      	     222	    538275 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/separated/allocate   	     219	    544320 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/paired/reuse         	     213	    561513 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/paired/allocate      	     210	    568462 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/islands/reuse        	     304	    391218 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/islands/allocate     	     301	    397632 ns/op	  147460 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCombined/single/reuse         	    1738	     69095 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/single/allocate      	    1669	     71383 ns/op	   24577 B/op	       3 allocs/op
+BenchmarkMixtureCombined/diag/reuse           	     751	    159210 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/diag/allocate        	     708	    168542 ns/op	   98310 B/op	       3 allocs/op
+BenchmarkMixtureCombined/multi/reuse          	     502	    237049 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/multi/allocate       	     490	    242373 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/wide/reuse           	     591	    202147 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/wide/allocate        	     582	    205151 ns/op	   49153 B/op	       3 allocs/op
+BenchmarkMixtureCombined/small/reuse          	    6373	     18785 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/small/allocate       	    6180	     19695 ns/op	   11136 B/op	       3 allocs/op
+BenchmarkMixtureCombined/full/reuse           	     558	    214876 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/full/allocate        	     547	    218892 ns/op	   49154 B/op	       3 allocs/op
+BenchmarkMixtureCombined/odd/reuse            	    1107	    108125 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/odd/allocate         	    1100	    109633 ns/op	   15488 B/op	       3 allocs/op
+BenchmarkMixtureCombined/dense/reuse          	     132	    906129 ns/op	       1 B/op	       0 allocs/op
+BenchmarkMixtureCombined/dense/allocate       	     130	    909927 ns/op	   49155 B/op	       3 allocs/op
+BenchmarkMixtureCombined/separated/reuse      	     222	    538402 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/separated/allocate   	     219	    543860 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/paired/reuse         	     213	    561406 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/paired/allocate      	     210	    576189 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/islands/reuse        	     307	    390951 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/islands/allocate     	     301	    397948 ns/op	  147460 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureSeparate/single         	     824	    143394 ns/op	   52179 B/op	       8 allocs/op
+BenchmarkMixtureSeparate/diag           	     344	    348382 ns/op	  148041 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/multi          	     201	    595541 ns/op	  109862 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/wide           	     213	    553913 ns/op	   76995 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/small          	    3106	     39861 ns/op	   18216 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/full           	     208	    572206 ns/op	   76996 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/odd            	     404	    298078 ns/op	   22641 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/dense          	      44	   2635544 ns/op	   76998 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/separated      	      73	   1606877 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/paired         	      72	   1654196 ns/op	  109865 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/islands        	     100	   1137398 ns/op	  175592 B/op	      10 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureSeparate/single         	     848	    143197 ns/op	   52179 B/op	       8 allocs/op
+BenchmarkMixtureSeparate/diag           	     345	    347748 ns/op	  148041 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/multi          	     201	    593022 ns/op	  109862 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/wide           	     217	    549608 ns/op	   76995 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/small          	    3121	     39841 ns/op	   18216 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/full           	     208	    571924 ns/op	   76996 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/odd            	     403	    298205 ns/op	   22641 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/dense          	      45	   2625818 ns/op	   76998 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/separated      	      74	   1606718 ns/op	  109863 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/paired         	      72	   1650774 ns/op	  109865 B/op	      10 allocs/op
+BenchmarkMixtureSeparate/islands        	     100	   1138578 ns/op	  175592 B/op	      10 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCombined/single/reuse         	    1695	     69319 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/single/allocate      	    1671	     71246 ns/op	   24577 B/op	       3 allocs/op
+BenchmarkMixtureCombined/diag/reuse           	     753	    159028 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/diag/allocate        	     702	    168666 ns/op	   98310 B/op	       3 allocs/op
+BenchmarkMixtureCombined/multi/reuse          	     507	    235968 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/multi/allocate       	     493	    241823 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/wide/reuse           	     592	    201860 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/wide/allocate        	     583	    205034 ns/op	   49153 B/op	       3 allocs/op
+BenchmarkMixtureCombined/small/reuse          	    6375	     18844 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/small/allocate       	    6158	     19720 ns/op	   11136 B/op	       3 allocs/op
+BenchmarkMixtureCombined/full/reuse           	     556	    214851 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/full/allocate        	     546	    218940 ns/op	   49154 B/op	       3 allocs/op
+BenchmarkMixtureCombined/odd/reuse            	    1096	    109213 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/odd/allocate         	    1101	    109467 ns/op	   15488 B/op	       3 allocs/op
+BenchmarkMixtureCombined/dense/reuse          	     132	    907887 ns/op	       1 B/op	       0 allocs/op
+BenchmarkMixtureCombined/dense/allocate       	     130	    912721 ns/op	   49155 B/op	       3 allocs/op
+BenchmarkMixtureCombined/separated/reuse      	     222	    537762 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/separated/allocate   	     219	    545234 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/paired/reuse         	     213	    565428 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/paired/allocate      	     205	    578143 ns/op	   81924 B/op	       3 allocs/op
+BenchmarkMixtureCombined/islands/reuse        	     307	    389950 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMixtureCombined/islands/allocate     	     300	    398634 ns/op	  147461 B/op	       3 allocs/op
+PASS

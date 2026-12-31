@@ -72,3 +72,18 @@ func ExampleDBSCAN() {
 	// core points: 6
 	// last point is noise: true
 }
+
+// Request scores and labels together without storing probabilities.
+func ExampleGaussianMixture_EvaluateInto() {
+	m := classic.NewGaussianMixture(classic.WithGMMComponents(2), classic.WithGMMSeed(1))
+	if err := m.Fit([][]float64{{0}, {1}, {9}, {10}}); err != nil {
+		panic(err)
+	}
+	q := [][]float64{{0}, {1}, {10}}
+	scores, labels := make([]float64, len(q)), make([]int, len(q))
+	if err := m.EvaluateInto(scores, nil, labels, q); err != nil {
+		panic(err)
+	}
+	fmt.Println(len(scores), labels[0] == labels[1], labels[0] != labels[2])
+	// Output: 3 true true
+}
