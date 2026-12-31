@@ -15,6 +15,59 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## DoRA column kernels on Apple M2 Pro, 2026-12-31
+
+A one-worker profile of the width-1024 Accelerate workspace attributed
+43% of sampled time to the direction update and normalization and 51% to
+the derivative. The tape and workspace now share FP32 column kernels.
+Each column still accumulates in ascending row order. The derivative
+squares the rounded norm once per column. ARM64 NEON processes eight
+features at a time, keeping FP64 products and divisions and the FP32
+rounding points between operations. Short tails and bands containing
+zero norms use scalar division rules.
+
+Median µs per warmed forward and backward step. Each GoAI column shows
+previous → new workspace time. Workers denote Go and PyTorch settings.
+Apple Accelerate manages its own threads. The 1024, 512 and 256 widths
+use 16, 64 and 128 rows and ranks 8, 16 and 8 respectively.
+
+| Workers | Width | dX | Pure Go | Accelerate | PyTorch 2.12.1 |
+|---|---:|---|---:|---:|---:|
+| 1 | 1024 | No | 7343 → 4026 | 4708 → 1521 | 2992 |
+| 1 | 1024 | Yes | 7647 → 4343 | 4800 → 1603 | 3128 |
+| 1 | 512 | No | 2118 → 1289 | 1226 → 432 | 810 |
+| 1 | 512 | Yes | 2304 → 1467 | 1255 → 459 | 843 |
+| 1 | 256 | No | 596 → 382 | 325 → 127 | 268 |
+| 1 | 256 | Yes | 687 → 471 | 344 → 145 | 287 |
+| 8 | 1024 | No | 1904 → 1507 | 1405 → 1029 | 1556 |
+| 8 | 1024 | Yes | 2036 → 1622 | 1523 → 1132 | 1700 |
+| 8 | 512 | No | 820 → 723 | 468 → 365 | 766 |
+| 8 | 512 | Yes | 924 → 827 | 501 → 402 | 812 |
+| 8 | 256 | No | 454 → 404 | 187 → 130 | 523 |
+| 8 | 256 | Yes | 508 → 463 | 204 → 147 | 549 |
+
+Accelerate workspace medians were 1.50–4.04× faster than eager PyTorch
+with differentiation through the norm. Pure Go led in five eight-worker
+cases. PyTorch led pure Go on one worker and at width 512 with dX on
+eight. The tape also improved on one worker. On eight workers the largest
+tape regression was 869 → 906 µs for Accelerate at width 512 without dX.
+Media analysis ran in the background. Small changes may be noise.
+
+All 54 workspace outputs and gradients matched the prior GoAI results
+bitwise. Maximum absolute error against PyTorch remained below 4.86e-6.
+An independent scalar oracle checks zero columns, unaligned bands,
+vector tails and in-place derivatives.
+
+Follow the [DoRA training procedure](#dora-training-on-apple-m2-pro-2026-12-31)
+with complete baseline `bda534578` and this revision. Pass the previous
+BLAS binary as the fourth argument to include both versions of both
+workspaces. Eight rounds alternate order and time ten steps per sample.
+[Raw tape and workspace measurements](../internal/benchcompare/leadership/evidence/m2-dora-columns-20261231/timings.csv)
+
+```sh
+python3 internal/benchcompare/dora_training_compare.py /tmp/old-cpu /tmp/dora-cpu /tmp/dora-blas /tmp/old-blas
+```
+
 ## DoRA training on Apple M2 Pro, 2026-12-31
 
 A width-1024 DoRA step allocated 25.4 MB on Accelerate. The direction,

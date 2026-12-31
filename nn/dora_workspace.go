@@ -2,9 +2,9 @@ package nn
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostdora"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -70,32 +70,8 @@ func (w *DoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
 	rows, cols := w.v.Shape()[0], w.v.Shape()[1]
 	v, base := w.v.Storage().F32(), w.base.Contiguous().Storage().F32()
 	m, weight := w.m.Contiguous().Storage().F32(), w.weight.Storage().F32()
-	clear(w.norms)
 	parallel.Rows(cols, func(lo, hi int) {
-		// Round V as in AXPY before accumulating its norm in row order.
-		for i := range rows {
-			start := i * cols
-			for j := lo; j < hi; j++ {
-				k := start + j
-				val := float32(w.alpha*float64(v[k]) + float64(base[k]))
-				v[k] = val
-				w.norms[j] += float64(val) * float64(val)
-			}
-		}
-		for j := lo; j < hi; j++ {
-			w.norms[j] = math.Sqrt(w.norms[j])
-		}
-		for i := range rows {
-			start := i * cols
-			for j := lo; j < hi; j++ {
-				k := start + j
-				if n := w.norms[j]; n > 0 {
-					weight[k] = float32(float64(m[j]) * float64(v[k]) / n)
-				} else {
-					weight[k] = 0
-				}
-			}
-		}
+		hostdora.Weights(weight, v, base, m[lo:hi], w.norms[lo:hi], w.alpha, rows, cols, lo, hi)
 	})
 	if err := w.product(w.y, x, w.weight); err != nil {
 		return nil, err
@@ -147,34 +123,7 @@ func (w *DoRAWorkspace) directionGradient() {
 	rows, cols := w.v.Shape()[0], w.v.Shape()[1]
 	v, g := w.v.Storage().F32(), w.weight.Storage().F32()
 	m, dm := w.m.Contiguous().Storage().F32(), w.dm.Storage().F32()
-	clear(w.dots)
 	parallel.Rows(cols, func(lo, hi int) {
-		for i := range rows {
-			start := i * cols
-			for j := lo; j < hi; j++ {
-				w.dots[j] += float64(g[start+j]) * float64(v[start+j])
-			}
-		}
-		for j := lo; j < hi; j++ {
-			n := w.norms[j]
-			dm[j] = 0
-			if n != 0 {
-				dm[j] = float32(w.dots[j] / n)
-				w.scales[j] = float64(m[j]) / n
-			}
-		}
-		// Match the tape's full norm derivative and its FP32 rounding
-		// boundary between DoRAWeight and the AXPY gradient.
-		for i := range rows {
-			start := i * cols
-			for j := lo; j < hi; j++ {
-				k := start + j
-				var dv float32
-				if n := w.norms[j]; n != 0 {
-					dv = float32(w.scales[j] * (float64(g[k]) - float64(v[k])*w.dots[j]/(n*n)))
-				}
-				g[k] = dv * float32(w.alpha)
-			}
-		}
+		hostdora.Gradient(g, v, g, m[lo:hi], dm[lo:hi], w.norms[lo:hi], w.dots[lo:hi], w.scales[lo:hi], float32(w.alpha), rows, cols, lo, hi)
 	})
 }
