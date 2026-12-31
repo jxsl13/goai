@@ -21,6 +21,10 @@ var softmaxCases = []softmaxCase{
 	{"many", 2048, 12, 8, 1024},
 	{"wide", 2048, 64, 3, 2048},
 	{"large", 10000, 32, 5, 4096},
+	{"sparse2", 8192, 128, 2, 1024},
+	{"sparse3", 4096, 96, 3, 1024},
+	{"sparse5", 4096, 64, 5, 1024},
+	{"mixed", 2048, 65, 3, 1024},
 }
 
 func (tc softmaxCase) data() ([][]float64, []int, [][]float64) {
@@ -31,9 +35,25 @@ func (tc softmaxCase) data() ([][]float64, []int, [][]float64) {
 		c := i % tc.k
 		row := make([]float64, tc.d)
 		for j := range row {
-			row[j] = rng.NormFloat64()
+			switch tc.name {
+			case "sparse2", "sparse3", "sparse5":
+				if rng.IntN(32) == 0 {
+					row[j] = rng.NormFloat64()
+				}
+			case "mixed":
+				if i%16 == 0 || rng.IntN(32) == 0 {
+					row[j] = rng.NormFloat64()
+				}
+			default:
+				row[j] = rng.NormFloat64()
+			}
 		}
-		row[c] += .75
+		if tc.name == "sparse2" || tc.name == "sparse3" || tc.name == "sparse5" || tc.name == "mixed" {
+			// Vary the signal independently of which features are present.
+			row[c] = rng.NormFloat64() + .3
+		} else {
+			row[c] += .75
+		}
 		if i < tc.n {
 			y[i] = c
 		}

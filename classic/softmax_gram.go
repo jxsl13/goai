@@ -18,7 +18,7 @@ func softmaxBands(m, nw int) []int {
 
 // Construct the worker closure once for all Newton steps. Each call
 // overwrites just the blocks owned by the supplied class pairs.
-func softmaxGramBuilder(grams []float64, offsets []int, x []float64, stride int, probs []float64, k int, pairs [][2]int, cuts []int, workers int) func() {
+func softmaxGramBuilder(grams []float64, offsets []int, sparse softmaxSparse, x []float64, stride int, probs []float64, k int, pairs [][2]int, cuts []int, workers int) func() {
 	size := offsets[len(offsets)-1]
 	bands := len(cuts) - 1
 	tasks := bands * len(pairs)
@@ -26,7 +26,12 @@ func softmaxGramBuilder(grams []float64, offsets []int, x []float64, stride int,
 		for t := lo; t < hi; t++ {
 			q, band := t/bands, t%bands
 			pair := pairs[q]
-			softmaxGramPair(grams[q*size:][:size], offsets, x, stride, probs, k, cuts[band], cuts[band+1], pair[0], pair[1])
+			block := grams[q*size:][:size]
+			if sparse != nil {
+				sparse.gram(block, offsets, probs, k, cuts[band], cuts[band+1], pair[0], pair[1])
+				continue
+			}
+			softmaxGramPair(block, offsets, x, stride, probs, k, cuts[band], cuts[band+1], pair[0], pair[1])
 		}
 	}
 	return func() {

@@ -11,12 +11,15 @@ import tempfile
 from time import perf_counter_ns
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from sklearn.linear_model import LogisticRegression
 from threadpoolctl import threadpool_limits
 
 SHAPES = {"tiny": (64, 3, 2, 1), "binary": (4096, 24, 2, 2048), "three": (4000, 20, 3, 1024),
           "odd": (1027, 17, 4, 513), "many": (2048, 12, 8, 1024), "wide": (2048, 64, 3, 2048),
           "large": (10000, 32, 5, 4096)}
+SPARSE = {"sparse2": (8192, 128, 2, 1024), "sparse3": (4096, 96, 3, 1024),
+          "sparse5": (4096, 64, 5, 1024), "mixed": (2048, 65, 3, 1024)}
 
 
 def measure(run, rounds):
@@ -52,8 +55,9 @@ def compare(args, directory):
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "operation", "workers", "go_ns", "lbfgs_ns", "newton_cholesky_ns",
-                     "numpy_ns", "max_sklearn_error", "max_numpy_error", "max_gradient"])
-    for name, (n, d, k, q) in SHAPES.items():
+                     "numpy_ns", "max_sklearn_error", "max_numpy_error", "max_gradient",
+                     "csr_lbfgs_ns", "csr_newton_cholesky_ns"])
+    for name, (n, d, k, q) in (SHAPES | SPARSE).items():
         data = np.fromfile(directory / (name + ".bin"), "<f8")
         x, query, w, b, pred = np.split(data, np.cumsum([n*d, q*d, d*k, k]))
         x, query, w, pred = x.reshape(n, d), query.reshape(q, d), w.reshape(d, k), pred.reshape(q, k)
@@ -67,22 +71,28 @@ def compare(args, directory):
         np.testing.assert_allclose(pred, direct, atol=1e-12, rtol=0)
         np.testing.assert_allclose(pred.sum(axis=1), 1, atol=1e-12, rtol=0)
         fit_times, pred_times, errors = [], [], []
-        for solver in ("lbfgs", "newton-cholesky"):
-            def fit():
-                return LogisticRegression(C=np.inf, solver=solver, tol=1e-10, max_iter=100).fit(x, y)
+        # Include prepacked CSR as a separate reference. Its conversion
+        # cost is excluded, while GoAI packs its dense input inside Fit.
+        inputs = [(x, query)]
+        if name in SPARSE:
+            inputs.append((csr_matrix(x), csr_matrix(query)))
+        for train, test in inputs:
+            for solver in ("lbfgs", "newton-cholesky"):
+                def fit():
+                    return LogisticRegression(C=np.inf, solver=solver, tol=1e-10, max_iter=100).fit(train, y)
 
-            model, fit_ns = measure(fit, args.rounds)
-            output, pred_ns = measure(lambda: model.predict_proba(query), args.rounds)
-            np.testing.assert_allclose(output, pred, rtol=0, atol=1e-5)
-            errors.append(np.max(np.abs(output - pred)))
-            fit_times.append(fit_ns)
-            pred_times.append(pred_ns)
+                model, fit_ns = measure(fit, args.rounds)
+                output, pred_ns = measure(lambda: model.predict_proba(test), args.rounds)
+                np.testing.assert_allclose(output, pred, rtol=0, atol=1e-5)
+                errors.append(np.max(np.abs(output - pred)))
+                fit_times.append(fit_ns)
+                pred_times.append(pred_ns)
         for op, refs, numpy_ns in [("fit", fit_times, ""), ("proba", pred_times, direct_ns)]:
             samples = times[name, op]
             if len(samples) != args.rounds:
                 raise ValueError(f"missing samples for {name} {op}")
-            writer.writerow([name, op, args.workers, median(samples), *refs, numpy_ns, max(errors),
-                             np.max(np.abs(direct - pred)), gradient])
+            writer.writerow([name, op, args.workers, median(samples), *refs[:2], numpy_ns, max(errors),
+                             np.max(np.abs(direct - pred)), gradient, *(refs[2:] or ["", ""])])
 
 
 if __name__ == "__main__":

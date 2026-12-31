@@ -69,6 +69,10 @@ func cholSolveTo(a [][]float64, b []float64, factor [][]float64, x []float64) er
 			out[i] = math.Sqrt(v)
 		}
 	}
+	return cholSubstitute(factor, b, x)
+}
+
+func cholSubstitute(factor [][]float64, b, x []float64) error {
 	for i, v := range b {
 		for j := range i {
 			v -= factor[i][j] * x[j]

@@ -154,6 +154,11 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		}
 	}
 
+	return m.fitNewton(x, y, k, steps, compressSoftmax(x, d))
+}
+
+func (m *SoftmaxRegression) fitNewton(x [][]float64, y []int, k, steps int, sparse softmaxSparse) error {
+	n, d := len(x), len(x[0])
 	// Augmented design: xa[i] = [x[i]..., 1] so the trailing weight row is the
 	// per-class intercept. The softmax has a gauge freedom (adding a per-sample
 	// constant to every logit leaves probabilities unchanged), so we fix the
@@ -168,17 +173,20 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	// Zero padding keeps each load inside the same observation.
 	xaStride := (mAug + 3) &^ 3
 	finite := true
-	xaFlat := make([]float64, n*xaStride)
-	for i := range n {
-		row := xaFlat[i*xaStride : i*xaStride+mAug : i*xaStride+mAug]
-		copy(row, x[i])
-		for _, v := range x[i] {
-			if !(math.Abs(v) < math.Inf(1)) {
-				finite = false
-				break
+	var xaFlat []float64
+	if sparse == nil {
+		xaFlat = make([]float64, n*xaStride)
+		for i := range n {
+			row := xaFlat[i*xaStride : i*xaStride+mAug : i*xaStride+mAug]
+			copy(row, x[i])
+			for _, v := range x[i] {
+				if !(math.Abs(v) < math.Inf(1)) {
+					finite = false
+					break
+				}
 			}
+			row[d] = 1
 		}
-		row[d] = 1
 	}
 	p := mAug * kEff
 	theta := make([]float64, p)
@@ -191,14 +199,16 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	forward := func(th []float64) float64 {
 		work := func(lo, hi int) {
 			batchEnd := lo
-			if mAug >= 8 && (k == 2 || k == 3 || k == 5) {
+			if sparse == nil && mAug >= 8 && (k == 2 || k == 3 || k == 5) {
 				for ; batchEnd+4 <= hi; batchEnd += 4 {
 					softmaxTrain4(probFlat[batchEnd*k:][:4*k], xaFlat[batchEnd*xaStride:][:4*xaStride], th, xaStride, mAug, k)
 				}
 			}
 			for i := lo; i < hi; i++ {
 				pr := probFlat[i*k:][:k]
-				if i >= batchEnd {
+				if sparse != nil {
+					sparse.logits(pr[:kEff], th, i)
+				} else if i >= batchEnd {
 					softmaxLogits(pr[:kEff], xaFlat[i*xaStride:][:mAug], th)
 				}
 				pr[kEff] = 0
@@ -281,18 +291,22 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 			pairs = append(pairs, [2]int{i, j})
 		}
 	}
-	buildGrams := softmaxGramBuilder(grams, offsets, xaFlat, xaStride, probFlat, k, pairs, cuts, workers)
+	buildGrams := softmaxGramBuilder(grams, offsets, sparse, xaFlat, xaStride, probFlat, k, pairs, cuts, workers)
 	var buildInitial func()
 	if finite && numPairs > 2 {
 		initialCuts := softmaxBands(mAug, max(1, workers/2))
-		buildInitial = softmaxGramBuilder(grams, offsets, xaFlat, xaStride, probFlat, k, pairs[:2], initialCuts, workers)
+		buildInitial = softmaxGramBuilder(grams, offsets, sparse, xaFlat, xaStride, probFlat, k, pairs[:2], initialCuts, workers)
 	}
 	// Accumulate contiguous class gradients in the trial workspace.
 	// Each class sees every observation in the same order as the loss.
 	gradient := func(lo, hi int) {
 		for c := lo; c < hi; c++ {
 			sums := trial[c*mAug:][:mAug]
-			softmaxGradient(sums, xaFlat, probFlat, y, xaStride, k, c, finite)
+			if sparse != nil {
+				sparse.gradient(sums, probFlat, y, k, c)
+			} else {
+				softmaxGradient(sums, xaFlat, probFlat, y, xaStride, k, c, finite)
+			}
 			for a, v := range sums {
 				grad[a*kEff+c] = v * invN
 			}
@@ -342,7 +356,7 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		eps := 1e-8
 		for {
 			softmaxHessian(h, grams, offsets, kEff, invN, eps)
-			err := cholSolveTo(h, grad, h, delta)
+			err := softmaxSolve(h, grad, delta)
 			if err == nil {
 				break
 			}
@@ -364,6 +378,15 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 		for range 40 {
 			for i := range theta {
 				trial[i] = theta[i] - alpha*delta[i]
+			}
+			// A zero feature times a nonfinite coefficient cannot be
+			// omitted. Replay with explicit zeros if a trial overflows.
+			if sparse != nil {
+				for _, v := range trial {
+					if !(math.Abs(v) < math.Inf(1)) {
+						return m.fitNewton(x, y, k, steps, nil)
+					}
+				}
 			}
 			newLoss = forward(trial)
 			if newLoss <= loss-1e-4*alpha*gd {
