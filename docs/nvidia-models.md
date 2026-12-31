@@ -433,7 +433,8 @@ The attention KV for the matching prefix remains in the slot.
 
 A repeat, an edit of only the final token or an extension can reuse
 the saved prefix. A match with the live state can be longer.
-Long prompts also support [edits within the last 64 tokens](#nemotron-h-suffix-edits).
+Long prompts also support [edits within the last 64 tokens](#nemotron-h-suffix-edits)
+and [earlier edits](#periodic-nemotron-h-checkpoints).
 An edit before every available checkpoint requires a fresh pass. A failed restore falls back to position zero.
 Disable snapshots with `--ctx-checkpoints 0` or `--cache-ram 0`.
 A request with `cache_prompt=false` bypasses reuse.
@@ -443,8 +444,8 @@ A request with `cache_prompt=false` bypasses reuse.
 | Nano 4B Q4_K_M | 87,478,272 | 85,026,816 |
 | Lightning 30B-A3B Q4_0 | 51,625,984 | 49,930,240 |
 
-The memory planner reserves space for two snapshots when the model
-context supports prompts of at least 256 tokens, otherwise one.
+The memory planner reserves one snapshot, a second for model contexts
+of at least 256 tokens and one more at each of 640 and 1,152 tokens.
 The scheduler allocates them on demand within the prompt cache budget.
 A snapshot above the signed 32-bit Metal allocation limit is skipped.
 
@@ -554,3 +555,68 @@ Compare each cached response to a fresh pass with reuse disabled.
 All 400 greedy output IDs matched across Nano and Lightning.
 At 577 tokens, the saved state lands one row into the second
 512-row chunk, so the convolution must read the preceding history.
+
+### Periodic Nemotron-H checkpoints
+
+For longer prompts the scheduler can save two more recurrent states.
+It retains the most recent eligible interval boundaries at least
+128 rows before the end. The default interval is 512 tokens.
+Larger values of `--checkpoint-min-step` increase that spacing.
+The Metal scan captures at most one state per chunk, so the interval
+cannot be smaller than 512. The 64-token suffix state takes priority
+if a resumed chunk contains both positions.
+
+For a 1,792-token prompt, the default plan can keep positions 1,024,
+1,536, 1,728 and 1,791. An edit starting at 1,100 restores position
+1,024 and invalidates later states before the attention rows change.
+An edit starting at 900 requires a fresh pass. The scheduler skips
+earlier boundaries that the same prefill would evict.
+
+The two additional states together cost up to 162.2 MiB on Nano
+or 95.2 MiB on Lightning. Use `--ctx-checkpoints 2` to retain only
+the two suffix states. A smaller `--cache-ram` budget also removes
+periodic states first. The planner reserves the model maximum
+even when the active request needs fewer snapshots.
+
+#### Measuring earlier edits
+
+Use parent `b85915ca9` and the single-slot M2 Pro setup from
+[Nemotron-H suffix edits](#nemotron-h-suffix-edits). Test lengths
+768, 1,536 and 1,792 in order. Verify the input length before
+submitting each request. Prime the word-count prompt, then replace
+its last 128, 512 and 768 IDs in that order. Finish each length
+with the original prompt and reuse disabled. Request eight greedy
+tokens with EOS suppressed. Each process runs one sweep. Run parent,
+revision, llama-server 10566 and then reverse the order for Nano.
+For Lightning run revision, parent, parent, revision.
+
+| Model | Input | Changed IDs | Reused rows in revision | Parent ms | Revision ms | llama-server ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Nano | 768 | 128 | 512 | 1365.49 | 488.70 | 1241.02 |
+| Nano | 768 | 512 | 0 | 1363.55 | 1374.08 | 1266.32 |
+| Nano | 1536 | 512 | 1024 | 2655.95 | 892.11 | 1252.07 |
+| Nano | 1792 | 128 | 1536 | 3153.74 | 497.89 | 675.04 |
+| Nano | 1792 | 512 | 1024 | 3152.21 | 1402.19 | 1856.41 |
+| Nano | 1792 | 768 | 1024 | 3154.46 | 1396.78 | 1857.63 |
+| Lightning | 1536 | 512 | 1024 | 2295.67 | 794.21 | — |
+| Lightning | 1792 | 128 | 1536 | 2720.65 | 467.88 | — |
+| Lightning | 1792 | 512 | 1024 | 2713.37 | 1212.21 | — |
+| Lightning | 1792 | 768 | 1024 | 2701.13 | 1202.98 | — |
+
+Times are medians of two observations to first nonempty text.
+The parent reused no rows on these edits. At 1,792 tokens llama-server
+reused 1,532, 1,020 and 1,020 rows respectively. It also retained
+1,532 rows on the initial request at this length, so compare the
+first pass only between the two GoAI versions. Nano took 3,156.80 ms
+on the parent and 3,169.67 ms on the revision. The corresponding
+Lightning values were 2,684.73 and 2,677.31 ms.
+
+```sh
+go test ./nlp/gpu -run 'TestNemotronHCheckpointCuts|TestNemotronHPeriodicCheckpoints' -v
+```
+
+All 90 Nano and 60 Lightning streamed completions agreed by workload.
+A separate native comparison covered 639, 640, 1,536 and 1,792 input
+tokens with edits of 1, 64, 128, 512 and, where possible, 768 tokens.
+All 288 greedy IDs matched fresh generation. The 639 and 640 cases
+straddle the first periodic checkpoint.

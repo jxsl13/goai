@@ -61,7 +61,7 @@ func (d *singleDecoder) queuePrefix(r *scheduledBatchRequest) int {
 		return 0
 	}
 	n, _, restore := d.singlePrefixMatch(r.history, !r.preempted && (r.shift == nil || len(r.history) < d.Ctx()))
-	if restore && d.branchState == nil && d.mixerState == nil && (d.checkpoint == nil || d.checkpoint.owner != d.dec) {
+	if restore && len(d.periodic) == 0 && d.branchState == nil && d.mixerState == nil && (d.checkpoint == nil || d.checkpoint.owner != d.dec) {
 		return 0
 	}
 	return n
