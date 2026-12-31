@@ -28,30 +28,35 @@ func (m *LinearRegression) Fit(x [][]float64, y []float64) error {
 		return fmt.Errorf("classic: bad shapes n=%d len(y)=%d", n, len(y))
 	}
 	d := len(x[0])
-	da := d + 1 // augmented with intercept
-	// Form the normal-equations Gram matrix XᵀX and Xᵀy through the AVX f64 GEMM
-	// (backend OpMatMul) instead of a pure-Go scalar triple loop: the O(n·d²)
-	// accumulation is exactly a matmul, and routing it through the vectorised
-	// kernel brings OLS to BLAS class (measured 357 → ~30 ms at 20k×100, ahead of
-	// scikit-learn's LAPACK path). The augmented design [x…, 1] is a single dense
-	// [n, da] tensor; XᵀX = Xaugᵀ·Xaug and Xᵀy = Xaugᵀ·y.
+	for _, row := range x {
+		if len(row) != d {
+			return fmt.Errorf("classic: ragged X")
+		}
+	}
+	be, ok := backend.Get(backend.CPU)
+	if !ok {
+		return fmt.Errorf("classic: cpu backend unavailable")
+	}
+	if d <= olsGramLimit {
+		sparse := olsLowDensity(x, d)
+		// On portable builds the backend wins for larger serial
+		// products and wide dense matrices.
+		if sparse || nativeGram4 || d <= 32 || d <= 128 && runtime.GOMAXPROCS(0) > 1 && n*d*d >= 1<<18 {
+			return m.fitGram(x, y, d, sparse)
+		}
+	}
+	da := d + 1
+	// Larger Gram matrices use the backend's blocked matrix multiply.
 	xaug := tensor.New(tensor.F64, tensor.Shape{n, da})
 	xf := xaug.Storage().F64()
 	for r := range n {
 		row := x[r]
-		if len(row) != d {
-			return fmt.Errorf("classic: ragged X")
-		}
 		base := r * da
 		copy(xf[base:base+d], row)
 		xf[base+d] = 1
 	}
 	yt := tensor.New(tensor.F64, tensor.Shape{n, 1})
 	copy(yt.Storage().F64(), y)
-	be, ok := backend.Get(backend.CPU)
-	if !ok {
-		return fmt.Errorf("classic: cpu backend unavailable")
-	}
 	ctx := backend.NewContext().WithBackend(be)
 	xaugT, err := xaug.Transpose(0, 1)
 	if err != nil {
@@ -94,11 +99,16 @@ func (m *LinearRegression) Predict(x [][]float64) ([]float64, error) {
 		if len(row) != len(m.Coef) {
 			return nil, fmt.Errorf("classic: LinearRegression.Predict row %d width %d, want %d", i, len(row), len(m.Coef))
 		}
-		s := m.Intercept
-		for j, v := range row {
-			s += m.Coef[j] * v
+		if len(x) < 4 {
+			sum := m.Intercept
+			for j, v := range row {
+				sum += m.Coef[j] * v
+			}
+			out[i] = sum
 		}
-		out[i] = s
+	}
+	if len(x) >= 4 {
+		m.predictRows(out, x)
 	}
 	return out, nil
 }

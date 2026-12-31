@@ -2,9 +2,11 @@
 
 package classic
 
-//go:noescape
-func pcaAccumulate4(data, a, b, c, e *float64, stride, first, last int)
+const nativeGram4 = true
 
-func pcaAccumulate(data []float64, stride int, block *[4][pcaTallLimit]float64, first, last int) {
-	pcaAccumulate4(&data[first*stride], &block[0][0], &block[1][0], &block[2][0], &block[3][0], stride, first, last)
+//go:noescape
+func gram4Kernel(data, a, b, c, e *float64, stride, first, last int)
+
+func accumulateGram4(data []float64, stride int, a, b, c, e []float64, first, last int) {
+	gram4Kernel(&data[first*stride], &a[0], &b[0], &c[0], &e[0], stride, first, last)
 }

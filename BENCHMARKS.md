@@ -1241,6 +1241,16 @@ auto. The 64×512 fit requesting all 64 components improved from
 4.987 to 0.871 ms over the previous GoAI build.
 [Paired timings, rank-deficient cases and external comparisons](internal/benchcompare/leadership/evidence/m2-wide-pca-20261231/README.md).
 
+### Ordinary least squares
+
+On M2 Pro at a 12-worker limit, a 20000×100 fit took 1.784 ms in GoAI,
+34.435 ms in scikit-learn and 1.704 ms with NumPy normal equations.
+On an 8192×128 sparse fixture supplied as dense rows, GoAI took 0.662 ms
+versus 0.804 ms with NumPy and 3.623 ms with scikit-learn on preconverted
+CSR input. GoAI uses normal equations, which square the design matrix's
+condition number.
+[Fit and prediction measurements, accuracy and reproduction](internal/benchcompare/leadership/evidence/m2-ols-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6
