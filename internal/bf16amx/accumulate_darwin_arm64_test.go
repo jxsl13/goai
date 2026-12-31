@@ -40,3 +40,74 @@ func TestTileF64Add(t *testing.T) {
 		}
 	}
 }
+
+func TestDequantizedPartialTile(t *testing.T) {
+	if !Available() {
+		t.Skip("physical M2 AMX unavailable")
+	}
+	for _, shape := range [][3]int{{3, 4096, 256}, {8, 2048, 2048}, {4, 4096, 128}, {4, 4095, 512}, {4, 128, 8193}} {
+		if Dequantized(nil, nil, shape[0], shape[1], shape[2], nil, nil) {
+			t.Fatalf("unexpected dispatch at %v", shape)
+		}
+	}
+	parallel := func(n, _ int, run func(int, int)) { run(0, n) }
+	for _, shape := range [][3]int{{4, 4096, 256}, {17, 128, 515}, {33, 128, 512}} {
+		m, n, k := shape[0], shape[1], shape[2]
+		x := make([]float32, m*k)
+		for i := range x {
+			x[i] = float32(i%37-18) / 13
+		}
+		y := make([]float32, m*n)
+		decode := func(row []float32, col int) {
+			for i := range row {
+				row[i] = float32((col+i)%19-9) / 7
+			}
+		}
+		if !Dequantized(x, y, m, n, k, parallel, decode) {
+			t.Fatalf("no dispatch at %v", shape)
+		}
+		w := make([]float32, k)
+		for c := range n {
+			decode(w, c)
+			for r := range m {
+				var sum float64
+				for i, v := range w {
+					sum += float64(x[r*k+i]) * float64(v)
+				}
+				if got := y[r*n+c]; math.Float32bits(got) != math.Float32bits(float32(sum)) {
+					t.Fatalf("%v [%d,%d] got %g want %g", shape, r, c, got, float32(sum))
+				}
+			}
+		}
+	}
+}
+
+// Compare the original column-at-a-time stores with the same transpose
+// at two source strides. Decoding the source rows is outside this timing.
+func BenchmarkDequantizedPanel(b *testing.B) {
+	const k = 4096
+	dst := make([]float64, k*columnTile)
+	src := make([]float32, (k+16)*columnTile)
+	for i := range src {
+		src[i] = float32(i%43-21) / 17
+	}
+	b.Run("scalar", func(b *testing.B) {
+		for b.Loop() {
+			for c := range columnTile {
+				for feature, v := range src[c*k:][:k] {
+					dst[feature*columnTile+c] = float64(v)
+				}
+			}
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		stride int
+	}{{"contiguous", k}, {"padded", k + 16}} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				PackTransposeF32(&dst[0], &src[0], columnTile, k, tc.stride)
+			}
+		})
+	}
+}

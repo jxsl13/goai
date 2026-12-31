@@ -18,6 +18,9 @@ func TestKQuantAMXPrefillMatchesPortable(t *testing.T) {
 	t.Run("short", func(t *testing.T) {
 		checkKQuantNativePrefillWidth(t, quantDecodeExactAMX, 512, []int{16, 17, 31})
 	})
+	t.Run("partial", func(t *testing.T) {
+		checkKQuantNativePrefillWidth(t, quantDecodeExactAMX, 6656, []int{4, 7, 15, 16})
+	})
 	t.Run("wide", func(t *testing.T) {
 		checkKQuantNativePrefillWidth(t, quantDecodeExactAMX, 8960, []int{64, 257})
 	})
