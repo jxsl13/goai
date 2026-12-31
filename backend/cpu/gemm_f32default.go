@@ -2,6 +2,8 @@
 
 package cpu
 
+import "github.com/jxsl13/goai/internal/simd"
+
 // gemmF32 computes C[m,n] = A·B, f32 — the portable default. Accumulates in an
 // f64 scratch (§V10) then narrows once, so the result is BIT-IDENTICAL to the
 // f64 reference (§V3, §V11 tol 0). The perf builds override this entry point
@@ -12,6 +14,24 @@ func gemmF32(A, B, C []float32, m, k, n int) {
 	//perfscan:ignore PS3042 non-simd fallback build (not benched path); producer+narrow same band already cache-local
 	accP := getF64(m * n) // pooled zeroed f64 accumulation scratch (§V10, §T463)
 	acc := *accP
+	// A single supervised token (or a decode step) has no row
+	// parallelism. Split independent output columns without changing
+	// the ascending feature order of any FP64 accumulator.
+	if m == 1 && n >= 512 && k >= 64 && k*n >= 1<<18 {
+		parallelWork(n, k, func(lo, hi int) {
+			gemvColsToF64(A, B, acc[lo:hi], k, n, lo, hi)
+			for j := lo; j < hi; j++ {
+				C[j] = float32(acc[j])
+			}
+		})
+		// Different instruction operand orders can select different NaN
+		// payloads. Replay the original row loop for exceptional products.
+		if simd.AllFiniteF32(C[:n]) {
+			putF64(accP)
+			return
+		}
+		clear(acc)
+	}
 	// The narrowing runs INSIDE the band, not after it. Each band already owns rows
 	// [loRow,hiRow) of the accumulator, and it owns the same rows of C, so converting them there
 	// is disjoint and element-wise — bit-identical, and it removes a serial O(m*n) pass that every

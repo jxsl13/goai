@@ -117,3 +117,29 @@ func TestPartialAMXRowsParallelReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestShortWideHeadGradientAMX(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	const m, n = 128, 4096
+	for _, k := range []int{8, 17, 31} {
+		a := widenedFixture(t, m, k, true, 13)
+		b := widenedFixture(t, k, n, false, 31)
+		out := tensor.Full(tensor.F32, tensor.Shape{m, n}, 77)
+		if !matmulWidenedF32AMX(a, b, out, m, k, n) {
+			t.Fatal("short wide head declined")
+		}
+		want := make([]float64, m*n)
+		gemmF32Band(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), want, 0, m, k, n)
+		for i, v := range out.Storage().F32() {
+			if math.Float32bits(v) != math.Float32bits(float32(want[i])) {
+				t.Fatalf("k=%d element %d got %x want %x", k, i, v, float32(want[i]))
+			}
+		}
+		a.SetF64(math.NaN(), m-1, k-1)
+		if matmulWidenedF32AMX(a, b, out, m, k, n) {
+			t.Fatal("NaN should trigger replay")
+		}
+	}
+}

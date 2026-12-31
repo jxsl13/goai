@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -47,8 +48,10 @@ func Destination(name string, in, outputs []*tensor.Tensor, m, n int) (*tensor.T
 	if out.Device().Kind() != tensor.KindCPU {
 		return nil, fmt.Errorf("%s: matmul into output must be on cpu, got %v", name, out.Device().Kind())
 	}
-	if out.Storage() == in[0].Storage() || out.Storage() == in[1].Storage() {
-		return nil, fmt.Errorf("%s: matmul into output must not alias an input", name)
+	for _, x := range in {
+		if out.Storage() == x.Storage() || (out.Dtype() == tensor.F32 && strided.OverlapF32(out.Storage().F32(), x.Storage().F32())) {
+			return nil, fmt.Errorf("%s: matmul into output must not alias an input", name)
+		}
 	}
 	return out, nil
 }
