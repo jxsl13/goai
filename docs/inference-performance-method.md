@@ -2124,6 +2124,12 @@ Compare complete output and response time in both cases.
      restores, and require matching logits after the original
      owners have released their state.
      [Alternating short headers](perf-notes-omlx.md#alternating-short-headers).
+203. Trace which slot supplies a hit and which slot receives
+     the resumed request. Interleave a short branch with an
+     exact repeat that ends on the next page boundary. Check
+     that the repeat leaves the branch usable. Then evict its
+     page and require a miss even if the state still exists.
+     [Parking short headers in idle slots](perf-notes-omlx.md#parking-short-headers-in-idle-slots).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

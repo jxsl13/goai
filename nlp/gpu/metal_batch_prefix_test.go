@@ -2741,3 +2741,79 @@ func TestMetalRootReplayLogits(t *testing.T) {
 		seq.Release()
 	}
 }
+
+func TestMetalParkedRootReplay(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, q8 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("q8=%t", q8), func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(1024), WithMetalSlotPromptSimilarity(.1)}
+			if q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 8, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			p := b.paged
+			const n = metalKVPageTokens - 1
+			ids := make([]int, n+1)
+			ids[n] = 11
+			save := func(id int) []float32 {
+				t.Helper()
+				ids[n-1] = id
+				seq := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+				defer seq.Release()
+				if seq.Len() != 0 {
+					t.Fatal("different final row matched")
+				}
+				rows := make([]int32, n)
+				rows[n-1] = int32(id)
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{rows}); err != nil {
+					t.Fatal(err)
+				}
+				seq.replayPrefix = true
+				seq.rememberLivePrefix(ids[:n])
+				return readPagedLogits(t, b, seq, 11)
+			}
+			for _, id := range []int{1, 2} {
+				save(id)
+			}
+			want := save(3)
+			save(4)
+			check := func(id int, want []float32) {
+				t.Helper()
+				ids[n-1] = id
+				seq := b.NewSequenceForPrompt(ids)
+				defer seq.Release()
+				if want == nil {
+					if seq.Len() != 0 {
+						t.Fatalf("expected miss, got %d", seq.Len())
+					}
+					return
+				}
+				if seq.Len() != n || !slices.Equal(readPagedLogits(t, b, seq, 11), want) {
+					t.Fatalf("bad restore for %d at %d", id, seq.Len())
+				}
+			}
+			check(3, want)
+			save(5)
+			check(4, nil)
+			check(3, want)
+			if p.states.Len() != 2 || int64(b.checkpointBytes) != 2*b.snapshotBytes() {
+				t.Fatal("overflow allocated another checkpoint")
+			}
+			key := metalPrefixHash(p.rootHash, ids[:n])
+			entry := p.byHash[key]
+			if entry == nil || entry.idle == nil || p.refs[entry.page] != 0 {
+				t.Fatal("parked tail is pinned")
+			}
+			p.free = append(p.free, b.evictIdlePage(entry.idle))
+			check(3, nil)
+		})
+	}
+}

@@ -1509,3 +1509,37 @@ func TestMetalRootReplayPair(t *testing.T) {
 		t.Fatal("retained evicted snapshot")
 	}
 }
+
+func TestParkedRootSelection(t *testing.T) {
+	b := idleSlotCacheFixture()
+	b.model.qwen35 = &qwen35Decoder{}
+	threshold := float32(.1)
+	b.slotSimilarity = &threshold
+	p := b.paged
+	const rows = metalKVPageTokens - 1
+	ids := make([]int, rows+3)
+	saved := metalPrefixDigest{length: rows, key: metalPrefixHash(p.rootHash, ids[:rows])}
+	entry := &metalCachedPage{key: saved.key, rootRows: rows}
+	entry.idle = p.idle.PushBack(entry)
+	p.byHash[saved.key] = entry
+	b.prefixes[0].parked = saved
+	if got := b.selectPrefixSlot(ids, len(ids)-1, false, "", 0); got.slot != 0 || got.length != rows {
+		t.Fatalf("missed parked header: %+v", got)
+	}
+	// An aligned exact replay must not consume the only short state.
+	if got := b.selectPrefixSlot(ids, len(ids)-1, false, "", metalKVPageTokens); got.slot != 1 || !got.shared {
+		t.Fatalf("overwrote shorter replay: %+v", got)
+	}
+	if p.matchesParkedPrompt(saved, ids[:rows-1], "") || p.matchesParkedPrompt(saved, ids, "adapter") {
+		t.Fatal("matched incompatible prompt")
+	}
+	ids[rows-1]++
+	if p.matchesParkedPrompt(saved, ids, "") {
+		t.Fatal("ignored final token")
+	}
+	ids[rows-1]--
+	p.free = nil
+	if p.matchesParkedPrompt(saved, ids, "") {
+		t.Fatal("selected read-only tail with no writable page")
+	}
+}

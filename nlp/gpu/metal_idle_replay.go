@@ -100,3 +100,55 @@ func (s *metalBatchSequence) parkActivePrompt(tokens []int) bool {
 	}
 	return b.publishIdleReplay(s.slot, target, tokens)
 }
+
+// parkRootReplay leaves the tail evictable and stores only the recurrent
+// state in an idle slot. Keep at least three quarters of the slots
+// available for ordinary histories, including exact repeats.
+func (s *metalBatchSequence) parkRootReplay(entry *metalCachedPage) bool {
+	b := s.decoder
+	limit := len(b.slots) / 4
+	if limit == 0 || entry.idle == nil || len(b.paged.free) == 0 {
+		return false
+	}
+	if b.slotSimilarity != nil && *b.slotSimilarity == 0 || b.lora != nil || b.mtp != nil || len(s.media) != 0 {
+		return false
+	}
+	if s.cacheBytes > 0 && s.cacheBytes < int64(b.checkpointBytes)+int64(len(b.slots))*b.snapshotBytes() {
+		return false
+	}
+	target, oldest, count := -1, -1, 0
+	for i := range b.prefixes {
+		slot := &b.prefixes[i]
+		if b.slots[i] != nil || slot.state.b != nil || len(slot.blocks) > 0 {
+			continue
+		}
+		if slot.parked.length != 0 {
+			if slot.parked.length >= metalKVPageTokens {
+				continue
+			}
+			if slot.parked.key == entry.key {
+				return true
+			}
+			count++
+			if oldest < 0 || slot.used < b.prefixes[oldest].used {
+				oldest = i
+			}
+			continue
+		}
+		if !slot.idleReplay && len(slot.live) <= 2*metalKVPageTokens && (target < 0 || slot.used < b.prefixes[target].used) {
+			target = i
+		}
+	}
+	if count >= limit || target < 0 {
+		target = oldest
+	}
+	if target < 0 {
+		return false
+	}
+	if b.settleFolds() != nil || !b.copyIdleState(s.slot, target, s.length) {
+		return false
+	}
+	b.prefixEpoch++
+	b.prefixes[target] = metalSlotPrefix{parked: metalPrefixDigest{length: s.length, key: entry.key}, used: b.prefixEpoch}
+	return true
+}
