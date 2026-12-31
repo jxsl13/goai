@@ -100,32 +100,82 @@ func (f *LU) factorPanel(start, end int, tmp []float64) bool {
 	}
 	luTranspose(tmp[start:], m[start*n+start:], n, n-start, end-start)
 	singular := false
-	for k := start; k < end; k++ {
-		col := tmp[(k-start)*n:][:n]
-		p, best := k, math.Abs(col[k])
-		for i := k + 1; i < n; i++ {
-			if x := math.Abs(col[i]); x > best {
-				best, p = x, i
+	for base := start; base < end; base += 8 {
+		stop := min(base+8, end)
+		for k := base; k < stop; k++ {
+			col := tmp[(k-start)*n:][:n]
+			p, best := k, math.Abs(col[k])
+			for i := k + 1; i < n; i++ {
+				if x := math.Abs(col[i]); x > best {
+					best, p = x, i
+				}
+			}
+			if best == 0 {
+				singular = true
+				continue
+			}
+			if p != k {
+				f.swap(k, p)
+				for j := 0; j < end-start; j++ {
+					t := tmp[j*n:][:n]
+					t[k], t[p] = t[p], t[k]
+				}
+			}
+			pivot := col[k]
+			luDivide(col[k+1:], pivot)
+			for j := k + 1; j < stop; j++ {
+				t := tmp[(j-start)*n:][:n]
+				bidiagAdd(t[k+1:], col[k+1:], -t[k])
 			}
 		}
-		if best == 0 {
-			singular = true
-			continue
-		}
-		if p != k {
-			f.swap(k, p)
-			for j := 0; j < end-start; j++ {
-				t := tmp[j*n:][:n]
-				t[k], t[p] = t[p], t[k]
-			}
-		}
-		pivot := col[k]
-		luDivide(col[k+1:], pivot)
-		for j := k + 1; j < end; j++ {
-			t := tmp[(j-start)*n:][:n]
-			bidiagAdd(t[k+1:], col[k+1:], -t[k])
+		if stop < end {
+			updatePackedPanel(tmp[(base-start)*n:], n, base, stop, end, singular)
 		}
 	}
 	luTranspose(m[start*n+start:], tmp[start:], n, end-start, n-start)
 	return singular
+}
+
+//go:noescape
+func luSwap8(a, b *float64, count int)
+
+func luSwapPrefix(a, b []float64) int {
+	n := len(a) &^ 7
+	if n >= 32 {
+		luSwap8(&a[0], &b[0], n)
+		return n
+	}
+	return 0
+}
+
+// updatePackedPanel applies the completed pivots [base,stop) to the
+// remaining transposed columns. Swaps already cover the whole panel.
+// First solve the small triangular system for each column, extending
+// the scalar work just enough to leave a multiple of eight rows.
+func updatePackedPanel(panel []float64, n, base, stop, end int, singular bool) {
+	width := (n - stop) &^ 7
+	if singular {
+		width = 0
+	}
+	first := n - width
+	for j := stop; j < end; j++ {
+		dst := panel[(j-base)*n:][:n]
+		limit := first
+		if j >= end-(end-stop)%4 {
+			limit = n
+		}
+		for k := base; k < stop; k++ {
+			src := panel[(k-base)*n:][:n]
+			if src[k] != 0 {
+				bidiagAdd(dst[k+1:limit], src[k+1:limit], -dst[k])
+			}
+		}
+	}
+	if width == 0 {
+		return
+	}
+	for j := stop; j+4 <= end; j += 4 {
+		dst := panel[(j-base)*n:]
+		luUpdate4x8(&dst[first], &panel[first], &dst[base], n, stop-base, width, n)
+	}
 }

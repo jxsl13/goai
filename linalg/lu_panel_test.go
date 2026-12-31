@@ -218,3 +218,33 @@ func TestLUPackedPivotBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// Exercise every row remainder in the packed update, including swaps
+// crossing a pivot group and a zero pivot on either side of its boundary.
+func TestLUPackedRemainders(t *testing.T) {
+	rng := rand.New(rand.NewPCG(179, 31))
+	for n := 128; n < 136; n++ {
+		for _, zero := range []int{-1, 7, 8, 15, 16, 23, 24} {
+			a := tensor.New(tensor.F64, tensor.Shape{n, n})
+			for i := range a.Storage().F64() {
+				if i%n != zero {
+					a.Storage().F64()[i] = rng.NormFloat64()
+				}
+			}
+			a.SetF64(100, n-1, 0)
+			f, err := Factor(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, piv, sign := scalarLU(a)
+			if !slices.Equal(f.piv, piv) || f.sign != sign {
+				t.Fatalf("pivot mismatch n=%d zero=%d", n, zero)
+			}
+			for i, x := range want {
+				if math.Float64bits(x) != math.Float64bits(f.lu[i]) {
+					t.Fatalf("n=%d zero=%d entry=%d: got %g want %g", n, zero, i, f.lu[i], x)
+				}
+			}
+		}
+	}
+}

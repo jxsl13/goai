@@ -136,7 +136,7 @@ func (f *LU) pivot(k, stop int) bool {
 func (f *LU) swap(k, p int) {
 	m, n := f.lu, f.n
 	a, b := m[k*n:][:n], m[p*n:][:n]
-	for j := range a {
+	for j := luSwapPrefix(a, b); j < n; j++ {
 		a[j], b[j] = b[j], a[j]
 	}
 	f.piv[k], f.piv[p] = f.piv[p], f.piv[k]

@@ -116,3 +116,17 @@ column:
 	SUBS $4, R3
 	BNE row
 	RET
+
+// Exchange complete eight-double blocks of two disjoint rows.
+TEXT ·luSwap8(SB), NOSPLIT, $0-24
+	MOVD a+0(FP), R0
+	MOVD b+8(FP), R1
+	MOVD count+16(FP), R2
+swap:
+	VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1 (R1), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], 64(R0)
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R1)
+	SUBS $8, R2
+	BNE swap
+	RET
