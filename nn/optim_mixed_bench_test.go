@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkAdamMiniPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"adammini"})
+}
+
 func BenchmarkAdafactorPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adafactor"})
 }
@@ -58,6 +62,8 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "adammini":
+					opt = nn.NewAdamMini(params, lr, nn.WithAdamMiniWeightDecay(0.01))
 				case "adafactor":
 					opt = nn.NewAdafactor(params)
 				case "adamw":
