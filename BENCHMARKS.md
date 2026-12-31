@@ -1436,6 +1436,13 @@ scikit-learn. The single-worker fit still took 43.93 ms against 34.99 ms.
 Both reached the eight-step cap.
 [Mixture panels, accuracy and external timings](internal/benchcompare/leadership/evidence/m2-mixture-panels-20261231/README.md).
 
+After batching covariance updates and pairing ARM64 coefficient
+loads, the 4096×64 fit improved from 11.29 to 10.01 ms on M2 Pro
+with 12 workers. The portable single-worker fit improved 1.37×.
+The longer native single-worker comparison measured 33.36 ms for
+GoAI and 32.25 ms for scikit-learn. Both reached eight steps.
+[Coefficient loads, covariance batches and repeat timings](internal/benchcompare/leadership/evidence/m2-mixture-coefficients-20261231/README.md).
+
 ### One-row predictions
 
 On M2 Pro, GoAI answered single-row requests 1,138–1,362× faster than
