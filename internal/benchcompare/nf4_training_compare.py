@@ -51,7 +51,8 @@ def make_step(directory, m, d, r, mode, dense):
 
 
 def main():
-    cpu, blas, directory, *previous = sys.argv[1:]
+    compare_reuse = sys.argv[1] == "--compare-reuse"
+    cpu, blas, directory, *previous = sys.argv[2:] if compare_reuse else sys.argv[1:]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations",
                   "ns_per_op", "bytes_per_op", "allocs_per_op"))
@@ -60,6 +61,8 @@ def main():
     if previous:
         old_cpu, old_blas = previous
         arms = [("cpu", "previous", old_cpu), ("blas", "previous", old_blas)] + arms
+        if compare_reuse:
+            arms += [("cpu", "previous-reuse", old_cpu), ("blas", "previous-reuse", old_blas)]
     arms += [("torch", impl, None) for impl in ("decode", "dense")]
     count = 10
     for threads in (1, 8):
@@ -80,7 +83,7 @@ def main():
                             ns = round(timeit.timeit(step, number=count) * 1e9 / count)
                             out.writerow((threads, trial, label, case, count, ns, "", ""))
                     continue
-                method = "tape" if impl == "previous" else impl
+                method = {"previous": "tape", "previous-reuse": "reuse"}.get(impl, impl)
                 lines = subprocess.check_output(
                     [binary, "-test.run=^$", f"-test.bench=^BenchmarkNF4Training$/^{name}$/^{method}$",
                      f"-test.benchtime={count}x", "-test.benchmem"], cwd="nn",

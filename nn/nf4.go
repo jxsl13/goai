@@ -134,6 +134,9 @@ func decodeNF4[T float32 | float64](out []T, packed []byte, scales []float64, bl
 	// time so the inner loop needs no parity tests or tail handling.
 	if blockSize == 64 && n >= 1<<14 && n%64 == 0 {
 		parallel.Rows(blocks, func(lo, hi int) {
+			if dst, ok := any(out).([]float32); ok && decodeNF4BlocksF32(dst[lo*64:hi*64], packed[lo*32:hi*32], scales[lo:hi]) {
+				return
+			}
 			for b := lo; b < hi; b++ {
 				scale := scales[b]
 				dst := out[b*64:][:64]

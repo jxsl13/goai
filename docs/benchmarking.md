@@ -15,6 +15,62 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## ARM64 NF4 lookup on Apple M2 Pro, 2026-12-31
+
+Sharing one decoded base across two QLoRA layers requires a third decode
+on the return pass. In the previous one-worker test that made the
+1024-wide workspace slower than the tape. A scalar Go table of 16 scaled
+codes per block slowed standalone reconstruction by 7% in a pilot.
+The ARM64 kernel instead holds the table in NEON registers. It multiplies
+all 16 codes by the block scale in FP64, narrows once, then looks up the
+four bytes of each FP32 weight using the low and high nibbles in order.
+It handles FP32 destinations with at least 16384 elements in complete
+64-value blocks. Other shapes and FP64 destinations keep the Go loop.
+
+Median µs per warmed forward and backward step. Each GoAI column shows
+previous → new workspace time. The 1024-wide fixture uses 16 rows and
+rank 8. The 512-wide fixture uses 64 rows and rank 16. Input includes
+dX. Stack chains two layers, shares one buffer and computes all gradients.
+
+| Workers | Width | Mode | Pure Go | Accelerate | Torch decode | Torch dense |
+|---:|---:|---|---:|---:|---:|---:|
+| 1 | 1024 | Adapter | 716 → 486 | 422 → 194 | 2224 | 90 |
+| 1 | 1024 | Input | 1109 → 863 | 528 → 299 | 2350 | 205 |
+| 1 | 1024 | Stack | 2589 → 1839 | 1383 → 685 | 4788 | 414 |
+| 1 | 512 | Adapter | 426 → 365 | 197 → 144 | 612 | 84 |
+| 1 | 512 | Input | 645 → 588 | 248 → 206 | 649 | 138 |
+| 1 | 512 | Stack | 1377 → 1202 | 580 → 407 | 1287 | 256 |
+| 8 | 1024 | Adapter | 366 → 312 | 225 → 205 | 859 | 89 |
+| 8 | 1024 | Input | 518 → 488 | 350 → 335 | 937 | 201 |
+| 8 | 1024 | Stack | 1119 → 1030 | 807 → 793 | 1915 | 419 |
+| 8 | 512 | Adapter | 375 → 353 | 141 → 96 | 525 | 83 |
+| 8 | 512 | Input | 508 → 484 | 198 → 153 | 557 | 136 |
+| 8 | 512 | Stack | 1069 → 999 | 446 → 322 | 1136 | 253 |
+
+On one worker the 1024-wide Accelerate stack now took 685 µs versus
+902 µs on the updated tape. The eight-worker workspace improvement
+for that case was only 1.7%. macOS media analysis was active and small
+differences are inconclusive. Workers denote Go and PyTorch thread
+settings. Accelerate manages its own threads.
+
+The best ratio was 11.45× at 16 rows with adapter gradients only
+(2223.61 / 194.27 µs). Eager PyTorch 2.12.1 unpacked the same NF4 bytes
+using tensor operations. This result cannot establish performance against
+a fused NF4 library. The predecoded dense control led throughout.
+
+The 24 saved tape and workspace results matched the previous revision
+byte for byte. Tests cover all byte values, offsets, signed zeros,
+subnormals, infinities, NaNs, tail lengths and destination bounds.
+Follow the [shared QLoRA procedure](#shared-qlora-decoding-on-apple-m2-pro-2026-12-31)
+with complete baseline `de2f8ae94` and this revision. Use the command
+below to include both workspace versions. Eight rounds alternate order
+and time ten steps per sample.
+[Raw tape and workspace timings](../internal/benchcompare/leadership/evidence/m2-nf4-neon-20261231/timings.csv)
+
+```sh
+python3 internal/benchcompare/nf4_training_compare.py --compare-reuse /tmp/nf4-cpu /tmp/nf4-blas /tmp/nf4-export /tmp/old-cpu /tmp/old-blas
+```
+
 ## Shared QLoRA decoding on Apple M2 Pro, 2026-12-31
 
 A 1024 × 1024 base alone allocated 4 MiB on every forward pass. Use
