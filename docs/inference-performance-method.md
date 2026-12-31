@@ -2240,6 +2240,14 @@ Compare complete output and response time in both cases.
      record the maximum additional device storage.
      [Periodic Nemotron-H checkpoints](nvidia-models.md#periodic-nemotron-h-checkpoints).
 
+218. For routed prefill, separate the threshold for grouping a
+     physical batch from the number of tokens each expert receives.
+     Benchmark earlier grouping alone, then change the projection
+     tile. Hold the original inputs fixed while adding neighbors
+     to cross the tile boundary. Check the full vocabulary scores
+     and use a longer decode control to isolate time to first text.
+     [Short Lightning prefill](perf-notes-grouped-experts.md#short-lightning-prefill-on-m2-pro).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

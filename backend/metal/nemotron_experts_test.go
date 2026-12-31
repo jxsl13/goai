@@ -21,11 +21,13 @@ func TestMappedMetalSquaredReLUExperts(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
-	t.Run("indexed", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 3, 96, false) })
-	t.Run("grouped", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 67, 128, true) })
+	// Exercise the direct/staged crossover and a second tile with one row.
+	t.Run("boundaries", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 37, 128, true, []int{7, 8, 9, 17, 33}) })
+	t.Run("indexed", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 3, 96, false, nil) })
+	t.Run("grouped", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 67, 128, true, nil) })
 }
 
-func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped bool) {
+func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped bool, hits []int) {
 	t.Helper()
 	const experts, dim, topK = 5, 64, 2
 	const scale = 2.5
@@ -69,6 +71,26 @@ func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped b
 	for i := range logits {
 		logits[i] = scores[(i+i/len(scores))%len(scores)]
 	}
+	if hits != nil {
+		// Distribute two routes per token. No expert spans more than one
+		// full rotation, so a token cannot select the same expert twice.
+		for i := range logits {
+			logits[i] = -10
+		}
+		slot := 0
+		for expert, count := range hits {
+			if count > rows {
+				t.Fatal("duplicate route")
+			}
+			for range count {
+				logits[slot%rows*experts+expert] = float32(2 - slot/rows)
+				slot++
+			}
+		}
+		if slot != rows*topK {
+			t.Fatal("incomplete routing fixture")
+		}
+	}
 	bias := []float32{0.15, 0, -0.2, 0.03, 0.17}
 	xb, lb, bb := profileBuffer(t, x), profileBuffer(t, logits), profileBuffer(t, bias)
 	project := func(row []float32, name string, out, expert int) []float32 {
@@ -86,37 +108,7 @@ func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped b
 		t.Run(fmt.Sprint(normalize), func(t *testing.T) {
 			want := data(rows*dim, 4)
 			out := profileBuffer(t, want)
-			var rec gpudecode.Recorder
-			var profile backend.RecorderProfile
-			profiled := metal.RecorderProfilingAvailable()
-			if profiled {
-				rec, err = dev.NewDecodeProfilingRecorder(32, &profile)
-			} else {
-				rec, err = dev.NewDecodeRecorder()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer rec.Free()
-			m := rec.(interface {
-				MoEAddSquaredReLU(x, logits, residual, bias gpudecode.Buffer, weights gpudecode.Weight,
-					rows, topK int, normalize bool, scale float32) error
-			})
-			if err := m.MoEAddSquaredReLU(xb, lb, out, bb, bank, rows, topK, normalize, scale); err != nil {
-				t.Fatal(err)
-			}
-			if err := rec.Finish(); err != nil {
-				t.Fatal(err)
-			}
-			groupedPasses := 0
-			for _, event := range profile.Events {
-				if event.Label == "moe.grouped_mm" {
-					groupedPasses++
-				}
-			}
-			if profiled && ((grouped && groupedPasses != 2) || (!grouped && groupedPasses != 0)) {
-				t.Fatalf("grouped=%t dispatched %d grouped expert projections", grouped, groupedPasses)
-			}
+			checkSquaredExpertRoute(t, dev, xb, lb, out, bb, bank, rows, topK, normalize, scale, grouped)
 			got := make([]float32, len(want))
 			if err := out.DownloadF32(got); err != nil {
 				t.Fatal(err)
@@ -177,5 +169,95 @@ func TestMetalSquaredReLURecorder(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("Metal squared ReLU = %v, want %v", got, want)
+	}
+}
+
+func checkSquaredExpertRoute(t *testing.T, dev metal.Backend, xb, lb, out, bb gpudecode.Buffer, bank gpudecode.Weight, rows, topK int, normalize bool, scale float32, grouped bool) {
+	t.Helper()
+	var err error
+	var rec gpudecode.Recorder
+	var profile backend.RecorderProfile
+	profiled := metal.RecorderProfilingAvailable()
+	if profiled {
+		rec, err = dev.NewDecodeProfilingRecorder(32, &profile)
+	} else {
+		rec, err = dev.NewDecodeRecorder()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	m := rec.(interface {
+		MoEAddSquaredReLU(x, logits, residual, bias gpudecode.Buffer, weights gpudecode.Weight,
+			rows, topK int, normalize bool, scale float32) error
+	})
+	if err := m.MoEAddSquaredReLU(xb, lb, out, bb, bank, rows, topK, normalize, scale); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	groupedPasses := 0
+	for _, event := range profile.Events {
+		if event.Label == "moe.grouped_mm" {
+			groupedPasses++
+		}
+	}
+	if profiled && ((grouped && groupedPasses != 2) || (!grouped && groupedPasses != 0)) {
+		t.Fatalf("grouped=%t dispatched %d grouped expert projections", grouped, groupedPasses)
+	}
+}
+
+// Hold the first eleven tokens and their weights fixed while new rows
+// move their experts across the direct and staged tile boundary.
+func TestLightningExpertCrossover(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_NEMOTRON_LIGHTNING")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and Lightning 30B-A3B Q4_0")
+	}
+	requireMetalProfile(t)
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	dev := metal.Backend{}
+	bank, err := dev.MapDecodeSquaredReLUExperts(raw, "blk.1.ffn_up_exps.weight", "blk.1.ffn_down_exps.weight")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bank.Close()
+	const dim, experts, topK = 2688, 128, 6
+	var ref []float32
+	for _, rows := range []int{11, 12, 16, 17, 64, 85, 86} {
+		x := make([]float32, rows*dim)
+		for i := range x {
+			x[i] = float32((i*73+i/127)%173-86) / 128
+		}
+		logits := make([]float32, rows*experts)
+		for row := range rows {
+			for i := range topK {
+				logits[row*experts+(row%2)*topK+i] = float32(i + 1)
+			}
+		}
+		got := make([]float32, len(x))
+		out := profileBuffer(t, got)
+		checkSquaredExpertRoute(t, dev, profileBuffer(t, x), profileBuffer(t, logits), out, profileBuffer(t, make([]float32, experts)), bank, rows, topK, true, 2.5, rows >= 12)
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		if ref == nil {
+			ref = got
+			continue
+		}
+		var energy, delta float64
+		for i, want := range ref {
+			diff := float64(got[i] - want)
+			delta += diff * diff
+			energy += float64(want) * float64(want)
+		}
+		if rel := math.Sqrt(delta / energy); !(rel < 1e-4) {
+			t.Fatalf("%d rows: relative error %g", rows, rel)
+		}
 	}
 }

@@ -9212,7 +9212,7 @@ static bool expert_pipelines(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         MTLCompileOptions *opts = [MTLCompileOptions new];
-        opts.preprocessorMacros = @{@"ROUTED": @1, @"MLX4_DIRECT_TILES": @(gDeviceIsM2Pro ? 1 : 0)};
+        opts.preprocessorMacros = @{@"ROUTED": @1, @"DIRECT_EXPERT_TILES": @(gDeviceIsM2Pro ? 1 : 0)};
         gExpertLibrary = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
         if (!gExpertLibrary) return;
         gExpertMM = make_quant_projection(@"moe_expert_mm", 12);
@@ -11464,6 +11464,10 @@ static bool moe_can_group(int gateType, int downType, bool biased, bool squared,
     bool deepseek = gMoEAppleM2 && topK == 6 && experts == 64 && dim == 2048 && hidden == 1408;
     bool gptOSS = gateType == 39 && downType == 39 && biased;
     NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
+    // On Lightning a short prompt can reuse Q4_0 weights even with
+    // fewer than one assignment per expert on average.
+    if (squared && gDeviceIsM2Pro && dim == 2688 && hidden == 1856 && experts == 128 && topK == 6)
+        return batchRows >= 12 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
     // The FP32 Q8 projection path starts above 64 rows. A selected
     // subset must keep the reduction order of its original physical batch.
     if (groupedPrefill && gDeviceIsM2Pro && qwen35 && rows > 64 && rows == batchRows) minimum = 2;
