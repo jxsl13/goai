@@ -678,11 +678,17 @@ the completion routes. To print the plan as JSON and exit, run
   can continue from committed pages until pressure clears. If those pages run
   out, the newest requests go back to the queue. The last running request waits
   up to five minutes for the warning to end and then fails.
-- `--profile balanced|latency|throughput` selects the admission policy.
+- `--profile balanced|latency|first-response|throughput` selects the admission policy.
   The latency profile admits another request only when its estimated batch
   rate retains at least 98% of the single-stream rate at the shortest
   request’s context. `--min-stream-tps` replaces that relative target with
   an absolute per-stream rate.
+  The first-response profile uses balanced admission limits and
+  gives one short request in a cold burst a head start. It applies
+  to dense Qwen3.5-9B MLX4 on Metal with at least four slots, a
+  512-row budget, 65–128 input tokens and up to eight output tokens.
+  Use it when the first reply matters more than typical client latency.
+  Other clients can wait longer. See the [burst measurements](../../docs/perf-notes-omlx.md#prioritizing-the-first-response).
   With at least eight slots and a 512-row prefill budget, the
   throughput profile can collect two passes of cold 65–128 token
   prompts on dense Qwen3.5-9B MLX4. A lone request may wait up to

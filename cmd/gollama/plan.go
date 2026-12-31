@@ -540,7 +540,7 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibratio
 	observed := collectDecodeObservations(user.planning.observed)
 	floor, retained := 10.0, 0.0
 	switch user.planning.profile {
-	case "", "balanced":
+	case "", "balanced", "first-response":
 	case "latency":
 		context := min(admissionProbeContext, model.TrainedContext)
 		retained = 0.98

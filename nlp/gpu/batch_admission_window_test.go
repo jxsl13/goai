@@ -886,3 +886,80 @@ func TestDenseThroughputWindow(t *testing.T) {
 		})
 	}
 }
+
+// A one-token reply can finish before the next admission. The remaining
+// clients must then enter together instead of taking turns as leader.
+func TestColdBurstAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		length, outputs int
+		want            bool
+	}{
+		{"first", 65, 1, true}, {"longest", 128, 8, true}, {"short", 64, 8, false},
+		{"over", 129, 8, false}, {"long reply", 96, 9, false}, {"default", 96, 8, false},
+		{"throughput", 96, 8, false}, {"other layout", 96, 8, false}, {"deferred", 96, 8, false},
+		{"small budget", 96, 8, false}, {"cached", 96, 8, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{}},
+				slots: make([]*metalBatchSequence, 8), mlx4PromptPeers: tc.name != "other layout", sampleRowLimit: 64}
+			s := &BatchScheduler{dec: d, ctxSize: 2048, cfg: BatchSchedulerConfig{
+				TokenBudget: 512, PrefillBatch: 512, PreferFirstResponse: tc.name != "default", PreferPrefillThroughput: tc.name == "throughput"}}
+			if tc.name == "small budget" {
+				s.cfg.PrefillBatch = 256
+			}
+			if tc.name == "cached" {
+				d.prefixes = make([]metalSlotPrefix, 8)
+				d.prefixes[0].live = make([]int, 32)
+			}
+			for range 8 {
+				r := &scheduledBatchRequest{ctx: t.Context(), history: make([]int, tc.length), promptLen: tc.length, end: tc.length + tc.outputs,
+					stream: &BatchStream{tokens: make(chan BatchToken, 1)}, submitted: time.Now(), reusePrompt: tc.name == "cached"}
+				if tc.name == "deferred" {
+					r.deferredTokens = 1
+				}
+				s.waiting = append(s.waiting, r)
+			}
+			step := &batchIteration{mixed: d}
+			group := s.admit(step, nil)
+			if !tc.want {
+				if len(group) != 8 || group[0].burstLeader {
+					t.Fatalf("expected ordinary admission, got %d", len(group))
+				}
+				return
+			}
+			if len(group) != 1 || !group[0].burstLeader {
+				t.Fatalf("expected one leader, got %d", len(group))
+			}
+			if tc.outputs == 1 {
+				group[0].seq.Release()
+				group = s.admit(step, nil)
+				if len(group) != 7 || group[0].burstLeader {
+					t.Fatalf("serialized remaining clients: %d", len(group))
+				}
+				return
+			}
+			leader := group[0]
+			leader.pos = tc.length - 1
+			group = s.admit(step, group)
+			if len(group) != 8 {
+				t.Fatalf("only reserved %d clients", len(group))
+			}
+			step.build(group, 512, 512, 32, true, true, 2048)
+			if len(step.ready) != 1 || len(step.prefill) != 0 {
+				t.Fatal("split the waiting prefixes during a short reply")
+			}
+			step.build(group[1:], 512, 512, 32, true, true, 2048)
+			if len(step.prefill) != 7 {
+				t.Fatalf("started %d waiting prefixes", len(step.prefill))
+			}
+			rows := 0
+			for _, g := range step.groups {
+				rows += len(g)
+			}
+			if rows != 512 {
+				t.Fatalf("issued %d rows", rows)
+			}
+		})
+	}
+}

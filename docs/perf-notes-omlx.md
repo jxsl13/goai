@@ -7464,3 +7464,93 @@ on the same prompt and agreed on every 64-token response.
 go test -race ./nlp/gpu -run '^TestDenseThroughputWindow$' -count=10
 GOAI_TEST_MLX_QWEN35_9B="$MLX" go test ./nlp/gpu -run '^TestDenseMLXThroughputPeers$' -count=1 -v
 ```
+
+## Prioritizing the first response
+
+The [cold comparison](#burst-latency-and-correctness) found
+that oMLX started one stream early while a GoAI prefill pass
+often kept everyone waiting for the first group. Use
+`--profile first-response` for a caller who wants the first
+available reply from a burst of independent short requests.
+This profile uses balanced admission limits. The existing
+balanced, latency and throughput profiles keep their behavior.
+
+On dense Qwen3.5-9B MLX4 with at least four slots and a
+512-row budget, start one fresh 65–128 token prompt requesting
+up to eight outputs. Reserve the other streams on the next
+admission. If their cold prefixes fit in two passes and the
+mixed steps cannot cover them before the short reply ends,
+finish that reply and then prefill the group. Each pass still
+observes its row budget. An already queued follower cannot
+become another leader when a one-token reply finishes.
+
+### Compare the alternatives
+
+Screen the same eight natural prompts at each length in the
+[cold comparison protocol](#cold-comparison-protocol). Keep
+eight explicit slots, eight greedy outputs and zero cached
+tokens. During development the prototype used the latency
+profile with explicit parallelism. Exclude the unchanged
+64-token control. Serving one request first took 254 ms
+to the first text over 14 bursts. Mixing prompt work with
+its remaining decode steps took 333 ms, and serving two
+requests first took 480 ms, each over seven bursts.
+
+Sorting all eight first-text timestamps exposed the cost.
+In the next screen, 28 bursts per build, the earliest client
+improved from 1325 to 254 ms. The median across the 224
+individual requests rose from 1330 to 1792 ms. This result
+motivated a separate opt-in profile.
+
+### First-response profile on M2 Pro
+
+Compare balanced on `08b18b627` with `--profile first-response`
+on the revision. Use the same Qwen3.5-9B-4bit weights and
+[protocol](#cold-comparison-protocol) as above, including the
+128-token warmup, token IDs, zero-hit assertion, two sweeps
+per launch and eight output tokens. Run parent, revision,
+revision, parent with eight slots. Sort each burst by elapsed
+time to first nonempty text from earliest submission. Compute
+each rank's median over the 28 eligible bursts per build.
+Compute the individual median over all 224 requests.
+
+| Median ms | Balanced | First-response |
+| --- | ---: | ---: |
+| First client | 1325.56 | 252.23 |
+| Second client | 1325.63 | 1860.30 |
+| All clients have text | 1928.99 | 1860.74 |
+| Last text event | 2182.80 | 2179.72 |
+| Individual client | 1338.88 | 1785.47 |
+
+The previous oMLX 0.8.9 run under the same protocol measured
+465.03 ms for the earliest client and 3819.67 ms for everyone
+to have text. These are archived measurements from the
+[earlier comparison](#burst-latency-and-correctness). Its
+VLM engine and output differences limit the comparison.
+
+Both GoAI builds reproduced 223 of 224 independent float32
+MLX-LM texts. Each differed once on the same 80-token prompt.
+All 32 responses per build at the unchanged 64-token control
+matched the reference. The last client there received text at
+a median of 1423 ms on the parent and 1417 ms on the revision.
+
+### Other group sizes
+
+Run revision then parent at four slots with 65, 80, 96 and
+128 tokens. At 16 slots run parent then revision with 64 and
+65 tokens. Sweep twice per launch. The table excludes the
+64-token control. Each timing shows parent → revision in ms.
+
+| Clients | Bursts per build | First client | All clients have text | Last text event |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 8 | 907 → 311 | 942 → 1176 | 1245 → 1472 |
+| 16 | 2 | 835 → 208 | 3171 → 2778 | 3500 → 3253 |
+
+At four clients both builds agreed with 30 of 32 reference
+texts. At 16 clients both agreed with all 32 eligible texts.
+The small samples check the direction of the tradeoff. Keep
+balanced when most callers need a prompt response.
+
+```sh
+go test -race ./cmd/gollama ./nlp/gpu -run '^TestPrefillProfiles$|^TestColdBurstAdmission$|^TestDenseBurstFinishShortReplies$' -count=10
+```
