@@ -1292,6 +1292,13 @@ SciPy took 0.182 ms with the band prepacked. On an unstructured
 1024×1024 input, SciPy led on factorization at 2.282 ms versus 8.683 ms.
 [Timing logs, memory and residuals](internal/benchcompare/leadership/evidence/m2-cholesky-20261230/README.md).
 
+Pairing adjacent dense Cholesky columns on ARM64 reduced the 12-worker
+1024×1024 factor median on M2 Pro from 9.240 to 4.792 ms. A separate
+run took 4.402 ms versus NumPy at 8.551 ms and SciPy at 2.183 ms.
+The 769×769 solve with 16 right-hand sides took 3.309 ms versus
+4.330 ms in NumPy and 3.511 ms in SciPy.
+[Panel timings, controls and reproducibility](internal/benchcompare/leadership/evidence/m2-chol-panels-20261231/README.md).
+
 ### Pivoted LU factorization and reuse
 
 With a 12-worker limit on M2 Pro, the 512×512 banded solve with 16

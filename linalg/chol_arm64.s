@@ -72,3 +72,36 @@ substitute:
 	BNE substitute
 	VST1 [V0.D2, V1.D2, V2.D2, V3.D2], (R0)
 	RET
+
+// Share each weight across two groups of eight right-hand sides.
+TEXT ·cholSub16(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD weights+16(FP), R2
+	MOVD stride+24(FP), R3
+	MOVD step+32(FP), R4
+	MOVD count+40(FP), R5
+	LSL $3, R3
+	SUB $64, R3
+	LSL $3, R4
+	ADD $64, R0, R6
+	VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1 (R6), [V4.D2, V5.D2, V6.D2, V7.D2]
+sub16:
+	VLD1.P 64(R1), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1.P (R1)(R3), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VLD1R (R2), [V16.D2]
+	ADD R4, R2
+	VFMLS V16.D2, V8.D2, V0.D2
+	VFMLS V16.D2, V9.D2, V1.D2
+	VFMLS V16.D2, V10.D2, V2.D2
+	VFMLS V16.D2, V11.D2, V3.D2
+	VFMLS V16.D2, V12.D2, V4.D2
+	VFMLS V16.D2, V13.D2, V5.D2
+	VFMLS V16.D2, V14.D2, V6.D2
+	VFMLS V16.D2, V15.D2, V7.D2
+	SUBS $1, R5
+	BNE sub16
+	VST1 [V0.D2, V1.D2, V2.D2, V3.D2], (R0)
+	VST1 [V4.D2, V5.D2, V6.D2, V7.D2], (R6)
+	RET

@@ -2,18 +2,27 @@
 
 package linalg
 
+const cholPanelNative = true
+
 //go:noescape
 func cholDots(a, b, c, d, p *float64, n int) (sa, sb, sc, sd float64)
 
 //go:noescape
 func cholSub8(dst, src, weights *float64, stride, step, count int)
 
+//go:noescape
+func cholSub16(dst, src, weights *float64, stride, step, count int)
+
 func cholVectors(dst, src, weights []float64, stride, step, count int) int {
 	if count < 8 {
 		return 0
 	}
 	n := len(dst) &^ 7
-	for j := 0; j < n; j += 8 {
+	j := 0
+	for ; j+16 <= n; j += 16 {
+		cholSub16(&dst[j], &src[j], &weights[0], stride, step, count)
+	}
+	if j < n {
 		cholSub8(&dst[j], &src[j], &weights[0], stride, step, count)
 	}
 	return n
@@ -32,4 +41,11 @@ func cholDotRows(a, b, c, d, p []float64, n int) (sa, sb, sc, sd float64) {
 		sd += d[k] * p[k]
 	}
 	return
+}
+
+//go:noescape
+func cholPanel4(rows, pivot *float64, stride, first, end int)
+
+func cholPanel(l []float64, n, first, end, i int) {
+	cholPanel4(&l[i*n], &l[first*n], n, first, end)
 }
