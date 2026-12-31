@@ -66,3 +66,47 @@ func TestPower400(t *testing.T) {
 		}
 	}
 }
+
+// Compare each optimized stage directly with the scalar path, including
+// the offset inputs in the short pass and the crossing at bin 100.
+func TestSpeechStages(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1234, 11))
+	for trial := range 64 {
+		var samples [400]float64
+		for i := range samples {
+			samples[i] = rng.NormFloat64()
+		}
+		var got, want [200]complex128
+		speechRows(&got, &samples)
+		for i := range 25 {
+			speechEight((*[8]complex128)(want[i*8:]), &samples, i*2)
+		}
+		if got != want {
+			t.Fatalf("eight-point rows trial %d", trial)
+		}
+		var tmp [200]complex128
+		for i := range 5 {
+			radixFive(tmp[i*40:], got[i*8:], 8)
+		}
+		var ref [200]complex128
+		for i := range 5 {
+			scalarFive(ref[i*40:], want[i*8:], 8)
+		}
+		if tmp != ref {
+			t.Fatalf("short stage trial %d", trial)
+		}
+		radixFive(got[:], tmp[:], 40)
+		scalarFive(want[:], ref[:], 40)
+		if got != want {
+			t.Fatalf("long stage trial %d", trial)
+		}
+		var power, expected [201]float64
+		power[0], power[200] = 1, 2
+		expected = power
+		powerBins(&power, &got)
+		scalarPowerBins(&expected, &want)
+		if power != expected {
+			t.Fatalf("power stage trial %d", trial)
+		}
+	}
+}

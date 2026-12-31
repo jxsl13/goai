@@ -114,9 +114,11 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 	clip.peak = -10
 	work := func(lo, hi int) {
 		local := float32(-10)
+		cutoff := 1e-10
 		var window [windowSize]float64
 
-		var power [frequencies]float64
+		var block [4][frequencies]float64
+		power := &block[0]
 		// Track how far a run of zeros extends across overlapping
 		// windows. Ordinary speech normally stops this check immediately.
 		quietEnd := 0
@@ -135,6 +137,25 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 					continue
 				}
 				melWindow(&window, (*[windowSize]float32)(samples[start:stop]), &hann)
+				// Reuse each filter across adjacent frames and store its results
+				// contiguously. Keep the silence shortcut for quiet stretches.
+				if frame+4 <= hi && stop+3*hop <= len(samples) && samples[start+3*hop] != 0 {
+					realfft.Power400(power, &window)
+					for lane := 1; lane < 4; lane++ {
+						off := start + lane*hop
+						melWindow(&window, (*[windowSize]float32)(samples[off:]), &hann)
+						realfft.Power400(&block[lane], &window)
+					}
+					local = max(local, melBands4(out[frame:], frames, bank, &block, cutoff))
+					// The clip peak can only grow. Once we have a local peak,
+					// use a conservative lower bound on the final clipping floor.
+					// Leave 0.001 log units for rounding at both thresholds.
+					if cutoff == 1e-10 && local > -1.99 {
+						cutoff = math.Pow(10, float64(local)-8.001)
+					}
+					frame += 3
+					continue
+				}
 			} else {
 				for j, w := range &hann {
 					k := start + j
@@ -147,7 +168,7 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 					window[j] = float64(samples[k]) * w
 				}
 			}
-			realfft.Power400(&power, &window)
+			realfft.Power400(power, &window)
 			for m, filter := range bank {
 				sum := 0.0
 				bandPower := power[filter.first : filter.first+len(filter.weights)]
@@ -171,11 +192,17 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 	floor := clip.peak - 8
 	silence := (max(-10, floor) + 4) * .25
 	normalize := func(lo, hi int) {
+		// All rows in a worker's range have the same padded tail.
+		// Fill it once, then use a bulk copy within that range.
+		tail := out[lo*frames+active : (lo+1)*frames]
+		for i := range tail {
+			tail[i] = silence
+		}
 		for m := lo; m < hi; m++ {
 			row := out[m*frames : (m+1)*frames]
 			melNormalize(row[:active], floor)
-			for i := active; i < frames; i++ {
-				row[i] = silence
+			if m != lo && active < frames {
+				copy(row[active:], tail)
 			}
 		}
 	}
@@ -185,4 +212,28 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 		normalize(0, bins)
 	}
 	return tensor.WrapFloat32(tensor.Shape{bins, frames}, out), nil
+}
+
+func melBands4(out []float32, stride int, bank []band, power *[4][frequencies]float64, cutoff float64) float32 {
+	peak := float32(-10)
+	for m, f := range bank {
+		lo, hi := f.first, f.first+len(f.weights)
+		a, b := power[0][lo:hi], power[1][lo:hi]
+		c, d := power[2][lo:hi], power[3][lo:hi]
+		var s0, s1, s2, s3 float64
+		for j, w := range f.weights {
+			s0 += a[j] * w
+			s1 += b[j] * w
+			s2 += c[j] * w
+			s3 += d[j] * w
+		}
+		if max(s0, s1, s2, s3) <= cutoff {
+			*(*[4]float32)(out[m*stride:]) = [4]float32{-10, -10, -10, -10}
+			continue
+		}
+		v0, v1, v2, v3 := melLog(s0), melLog(s1), melLog(s2), melLog(s3)
+		peak = max(peak, v0, v1, v2, v3)
+		*(*[4]float32)(out[m*stride:]) = [4]float32{v0, v1, v2, v3}
+	}
+	return peak
 }

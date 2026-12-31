@@ -12,6 +12,21 @@ import (
 func melWorkload(name string) []float32 {
 	n := SampleRate * 30
 	switch name {
+	case "bursts":
+		// Alternating broadband bursts, silence, and low-level background
+		// exercise the transition from the log floor to clip-wide clipping.
+		x := waveform(SampleRate*12 + 113)
+		for i := range x {
+			switch (i / 3011) % 4 {
+			case 1:
+				x[i] *= 1e-4
+			case 2:
+				x[i] = 0
+			case 3:
+				x[i] *= .02
+			}
+		}
+		return x
 	case "short":
 		n = SampleRate
 	case "gaps":
@@ -34,7 +49,7 @@ func melWorkload(name string) []float32 {
 	return x
 }
 
-var melCases = []string{"short", "full", "padded", "gaps", "silent"}
+var melCases = []string{"bursts", "short", "full", "padded", "gaps", "silent"}
 
 func BenchmarkMelWorkload(b *testing.B) {
 	for _, name := range melCases {

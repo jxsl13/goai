@@ -37,10 +37,18 @@ On December 31 the 30-second broadband benchmark at 128 bins fell
 from 2.45 to 1.19 ms on the same M2 Pro with 12 workers. The new
 path computes power directly from the packed transform and uses a
 short logarithm series with a fallback near float32 rounding boundaries.
-The PyTorch backend of WhisperFeatureExtractor was faster on the full
-30-second tone mixture with one worker.
+In that run, the PyTorch backend of WhisperFeatureExtractor led on the
+full 30-second tone mixture with one worker.
 
 [Log-mel timing logs, independent comparisons and numerical errors](../internal/benchcompare/leadership/evidence/m2-mel-20261231/README.md)
+
+With four-frame filtering and the ARM64 FFT, the 30-second tone
+mixture at 128 bands took 3.11 ms with one worker against 4.22 ms
+for Hugging Face PyTorch. At a 12-worker limit the same case took
+0.73 ms against 2.31 ms. All 18 exported feature cases matched
+the previous Go implementation byte for byte.
+
+[FFT and filter benchmarks, error bounds and reproduction](../internal/benchcompare/leadership/evidence/m2-frames-20261231/README.md)
 
 ## Earlier verification on Apple M2 Pro
 
