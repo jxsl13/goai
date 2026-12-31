@@ -34,7 +34,7 @@ def main():
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "ns_per_op", "bytes_per_op"))
     suites = [
-        ("backend/cpu", old, new, "^Benchmark(LogitGradient|HeadGradient)$", 22),
+        ("backend/cpu", old, new, "^Benchmark(LogitGradient|HeadGradient)$", 30),
         ("nn", nn_old, nn_new, "^BenchmarkProjectedLoss$/^n(2048-k8|512-k16)-.*/^select$", 4),
     ]
     for threads in (1, 8):

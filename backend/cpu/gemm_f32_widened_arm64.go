@@ -14,6 +14,9 @@ type widenedGemmOperand struct {
 }
 
 func matmulWidenedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
+	if k <= 12 && shortHeadGradient(a, b, out, m, k, n) {
+		return true
+	}
 	if matmulWidenedF32AMX(a, b, out, m, k, n) {
 		return true
 	}
