@@ -174,3 +174,32 @@ func TestRoutedAMXGradient(t *testing.T) {
 		}
 	}
 }
+
+func TestConcurrentAMXExpertPanels(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	// Mix shapes and data across concurrent calls, including both sides
+	// of the 64K-element left panel limit.
+	for i, shape := range [][3]int{{128, 256, 128}, {256, 256, 64}, {272, 256, 64}, {128, 128, 256}, {96, 129, 128}} {
+		t.Run(tensor.Shape(shape[:]).String(), func(t *testing.T) {
+			t.Parallel()
+			m, k, n := shape[0], shape[1], shape[2]
+			a := widenedFixture(t, m, k, i%2 == 0, 13+i)
+			b := widenedFixture(t, k, n, i%2 != 0, 31+i)
+			acc := make([]float64, m*n)
+			gemmF32Band(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), acc, 0, m, k, n)
+			for range 4 {
+				out := tensor.Full(tensor.F32, tensor.Shape{m, n}, -4)
+				if !matmulWidenedF32AMX(a, b, out, m, k, n) {
+					t.Fatal("missed expert product")
+				}
+				for j, v := range out.Storage().F32() {
+					if math.Float32bits(v) != math.Float32bits(float32(acc[j])) {
+						t.Fatalf("element %d got %g want %g", j, v, float32(acc[j]))
+					}
+				}
+			}
+		})
+	}
+}

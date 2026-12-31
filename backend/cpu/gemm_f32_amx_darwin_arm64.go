@@ -68,6 +68,13 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 		defer putF64GemmPack(buf)
 		packed = alignF64GemmPanel((*buf)[:split:split], padded*k)
 		local = alignF64GemmPanel((*buf)[split:], (k+rowTile)*columnTile)
+	} else if len(projections) == 1 && n <= 512 && padded*k <= 1<<16 {
+		// Dense expert products still split columns across workers. Keep
+		// their left panels in the pack pool too, bounded to 512 KiB plus
+		// alignment slack per request. Each column worker borrows separately.
+		left := getF64GemmPack(padded*k + 32)
+		defer putF64GemmPack(left)
+		packed = alignF64GemmPanel(*left, padded*k)
 	} else {
 		left := borrowF64AMXScratch(padded * k)
 		defer releaseF64AMXScratch(left)
