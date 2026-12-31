@@ -31,10 +31,17 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 		return false
 	}
 	if k < 32 {
-		if m < 4096 || n < 128 || !transposedA || transposedB {
+		if !transposedA || transposedB {
 			return false
 		}
-		return runVocabularyRows(a, b, out, m, k, n, lda, ldb)
+		if m >= 4096 && n >= 128 {
+			return runVocabularyRows(a, b, out, m, k, n, lda, ldb)
+		}
+		// For the untied head gradient Xᵀ dY the vocabulary is the
+		// column axis. Reuse the packed hidden panel across output tiles.
+		if m < 64 || n < 4096 {
+			return false
+		}
 	}
 	x := a.Storage().F32()[a.Offset():]
 	projection := amxProjection[float32]{

@@ -191,3 +191,19 @@ func BenchmarkMatMulF64_512_cpu(b *testing.B)  { benchMatMul(b, backend.CPU, ten
 func BenchmarkMatMulF64_1024_cpu(b *testing.B) { benchMatMul(b, backend.CPU, tensor.F64, 1024) }
 func BenchmarkMatMulF32_128_cpu(b *testing.B)  { benchMatMul(b, backend.CPU, tensor.F32, 128) }
 func BenchmarkMatMulF32_1024_cpu(b *testing.B) { benchMatMul(b, backend.CPU, tensor.F32, 1024) }
+
+func TestGemmIntoWrappedBuffers(t *testing.T) {
+	cpu, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(cpu)
+	const k, n = 64, 4096
+	data := make([]float32, k+k*n+n)
+	a := tensor.WrapFloat32(tensor.Shape{1, k}, data[:k])
+	b := tensor.WrapFloat32(tensor.Shape{k, n}, data[k:k+k*n])
+	for _, offset := range []int{0, k - 1, k, k + k*n - 1, k + k*n} {
+		out := tensor.WrapFloat32(tensor.Shape{1, n}, data[offset:offset+n])
+		err := backend.ExecuteInto(ctx, backend.OpMatMul, []*tensor.Tensor{a, b}, []*tensor.Tensor{out}, nil)
+		if (err == nil) != (offset == k+k*n) {
+			t.Fatalf("offset %d: unexpected error %v", offset, err)
+		}
+	}
+}

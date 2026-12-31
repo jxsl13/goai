@@ -158,9 +158,9 @@ func DiffusionMask(tokens []int, t float64, maskID int, rng *rand.Rand) (corrupt
 //
 //	loss = (1/(L·t)) · Σ_{i: corrupted[i]=[MASK]} CE(logits[i], original[i])
 //
-// computed as OpEmbed row-gather of the masked logit rows (differentiable — the
-// embed VJP scatter-adds the row gradients back), nn.CrossEntropy over the
-// gathered rows (mean over the m masked positions), then a scale by m/(L·t):
+// computed by gathering the masked hidden rows before the vocabulary
+// projection. The embedding VJP scatters their gradients back to the full
+// sequence. The mean over the m masked positions is scaled by m/(L·t):
 // the m/L restores the sum-over-positions normalized by sequence length and the
 // 1/t is the ELBO weight that makes the expectation over t an upper bound on
 // negative log-likelihood. Positions with corrupted[i] ≠ [MASK] contribute
@@ -191,21 +191,13 @@ func (m *DiffusionLM) MaskedLoss(ctx *backend.Context, corrupted, original []int
 	if len(positions) == 0 {
 		return nil, fmt.Errorf("nlp: MaskedLoss needs at least one masked position")
 	}
-	logits, err := m.Forward(ctx, corrupted)
+	rows, err := m.maskedTokenLogits(ctx, corrupted, positions, nil)
 	if err != nil {
 		return nil, err
 	}
-	// Gather the masked logit rows [m, Vocab+1] (differentiable row-gather) and
-	// their true tokens, then mean-CE over the gathered rows.
-	idx := tensor.New(logits.Dtype(), tensor.Shape{len(positions)})
-	targets := tensor.New(logits.Dtype(), tensor.Shape{len(positions)})
+	targets := tensor.New(rows.Dtype(), tensor.Shape{len(positions)})
 	for k, p := range positions {
-		idx.SetF64(float64(p), k)
 		targets.SetF64(float64(original[p]), k)
-	}
-	rows, err := exec1(ctx, backend.OpEmbed, nil, logits, idx)
-	if err != nil {
-		return nil, err
 	}
 	ce, err := nn.CrossEntropy(ctx, rows, targets)
 	if err != nil {

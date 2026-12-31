@@ -361,26 +361,22 @@ func (c *Coconut) CurriculumLoss(ctx *backend.Context, question []int, chain [][
 	if err != nil {
 		return nil, err
 	}
-	logits, err := exec1(ctx, backend.OpMatMul, nil, h, c.GPT.Head)
-	if err != nil {
-		return nil, err
-	}
-	// Gather the rows predicting each supervised token (row pos+i−1 predicts
-	// suffix[i]) — differentiable row-gather, as in DiffusionLM.MaskedLoss.
-	idx := tensor.New(logits.Dtype(), tensor.Shape{len(suffix)})
-	targets := tensor.New(logits.Dtype(), tensor.Shape{len(suffix)})
+	// Row pos-1 predicts the first supervised token. Keep the whole
+	// prefix in attention, but project only the prediction suffix.
+	targets := tensor.New(h.Dtype(), tensor.Shape{len(suffix)})
 	for i, tok := range suffix {
 		if tok < 0 || tok >= c.Config.Vocab {
 			return nil, fmt.Errorf("nlp: CurriculumLoss target token %d outside vocab %d", tok, c.Config.Vocab)
 		}
-		idx.SetF64(float64(pos+i-1), i)
 		targets.SetF64(float64(tok), i)
 	}
-	rows, err := exec1(ctx, backend.OpEmbed, nil, logits, idx)
-	if err != nil {
-		return nil, err
+	if pos > 1 {
+		h, err = exec1(ctx, backend.OpSlice, backend.SliceAttrs{Axis: 0, Start: pos - 1, End: h.Shape()[0]}, h)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return nn.CrossEntropy(ctx, rows, targets)
+	return nn.LinearCrossEntropy(ctx, h, c.GPT.Head, targets)
 }
 
 // Generate decodes maxNew answer tokens greedily after k continuous thoughts:

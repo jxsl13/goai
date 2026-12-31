@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `nn.LinearCrossEntropy` and `nn.TiedCrossEntropy` for masked fine-tuning. DiffusionLM and Coconut now select supervised rows before projecting to vocabulary logits. [Training measurements](docs/benchmarking.md#supervised-vocabulary-rows-on-apple-m2-pro-2026-12-31)
+
 - Fixed missing output-layer gradients on the tied embedding in recorded Gemma and Gemma 2 forwards. Added `nn.TiedProjection` for direct vocabulary projection. On M2 Pro the 16-token CPU training fixture fell from 28.30 to 12.10 ms. [Projection measurements](docs/benchmarking.md#direct-tied-vocabulary-projection-on-apple-m2-pro-2026-12-31)
 
 - Reused private CPU embedding gradients across repeated lookups. Eight 64-token segments on a 32768 × 512 table fell from 1009.79 to 70.30 MB allocated per pass. [Shared embedding measurements](docs/benchmarking.md#shared-embedding-gradients-on-apple-m2-pro-2026-12-31)

@@ -15,6 +15,76 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Supervised vocabulary rows on Apple M2 Pro, 2026-12-31
+
+For eight supervised tokens out of 2048, the FP32 projection, cross entropy
+and both gradients fell from **36.59 to 1.40 ms** on the default CPU
+backend. Allocations fell from 275.56 to 5.91 MB. Accelerate took 0.76 ms.
+Eager PyTorch took 23.89 ms with dense masking and 0.64 ms when it also
+selected the hidden rows before projection.
+
+Use `nn.LinearCrossEntropy` with a [width,vocab] matrix, or
+`nn.TiedCrossEntropy` with the original [vocab,width] embedding.
+Pass targets aligned to the prediction rows. For example, with prompt
+and padding labels set to −100, the training loss for a GPT is
+
+```go
+hidden, err := model.ForwardHidden(ctx, tokens)
+if err != nil {
+    return nil, err
+}
+return nn.LinearCrossEntropy(ctx, hidden, model.Head, targets, nn.WithIgnoreIndex(-100))
+```
+
+The transformer still processes the entire prompt. Only supervised rows
+need vocabulary scores. The gradient scatters back to the full hidden shape.
+The helpers retain per-token output shape for unreduced losses. Custom
+recorders, anomaly checks and explicit routing keep dense projection.
+
+### Median milliseconds per forward and backward pass
+
+| Workload | GoAI before | GoAI after | PyTorch with selection |
+| --- | ---: | ---: | ---: |
+| FP64 DiffusionLM, 8 of 128 masked | 5.857 | 3.357 | 2.490 |
+| FP64 DiffusionLM, all 128 masked | 7.810 | 6.582 | 4.443 |
+| FP64 Coconut, stage 0 | 6.328 | 3.425 | 2.592 |
+| FP64 Coconut, stage 1 | 8.110 | 4.978 | 4.096 |
+| FP32 frozen head, 1 of 2048, CPU | 33.461 | 0.361 | 0.206 |
+| FP32 frozen head, 1 of 2048, Accelerate | 9.730 | 0.189 | 0.206 |
+| FP32 trainable head, 8 of 2048, CPU | 36.590 | 1.401 | 0.640 |
+| FP32 trainable head, 8 of 2048, Accelerate | 16.568 | 0.760 | 0.640 |
+
+[Full results, model geometry, controls and raw samples](../internal/benchcompare/leadership/evidence/m2-supervised-20261231/README.md)
+
+Go 1.27.5 and PyTorch 2.12.1 used eight workers or intra-op threads,
+eight interleaved rounds and six timed passes per sample. Model rows
+include the full transformer block. Head rows start at the hidden states.
+With all 512 rows supervised, the default CPU control took 7.8% longer
+in the short trials and 1.0% less time in a follow-up with 64 iterations
+per sample. PyTorch with selection led on all full models and most head cases.
+
+All five model losses and parameter gradients matched the previous GoAI
+implementation bit for bit. Absolute differences from PyTorch were below
+2.2e-15. All eight default CPU head fixtures matched dense GoAI exactly.
+The single-token Accelerate case differed by at most 7.23e-7 from dense
+Accelerate. Changing matrix shapes can change native kernel rounding.
+
+### Reproducing the supervised comparison
+
+Set `BASE` to an unmodified checkout of `00eac12aa`. Run from the
+candidate root on macOS with PyTorch installed.
+
+```sh
+tmp=$(mktemp -d)
+bench=nlp/supervised_training_bench_test.go
+echo "{\"Replace\":{\"$BASE/$bench\":\"$PWD/$bench\"}}" > "$tmp/old.json"
+(cd "$BASE" && CGO_ENABLED=0 go test -c -overlay="$tmp/old.json" -o "$tmp/old" ./nlp)
+CGO_ENABLED=0 go test -c -o "$tmp/new" ./nlp
+CGO_ENABLED=0 go test -c -o "$tmp/cpu" ./nn
+CGO_ENABLED=1 go test -tags blas -c -o "$tmp/blas" ./nn
+python3 internal/benchcompare/supervised_compare.py "$tmp/old" "$tmp/new" "$tmp/cpu" "$tmp/blas"
+```
+
 ## Direct tied vocabulary projection on Apple M2 Pro, 2026-12-31
 
 For a 32768 × 512 table and 16 tokens, a full FP32 lookup, projection,
