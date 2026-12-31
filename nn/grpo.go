@@ -1,6 +1,7 @@
 package nn
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/jxsl13/goai/backend"
@@ -106,7 +107,8 @@ func WithClipEpsilon(eps float64) GRPOOption { return func(c *grpoConfig) { c.ep
 // original model, trading reward-chasing against staying sensible. Boundary behavior — larger β
 // keeps the policy very close to the reference (safe but limits how much it can improve); as
 // β→0 the leash loosens. SPECIAL VALUE: 0 disables the KL term entirely, as in some
-// DeepSeek-R1-style runs that rely on clipping alone.
+// DeepSeek-R1-style runs that rely on clipping alone. This routes through
+// OpPPOClip and checks the reference shape without reading its values.
 //
 // Default 0.04 (research-grounded: the GRPO reference KL weight, Shao et al. 2024 §R95).
 func WithKLBeta(beta float64) GRPOOption { return func(c *grpoConfig) { c.beta = beta } }
@@ -125,9 +127,29 @@ func WithKLBeta(beta float64) GRPOOption { return func(c *grpoConfig) { c.beta =
 // network — the advantage comes from GroupAdvantage. logπ_old, logπ_ref and Â are
 // rollout-time constants; gradients flow only into logπθ. Defaults ε=0.2, β=0.04.
 func GRPOLoss(ctx *backend.Context, logpNew, logpOld, logpRef, advantage *tensor.Tensor, opts ...GRPOOption) (*tensor.Tensor, error) {
+	return grpoLoss(ctx, logpNew, logpOld, logpRef, advantage, grpoOptions(opts))
+}
+
+func grpoOptions(opts []GRPOOption) grpoConfig {
 	cfg := grpoConfig{epsilon: 0.2, beta: 0.04}
 	for _, o := range opts {
 		o(&cfg)
+	}
+	return cfg
+}
+
+func grpoLoss(ctx *backend.Context, logpNew, logpOld, logpRef, advantage *tensor.Tensor, cfg grpoConfig) (*tensor.Tensor, error) {
+	// GRPOAttrs uses zero for its default KL weight. Explicit opt-out
+	// is the pure clipped surrogate and must never read reference values.
+	if cfg.beta == 0 {
+		if logpNew == nil || logpRef == nil || !logpRef.Shape().Equal(logpNew.Shape()) {
+			return nil, fmt.Errorf("nn: GRPO reference must match policy shape")
+		}
+		out, err := backend.Execute(ctx, backend.OpPPOClip, []*tensor.Tensor{logpNew, logpOld, advantage}, backend.PPOClipAttrs{Epsilon: cfg.epsilon})
+		if err != nil {
+			return nil, err
+		}
+		return out[0], nil
 	}
 	out, err := backend.Execute(ctx, backend.OpGRPO,
 		[]*tensor.Tensor{logpNew, logpOld, logpRef, advantage},
