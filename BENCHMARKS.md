@@ -1125,6 +1125,13 @@ scores versus 6955 µs for scikit-learn. All 7953 labels matched the
 preceding GoAI build. Two linear labels differed from scikit-learn.
 [All 37 cases, memory costs and reproduction](internal/benchcompare/leadership/evidence/m2-svc-tiles-20261231/README.md)
 
+On M2 Pro at one worker the digits parity linear SVC fit fell from
+35.61 to 26.76 ms and the RBF fit from 10.44 to 7.61 ms. Scikit-learn
+took 55.95 and 16.75 ms respectively. All 37 expanded fit reports
+matched the preceding GoAI build. Kernel columns now share up to
+8 MiB of idle buffers across fits.
+[SVC fitting, memory, working-set checks and reproduction](internal/benchcompare/leadership/evidence/m2-svc-working-20261231/README.md).
+
 On M2 Pro with a 12-worker limit, the updated CART split scan reduced
 the 4000-row tree fit from 6.730 to 4.234 ms and allocations from 1185
 to 102 per fit. In a separate comparison, a 32-class entropy tree fit

@@ -1,0 +1,90 @@
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      20	  15439029 ns/op	  549828 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     243	   1466920 ns/op	   97104 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  39876995 ns/op	  564992 B/op	      46 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      26	  13449998 ns/op	 4788073 B/op	     400 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     189	   1738852 ns/op	 1172136 B/op	     373 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  43590021 ns/op	 6798554 B/op	     566 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      27	  13007633 ns/op	 4788073 B/op	     400 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     246	   1534307 ns/op	 1172136 B/op	     373 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  38511552 ns/op	 6798554 B/op	     566 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      27	  12723177 ns/op	  495457 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     249	   1541229 ns/op	   97104 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       9	  37540218 ns/op	  539506 B/op	      46 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      27	  13359051 ns/op	  495457 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     253	   1420758 ns/op	   97104 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  37783844 ns/op	  564992 B/op	      46 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      26	  15104742 ns/op	 4788073 B/op	     400 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     222	   1644960 ns/op	 1172136 B/op	     373 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       7	  43556363 ns/op	 6798553 B/op	     566 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      27	  12988998 ns/op	 4788073 B/op	     400 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     235	   1518328 ns/op	 1172136 B/op	     373 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  38745677 ns/op	 6798554 B/op	     566 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      22	  15330858 ns/op	  530762 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     247	   1448420 ns/op	   97104 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       9	  37355218 ns/op	  539506 B/op	      46 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      26	  13046401 ns/op	  501432 B/op	      43 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     244	   1511493 ns/op	   97104 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  38612141 ns/op	  564992 B/op	      46 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/digits-parity-rbf         	      27	  13128147 ns/op	 4788074 B/op	     400 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly              	     238	   1527236 ns/op	 1172136 B/op	     373 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear      	       8	  39686036 ns/op	 6798554 B/op	     566 allocs/op
+PASS

@@ -144,9 +144,7 @@ func (s *svcDualTrial) extrema(y []float64, C float64) (up, low int, gap float64
 func (s *svcDualTrial) update(i int, a, y float64, col []float64) {
 	change := y * (a - s.alpha[i])
 	s.alpha[i] = a
-	for j, v := range col {
-		s.errors[j] += change * v
-	}
+	svcAddColumn(s.errors, col, change)
 }
 
 // Eliminate one coefficient using the equality constraint. For each of the
@@ -243,9 +241,7 @@ func (s *svcDualTrial) expand(kc *kernelCache, y []float64, intercept float64) {
 	for i, a := range s.alpha {
 		if a != 0 {
 			coef := a * y[i]
-			for j, v := range kc.column(i) {
-				s.errors[j] += coef * v
-			}
+			svcAddColumn(s.errors, kc.column(i), coef)
 		}
 	}
 	for i, v := range y {
@@ -286,4 +282,10 @@ func (s *svcDualTrial) certify(kc *kernelCache, y []float64) (float64, bool) {
 		}
 	}
 	return rho, hi-lo < tol
+}
+
+func svcAddColumn(dst, col []float64, scale float64) {
+	for i := svcGradientPrefix(dst, col, nil, scale, 0); i < len(dst); i++ {
+		dst[i] += scale * col[i]
+	}
 }

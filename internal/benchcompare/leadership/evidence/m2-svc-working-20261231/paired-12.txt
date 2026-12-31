@@ -1,0 +1,108 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/scorecard-rbf-12         	      69	   1710406 ns/op	 1923054 B/op	     174 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12     	      12	   9890740 ns/op	 5185016 B/op	    1148 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12        	      58	   1981659 ns/op	 1086315 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12          	      82	   1439731 ns/op	 1173313 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear-12  	       3	  34909736 ns/op	 7280952 B/op	     590 allocs/op
+BenchmarkSVCWorkingSets/tall-linear-12           	       7	  16382542 ns/op	15735947 B/op	    1182 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  45305000 ns/op	68102797 B/op	    2112 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 187581208 ns/op	69014984 B/op	    1105 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12          	      16	   6725474 ns/op	 2872993 B/op	    1524 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12          	      24	   4773958 ns/op	 1856874 B/op	    1018 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12          	      16	   6667852 ns/op	 1856210 B/op	      81 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12         	      38	   3009933 ns/op	 1251603 B/op	      73 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/scorecard-rbf-12         	      86	   1356618 ns/op	  332696 B/op	     133 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12     	      15	   8097892 ns/op	  743507 B/op	     792 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12        	      85	   1357551 ns/op	   86381 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12          	     100	   1104381 ns/op	   97555 B/op	      42 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear-12  	       4	  27050781 ns/op	 1155870 B/op	      71 allocs/op
+BenchmarkSVCWorkingSets/tall-linear-12           	       9	  11545431 ns/op	 7326265 B/op	     548 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  35327181 ns/op	59714784 B/op	    1862 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 137280792 ns/op	60624432 B/op	     978 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12          	      21	   5192990 ns/op	  744724 B/op	    1033 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12          	      31	   3632048 ns/op	  855159 B/op	     701 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12          	      18	   6549368 ns/op	 1855877 B/op	      80 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12         	      38	   2975478 ns/op	 1251434 B/op	      72 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/scorecard-rbf-12         	      94	   1259825 ns/op	  311612 B/op	     133 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12     	      15	   7483053 ns/op	  742720 B/op	     790 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12        	      85	   1339581 ns/op	   86381 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12          	     100	   1088435 ns/op	   97555 B/op	      42 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear-12  	       4	  26724719 ns/op	 1336122 B/op	      71 allocs/op
+BenchmarkSVCWorkingSets/tall-linear-12           	       9	  11352069 ns/op	 7326265 B/op	     548 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  35291153 ns/op	59629181 B/op	    1864 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 137463958 ns/op	60624416 B/op	     977 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12          	      22	   5272689 ns/op	  762811 B/op	    1033 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12          	      30	   3687551 ns/op	  858454 B/op	     700 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12          	      16	   6713490 ns/op	 1855366 B/op	      80 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12         	      40	   3028585 ns/op	 1251767 B/op	      73 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/scorecard-rbf-12         	      72	   1577414 ns/op	 1823540 B/op	     174 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12     	      12	   9179601 ns/op	 5305406 B/op	    1148 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12        	      60	   1953000 ns/op	 1085489 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12          	      82	   1434082 ns/op	 1172813 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear-12  	       3	  35194417 ns/op	 7282114 B/op	     592 allocs/op
+BenchmarkSVCWorkingSets/tall-linear-12           	       7	  16331690 ns/op	15751434 B/op	    1183 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  44865694 ns/op	68017986 B/op	    2115 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 254520208 ns/op	69012472 B/op	    1099 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12          	      19	   6017351 ns/op	 2863945 B/op	    1523 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12          	      30	   4401419 ns/op	 1851483 B/op	    1018 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12          	      18	   6623954 ns/op	 1855440 B/op	      80 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12         	      37	   3053589 ns/op	 1251726 B/op	      73 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/scorecard-rbf-12         	      67	   1561941 ns/op	 1881822 B/op	     174 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12     	      13	   8921747 ns/op	 5324102 B/op	    1149 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12        	      60	   1949847 ns/op	 1085491 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12          	      82	   1425075 ns/op	 1172816 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear-12  	       3	  34686194 ns/op	 7042450 B/op	     593 allocs/op
+BenchmarkSVCWorkingSets/tall-linear-12           	       7	  16013643 ns/op	15751418 B/op	    1183 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  44772917 ns/op	68102797 B/op	    2112 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 188609833 ns/op	69014392 B/op	    1103 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12          	      18	   6139245 ns/op	 2847384 B/op	    1524 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12          	      26	   4470663 ns/op	 1863250 B/op	    1018 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12          	      18	   6680625 ns/op	 1856166 B/op	      81 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12         	      38	   2947328 ns/op	 1251969 B/op	      73 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCWorkingSets/scorecard-rbf-12         	      79	   1284859 ns/op	  315673 B/op	     133 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12     	      15	   7560758 ns/op	  743803 B/op	     792 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12        	      84	   1356312 ns/op	   86381 B/op	      41 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12          	     100	   1095587 ns/op	   97555 B/op	      42 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-linear-12  	       4	  26890250 ns/op	 1156346 B/op	      71 allocs/op
+BenchmarkSVCWorkingSets/tall-linear-12           	       9	  11789315 ns/op	 7326267 B/op	     548 allocs/op
+BenchmarkSVCWorkingSets/noisy-4096-linear-12     	       3	  34359319 ns/op	59629138 B/op	    1864 allocs/op
+BenchmarkSVCWorkingSets/noisy-8192-linear-12     	       1	 139712500 ns/op	60624544 B/op	     979 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12          	      24	   5352936 ns/op	  728851 B/op	    1033 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12          	      30	   3743019 ns/op	  858086 B/op	     700 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12          	      18	   6636674 ns/op	 1856422 B/op	      82 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12         	      39	   3273220 ns/op	 1251495 B/op	      72 allocs/op
+PASS

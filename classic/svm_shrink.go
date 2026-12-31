@@ -60,8 +60,8 @@ func restoreSMOErrors(kc *kernelCache, sets []svcSMOBlock, alpha, y, errors []fl
 	}
 }
 
-// svcWorkingSetMin chooses the last minimum in I_up.
-func svcWorkingSetMin(sets []svcSMOBlock, e []float64) (iUp int, eUpMin float64) {
+// svcWorkingSetMinScalar chooses the last minimum in I_up.
+func svcWorkingSetMinScalar(sets []svcSMOBlock, e []float64) (iUp int, eUpMin float64) {
 	iUp = -1
 	eUpMin = math.Inf(1)
 	for block, set := range sets {
@@ -75,10 +75,10 @@ func svcWorkingSetMin(sets []svcSMOBlock, e []float64) (iUp int, eUpMin float64)
 	return
 }
 
-// svcWorkingPartner ranks positive-gradient pairs by their predicted
+// svcWorkingPartnerScalar ranks positive-gradient pairs by their predicted
 // objective decrease, retaining the last index on ties. The same scan
 // supplies the I_low maximum for the global stopping and shrinking tests.
-func svcWorkingPartner(sets []svcSMOBlock, e, diag, Ki []float64, Kii, eUpMin float64) (jLow int, curvature, eLowMax float64) {
+func svcWorkingPartnerScalar(sets []svcSMOBlock, e, diag, Ki []float64, Kii, eUpMin float64) (jLow int, curvature, eLowMax float64) {
 	const tau = 1e-12
 	jLow = -1
 	eLowMax = math.Inf(-1)
