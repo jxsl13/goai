@@ -33,7 +33,7 @@ func TestCARTPartitionPreservesColumnOrder(t *testing.T) {
 			copy(want[mid:end], right)
 			expected = append(expected, want)
 		}
-		if got := builder.partition(start, end, 0, threshold); got != mid {
+		if got := builder.partition(start, end, 0, threshold, false); got != mid {
 			t.Fatalf("threshold %v: boundary %d, want %d", threshold, got, mid)
 		}
 		for f, want := range expected {

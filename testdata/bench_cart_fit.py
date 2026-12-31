@@ -42,6 +42,18 @@ def fixtures(directory, binary):
         yield split(name, "gini", load(return_X_y=True))
     yield split("digits-entropy", "entropy", load_digits(return_X_y=True))
     yield split("diabetes", "mse", load_diabetes(return_X_y=True))
+    rng = np.random.default_rng(7053)
+    x = rng.normal(size=(5000, 20))
+    labels = np.arange(len(x)) % 32
+    x[np.arange(len(x)), labels % 20] += 2
+    x = x.astype(np.float32).astype(np.float64)
+    yield split("many-entropy", "entropy", (x, labels), size=0.2)
+    quantized = np.clip(np.rint(x), -3, 4)
+    yield split("quantized", "gini", (quantized, labels), size=0.2)
+    yield split("quantized-entropy", "entropy", (quantized, labels), size=0.2)
+    target = x[:, 0] + 0.75*x[:, 1] + x[:, 2]*x[:, 3] + 0.1*rng.normal(size=len(x))
+    yield split("continuous-mse", "mse", (x, target), size=0.2)
+    yield split("quantized-mse", "mse", (quantized, target), size=0.2)
     for name, n, d, sep in (("separated", 5000, 20, 4), ("overlap", 5000, 20, 0.6),
                              ("wide", 10240, 64, 0.6), ("narrow", 4096, 4, 0.6)):
         data = make_classification(n_samples=n, n_features=d, n_informative=min(d, 10),

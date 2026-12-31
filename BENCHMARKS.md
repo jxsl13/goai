@@ -1118,6 +1118,14 @@ scores versus 6955 µs for scikit-learn. All 7953 labels matched the
 preceding GoAI build. Two linear labels differed from scikit-learn.
 [All 37 cases, memory costs and reproduction](internal/benchcompare/leadership/evidence/m2-svc-tiles-20261231/README.md)
 
+On M2 Pro with a 12-worker limit, the updated CART split scan reduced
+the 4000-row tree fit from 6.730 to 4.234 ms and allocations from 1185
+to 102 per fit. In a separate comparison, a 32-class entropy tree fit
+in 4.798 ms versus 231.445 ms for scikit-learn. Both models had low
+held-out accuracy on this synthetic problem, 14.2% and 13.6% respectively.
+All 15 fitted trees matched the previous GoAI build.
+[CART fit times, accuracy and reproduction](internal/benchcompare/leadership/evidence/m2-cart-fit-20261231/README.md).
+
 On M2 Pro, the 100-tree random forest classifier fit 3.48× as fast as
 scikit-learn with all cores and scored 91.30% versus 91.13% accuracy.
 Histogram boosting predicted 1.46× as fast as all-core XGBoost on the
