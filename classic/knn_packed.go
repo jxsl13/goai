@@ -99,7 +99,8 @@ func knnEncodingRange(x [][]float64, stride int) (axis int, center []float64, sc
 	hi := append([]float64(nil), x[0]...)
 	for i := stride; i < len(x); i += stride {
 		row := x[i]
-		for j, v := range row {
+		for j := knnRangePrefix(lo, hi, row); j < len(row); j++ {
+			v := row[j]
 			lo[j], hi[j] = min(lo[j], v), max(hi[j], v)
 		}
 	}
@@ -183,10 +184,7 @@ func (p *packedKNN) pack(axis int) {
 	bins := make([]uint16, len(p.points))
 	p.fitBands(parts, func(_ int, lo, hi int) {
 		for i := lo; i < hi; i++ {
-			var pos float64
-			for j, v := range p.points[i] {
-				pos += (v - p.center[j]) * p.direction[j]
-			}
+			pos := knnProjectRow(p.points[i], p.center, p.direction)
 			bins[i] = uint16(p.bin(pos * p.scale))
 		}
 	})
@@ -223,6 +221,17 @@ func (p *packedKNN) fitBands(parts int, work func(part, lo, hi int)) {
 	})
 }
 
+// Training rows lie within the fitted range, so their scaled coordinates
+// round to [-knnZero+1,knnZero-1]. The exponent of bias gives a spacing
+// of one. Adding it rounds to even and leaves the unsigned code in the
+// low byte. Force rounding of the product before the addition.
+func packedCoordinate(v, center, scale float64) (knnWord, float64) {
+	const bias = 0x1.8p52 + knnZero
+	x := float64((v - center) * scale)
+	encoded := x + bias
+	return knnWord(math.Float64bits(encoded) & 255), x - (encoded - bias)
+}
+
 // packRows writes disjoint rows of the scoring tiles and returns the
 // largest squared encoding residual among those rows.
 func (p *packedKNN) packRows(lo, hi int) float64 {
@@ -230,13 +239,26 @@ func (p *packedKNN) packRows(lo, hi int) float64 {
 	for i := lo; i < hi; i++ {
 		row := p.points[p.order[i]]
 		tile := p.codes[i/knnTile*p.groups*knnTile:]
-		var norm int32
-		var errSq float64
-		for j, v := range row {
-			b, e := knnByte((v - p.center[j]) * p.scale)
-			norm += int32(b) * int32(b)
+		j, norm, errSq := packKNNPrefix(tile[i%knnTile:], row, p.center, p.scale)
+		for ; j+4 <= len(row); j += 4 {
+			v := (*[4]float64)(row[j:])
+			c := (*[4]float64)(p.center[j:])
+			b0, r0 := packedCoordinate(v[0], c[0], p.scale)
+			b1, r1 := packedCoordinate(v[1], c[1], p.scale)
+			b2, r2 := packedCoordinate(v[2], c[2], p.scale)
+			b3, r3 := packedCoordinate(v[3], c[3], p.scale)
+			tile[j/4*knnTile+i%knnTile] = b0 | b1<<knnLaneBits | b2<<(2*knnLaneBits) | b3<<(3*knnLaneBits)
+			norm += int32(b0*b0 + b1*b1 + b2*b2 + b3*b3)
+			errSq += r0 * r0
+			errSq += r1 * r1
+			errSq += r2 * r2
+			errSq += r3 * r3
+		}
+		for ; j < len(row); j++ {
+			b, e := packedCoordinate(row[j], p.center[j], p.scale)
+			norm += int32(b * b)
 			errSq += e * e
-			tile[j/4*knnTile+i%knnTile] |= knnWord(b) << uint(j%4*knnLaneBits)
+			tile[j/4*knnTile+i%knnTile] |= b << uint(j%4*knnLaneBits)
 		}
 		p.norms[i] = norm
 		maxErrorSq = max(maxErrorSq, errSq)
@@ -260,9 +282,19 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 	h := &scratch.h
 	h.reset(p.k)
 	bin := p.bin(pos)
-	seed := min((p.start[bin]+p.start[int(bin)+1])/2, len(p.order)-knnTile) / knnTile * knnTile
-	for _, id := range p.order[seed : seed+knnTile] {
-		h.considerSquared(squaredEuclidean(q, p.points[id]), id)
+	center := (p.start[bin] + p.start[bin+1]) / 2
+	var seed, end int
+	if len(p.order) >= 512 && p.groups >= 4 && margin <= 64 {
+		seed, end = p.seedBlock(q, scratch, qNorm, bin, center, margin)
+		if seed == 0 && end == len(p.order) {
+			return h.ranked()
+		}
+	} else {
+		seed = min(center, len(p.order)-knnTile) / knnTile * knnTile
+		end = seed + knnTile
+		for _, id := range p.order[seed:end] {
+			h.considerSquared(squaredEuclidean(q, p.points[id]), id)
+		}
 	}
 	// The relative and absolute slack cover roundoff in the radius, unit
 	// direction and bounded scaled projections. All bin endpoints are inclusive.
@@ -270,7 +302,7 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 	loBin, hiBin := p.bin(pos-radius), p.bin(pos+radius)
 	lo := p.start[loBin] / knnTile * knnTile
 	hi := min(len(p.order), (p.start[hiBin+1]+knnTile-1)/knnTile*knnTile)
-	p.scan(q, codes, qNorm, margin, max(lo, seed+knnTile), hi, h)
+	p.scan(q, codes, qNorm, margin, max(lo, end), hi, h)
 	p.scan(q, codes, qNorm, margin, lo, min(seed, hi), h)
 	return h.ranked()
 }
@@ -345,4 +377,87 @@ func (p *packedKNN) encodeQuery(q []float64, codes []knnWord) (qNorm int32, pos,
 	}
 
 	return qNorm, pos * p.scale, math.Sqrt(errSq) + p.maxError + pruneSlack, true
+}
+
+// seedBlock fills the exact heap using an interval of complete tiles.
+// The returned half-open range is excluded from subsequent scans.
+func (p *packedKNN) seedBlock(q []float64, s *knnScratch, norm int32, bin, center int, margin float64) (int, int) {
+	const block = 4096
+	n := len(p.order) / knnTile * knnTile
+	// A wide projection can distinguish well separated populations.
+	// In that case establish a local bound before scanning other bins.
+	// Portable scoring also favors a smaller block.
+	span := p.start[min(knnBins, bin+knnBins/8+1)] - p.start[max(0, bin-knnBins/8)]
+	size := min(n, block)
+	if knnLaneBits != 8 || span < n-n/4 {
+		size = 512
+	}
+	if cap(s.packedScores) < size {
+		s.packedScores = make([]int32, size)
+	}
+	scores := s.packedScores[:size]
+	var masks [block / knnTile]uint64
+	// Use complete tiles so every lane is a real training row.
+	lo := min(n-len(scores), max(0, center-len(scores)/2)) / knnTile * knnTile
+	tiles := len(scores) / knnTile
+	var mins [knnTile]int32
+	knnBlockScores(scores, p.codes[lo*p.groups:], s.queryCodes, p.norms[lo:], &mins)
+	// Each lane represents a disjoint set of points. The kth smallest
+	// lane minimum witnesses at least k distinct candidates. Expand for
+	// quantization errors of both witnesses and possible replacements.
+	var kth int32
+	switch p.k {
+	case 1:
+		kth = slices.Min(mins[:])
+	case knnTile:
+		kth = slices.Max(mins[:])
+	default:
+		slices.Sort(mins[:])
+		kth = mins[p.k-1]
+	}
+	// At most 128 byte coordinates and margin <= 64 keep the
+	// expanded squared bound comfortably within int32.
+	radius := math.Sqrt(float64(kth+norm)) + margin
+	bound := radius*(1+pruneSlack) + margin + pruneSlack
+	limit := int32(bound*bound) - norm
+	knnBlockMasks(masks[:tiles], scores, limit)
+	for t, m := range masks[:tiles] {
+		for mask := m & 0x1111111111111111; mask != 0; mask &= mask - 1 {
+			index := t*knnTile + bits.TrailingZeros64(mask)/4
+			if scores[index] > limit {
+				continue
+			}
+			id := p.order[lo+index]
+			sq := squaredEuclidean(q, p.points[id])
+			if sq <= s.h.squaredLimit {
+				s.h.considerSquared(sq, id)
+				if s.h.full() {
+					bound = s.h.worst()*p.scale*(1+pruneSlack) + margin
+					limit = min(limit, int32(min(bound*bound, float64(math.MaxInt32)))-norm)
+				}
+			}
+		}
+	}
+	return lo, lo + len(scores)
+}
+
+// Independent partial sums keep long projections off a single dependency
+// chain. These positions only determine bins. The absolute pruning slack
+// covers the change of order for at most 128 bounded scaled terms.
+func knnProjectRow(row, center, direction []float64) float64 {
+	var b, c, d float64
+	j, a := knnProjectionPrefix(row, center, direction)
+	for ; j+4 <= len(row); j += 4 {
+		x := (*[4]float64)(row[j:])
+		m := (*[4]float64)(center[j:])
+		v := (*[4]float64)(direction[j:])
+		a += (x[0] - m[0]) * v[0]
+		b += (x[1] - m[1]) * v[1]
+		c += (x[2] - m[2]) * v[2]
+		d += (x[3] - m[3]) * v[3]
+	}
+	for ; j < len(row); j++ {
+		a += (row[j] - center[j]) * direction[j]
+	}
+	return (a + b) + (c + d)
 }
