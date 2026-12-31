@@ -96,3 +96,5 @@ func lloydSumCluster(dst []float64, x [][]float64, ids []int) {
 		}
 	}
 }
+
+func lloydBitDots(_ *float64, _ *uint16, _ *float64, _, _ int) { panic("unreachable") }

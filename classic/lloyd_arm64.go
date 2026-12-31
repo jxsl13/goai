@@ -59,3 +59,6 @@ func lloydSumCluster(dst []float64, x [][]float64, ids []int) {
 func lloydRankFour(out *lloydRanks, scores, norms []float64, width int) {
 	lloydTopTwo(out, &scores[0], &norms[0], width, len(norms))
 }
+
+//go:noescape
+func lloydBitDots(dst *float64, indices *uint16, packed *float64, count, width int)

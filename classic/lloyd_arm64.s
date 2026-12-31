@@ -409,3 +409,66 @@ cols:
 	BNE row
 done:
 	RET
+
+// Sum only selected features in ascending order. The centroid stride
+// is padded to eight doubles, and count is positive.
+TEXT ·lloydBitDots(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD indices+8(FP), R1
+	MOVD packed+16(FP), R2
+	MOVD count+24(FP), R3
+	MOVD width+32(FP), R4
+	LSL $3, R4, R5
+centers16:
+	CMP $16, R4
+	BLT centers8
+	MOVD R1, R6
+	MOVD R3, R7
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+	VEOR V4.B16, V4.B16, V4.B16
+	VEOR V5.B16, V5.B16, V5.B16
+	VEOR V6.B16, V6.B16, V6.B16
+	VEOR V7.B16, V7.B16, V7.B16
+active16:
+	MOVHU.P 2(R6), R8
+	MADD R8, R2, R5, R9
+	VLD1.P 64(R9), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1.P 64(R9), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VFADD V8.D2, V0.D2, V0.D2
+	VFADD V9.D2, V1.D2, V1.D2
+	VFADD V10.D2, V2.D2, V2.D2
+	VFADD V11.D2, V3.D2, V3.D2
+	VFADD V12.D2, V4.D2, V4.D2
+	VFADD V13.D2, V5.D2, V5.D2
+	VFADD V14.D2, V6.D2, V6.D2
+	VFADD V15.D2, V7.D2, V7.D2
+	SUBS $1, R7
+	BNE active16
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], 64(R0)
+	ADD $128, R2
+	SUBS $16, R4
+	BNE centers16
+	RET
+centers8:
+	MOVD R1, R6
+	MOVD R3, R7
+	VEOR V0.B16, V0.B16, V0.B16
+	VEOR V1.B16, V1.B16, V1.B16
+	VEOR V2.B16, V2.B16, V2.B16
+	VEOR V3.B16, V3.B16, V3.B16
+active8:
+	MOVHU.P 2(R6), R8
+	MADD R8, R2, R5, R9
+	VLD1.P 64(R9), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VFADD V8.D2, V0.D2, V0.D2
+	VFADD V9.D2, V1.D2, V1.D2
+	VFADD V10.D2, V2.D2, V2.D2
+	VFADD V11.D2, V3.D2, V3.D2
+	SUBS $1, R7
+	BNE active8
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	RET
