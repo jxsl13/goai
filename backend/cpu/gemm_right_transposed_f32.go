@@ -7,10 +7,18 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// compactProjection covers the short token batches common after expert
-// routing. Keep larger checkpoints on their existing packing schedules.
+// compactProjection allows a partial final AMX tile for uneven expert
+// batches. Keep very short batches on small weights and limit larger
+// projections to the existing 64K-element left panel pool.
 func compactProjection(m, k, n int) bool {
-	return m >= 8 && m <= 64 && k >= 32 && k <= 512 && n >= 64 && n <= 512
+	if m < 3 || m > 256 || k < 32 || n < 64 {
+		return false
+	}
+	if m <= 64 {
+		return k <= 512 && n <= 512
+	}
+	padded := (m + 15) &^ 15
+	return k <= 1024 && n <= 1024 && padded*k <= 1<<16
 }
 
 // matmulRightTransposedF32 avoids copying checkpoint-order weights for short

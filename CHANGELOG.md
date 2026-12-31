@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Extended Apple AMX matrix multiplication to uneven FP32 expert batches. The 144-token, width-384 MoE training step fell from 32.18 to 13.36 ms on one M2 Pro worker and from 6.92 to 4.72 ms on eight. [Uneven expert measurements](docs/benchmarking.md#uneven-expert-batches-on-apple-m2-pro-2026-12-31)
+
 - Reused private SwiGLU gradients in packed CPU expert training and skipped frozen product derivatives. Dense top-16 training on eight M2 Pro workers fell from 31.94 to 27.82 MB allocated and from 5.04 to 4.84 ms per step. [Expert gradient measurements](docs/benchmarking.md#expert-product-gradients-on-apple-m2-pro-2026-12-31)
 
 - Reused matrix packing buffers across concurrent FP32 expert products on Apple M2. A dense 16-expert training step on eight M2 Pro workers fell from 40.62 to 31.79 MB allocated and from 5.84 to 5.35 ms. [Expert packing measurements](docs/benchmarking.md#expert-matrix-packing-on-apple-m2-pro-2026-12-31)

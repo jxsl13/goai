@@ -39,7 +39,7 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 		}
 		// Xᵀ dY reduces over the routed token count, often below 32.
 		// The large vocabulary case keeps its existing column split.
-		small := k >= 8 && m >= 64 && m <= 512 && n >= 64 && n <= 512
+		small := k >= 3 && m >= 64 && m <= 512 && n >= 64 && n <= 512
 		if !small && (k < 8 || m < 64 || n < 4096) {
 			return false
 		}

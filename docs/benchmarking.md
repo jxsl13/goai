@@ -15,6 +15,48 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Uneven expert batches on Apple M2 Pro, 2026-12-31
+
+Five of eight experts in the 256-token top-2 fixture received 67–77
+rows. Each missed the partial AMX tile path above 64 rows. The default
+FP32 CPU kernel now handles partial batches through 256 rows, limiting
+the larger batches to 65536 padded left elements and widths up to 1024.
+Small projections also accept three to seven rows and weight gradients
+with three to seven contributing tokens. The existing kernel clears the
+unused rows of the final tile and writes only live rows.
+
+Median milliseconds per complete forward and backward step. Hidden width
+is twice model width. Each cell under GoAI shows before → after.
+
+| Tokens | Width | Experts | Top k | GoAI 1 worker | PyTorch 1 | GoAI 8 workers | PyTorch 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 128 | 8 | 2 | 6.950 → 4.513 | 1.534 | 2.374 → 2.059 | 1.848 |
+| 512 | 128 | 64 | 2 | 18.921 → 19.477 | 7.996 | 6.271 → 5.635 | 7.962 |
+| 1024 | 64 | 128 | 2 | 16.095 → 16.171 | 9.549 | 6.329 → 6.346 | 9.449 |
+| 128 | 64 | 8 | 8 | 2.776 → 2.706 | 1.277 | 1.377 → 1.365 | 1.555 |
+| 256 | 64 | 8 | 6 | 6.055 → 3.945 | 1.653 | 2.270 → 1.921 | 1.877 |
+| 128 | 128 | 16 | 16 | 13.475 → 13.623 | 4.771 | 5.034 → 5.056 | 4.739 |
+| 128 | 128 | 32 | 2 | 8.823 → 7.322 | 2.989 | 3.484 → 2.545 | 3.021 |
+| 144 | 384 | 4 | 2 | 32.177 → 13.360 | 4.263 | 6.919 → 4.723 | 4.623 |
+
+The wider four-expert case assigned 69–76 tokens per expert and improved
+2.41× on one worker and 1.46× on eight. Its eight-worker allocation rose
+from 27.08 to 27.46 MB. The largest slowdown was 2.9% on one worker at
+64 experts. Eager PyTorch 2.12.1 led all one-worker comparisons and four
+of eight on eight workers. macOS media analysis was active during timing
+and another prefill job was present at the start. Treat small differences
+as noise on this shared machine.
+
+All 836 GoAI outputs and gradients matched the baseline bitwise. Maximum
+absolute error against PyTorch was below 2.24e-7. Tests cover transposed
+and padded inputs, concurrent calls, short contractions and NaN replay.
+
+Repeat the [routed combination procedure](#routed-expert-combination-on-apple-m2-pro-2026-12-31)
+using this revision's `nn/moe_routed_bench_test.go` on both baseline
+`1ea4a3151` and this revision. Eight alternating rounds time five steps
+per sample across all eight exported fixtures.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-expert-tiles-20261231/timings.csv)
+
 ## Expert product gradients on Apple M2 Pro, 2026-12-31
 
 On consuming FP32 training tapes, a matched SwiGLU branch owns the
