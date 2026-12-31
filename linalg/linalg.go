@@ -87,16 +87,20 @@ func luBand(data []float64, n int) (int, int, bool) {
 	lower, upper := 0, 0
 	for i := range n {
 		row := data[i*n:][:n]
-		for j := 0; j < i-lower; j++ {
-			if row[j] != 0 {
-				lower = i - j
-				break
+		if i-lower > 0 && !zeroSpan(row[:i-lower]) {
+			for j := 0; j < i-lower; j++ {
+				if row[j] != 0 {
+					lower = i - j
+					break
+				}
 			}
 		}
-		for j := n - 1; j > i+upper; j-- {
-			if row[j] != 0 {
-				upper = j - i
-				break
+		if i+upper+1 < n && !zeroSpan(row[i+upper+1:]) {
+			for j := n - 1; j > i+upper; j-- {
+				if row[j] != 0 {
+					upper = j - i
+					break
+				}
 			}
 		}
 		if lower+upper > n/3 {

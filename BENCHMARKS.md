@@ -1299,6 +1299,14 @@ The 769×769 solve with 16 right-hand sides took 3.309 ms versus
 4.330 ms in NumPy and 3.511 ms in SciPy.
 [Panel timings, controls and reproducibility](internal/benchcompare/leadership/evidence/m2-chol-panels-20261231/README.md).
 
+On M2 Pro at 12 workers, skipping verified zero spans reduced the
+1024×1024 solve with 13 subdiagonals and eight right-hand sides from
+0.351 to 0.224 ms. Starting with compact lower bands, factorization
+and solving took 0.142 ms versus 0.179 ms for SciPy. Reusing the factor
+took 0.056 ms versus 0.146 ms for SciPy's banded solve with a cached
+factor. SciPy led on fresh tridiagonal solves from compact storage.
+[Banded inputs, repeated solves and LU comparisons](internal/benchcompare/leadership/evidence/m2-chol-band-20261231/README.md).
+
 ### Pivoted LU factorization and reuse
 
 With a 12-worker limit on M2 Pro, the 512×512 banded solve with 16

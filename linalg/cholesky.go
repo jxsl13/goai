@@ -44,13 +44,17 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 	if err != nil {
 		return nil, err
 	}
+	return solveCholFactor(l, b, n, band), nil
+}
+
+func solveCholFactor(l, b *tensor.Tensor, n, band int) *tensor.Tensor {
 	cols := 1
 	if b.Ndim() == 2 {
 		cols = b.Shape()[1]
 	}
 	result := tensor.New(tensor.F64, b.Shape())
 	if cols == 0 {
-		return result, nil
+		return result
 	}
 	out := result.Storage().F64()
 	copyCholRHS(out, b, n, cols)
@@ -78,7 +82,12 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 			}
 		}
 	}
-	if cols == 1 {
+	if band == 0 && cols == 1 {
+		for i, v := range out {
+			d := lf[i*(step+1)]
+			out[i] = (v / d) / d
+		}
+	} else if cols == 1 {
 		for i := range n {
 			s := out[i]
 			for k := max(0, i-band); k < i; k++ {
@@ -103,11 +112,13 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 	if band < n-1 {
 		for _, v := range out {
 			if math.IsInf(v, 0) || math.IsNaN(v) {
-				return cholSolve(a, b, n, true)
+				copyCholRHS(out, b, n, cols)
+				cholReplay(out, lf, n, cols, step, band)
+				break
 			}
 		}
 	}
-	return result, nil
+	return result
 }
 
 func copyCholRHS(out []float64, b *tensor.Tensor, n, cols int) {
@@ -200,7 +211,13 @@ func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, i
 	band, ok := n-1, false
 	switch a.Dtype() {
 	case tensor.F64:
-		band, ok = cholInput(a.Storage().F64()[a.Offset():], n, st[0], st[1])
+		src := a.Storage().F64()[a.Offset():]
+		if n >= 64 && st[1] == 1 {
+			band, ok = cholNarrowInput(src, n, st[0])
+		}
+		if !ok {
+			band, ok = cholInput(src, n, st[0], st[1])
+		}
 	case tensor.F32:
 		band, ok = cholInput(a.Storage().F32()[a.Offset():], n, st[0], st[1])
 	}
@@ -217,7 +234,7 @@ func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, i
 	// rounded down by up to three elements for the dot4 lanes.
 	pitch := n
 	if compact {
-		pitch = min(n, 2*band+4)
+		pitch = cholPitch(n, band)
 	}
 	l := tensor.New(tensor.F64, tensor.Shape{n, pitch})
 	lf, step := cholLayout(l, n)
@@ -246,7 +263,43 @@ func cholFactor(a *tensor.Tensor, n int, compact, dense bool) (*tensor.Tensor, i
 			}
 		}
 	}
-	if cholPanelNative && band == n-1 && n >= 96 {
+	return finishCholesky(l, n, band)
+}
+
+func cholPitch(n, band int) int {
+	// Diagonal and tridiagonal recurrences need no dot-product padding.
+	if band <= 1 {
+		return band + 1
+	}
+	return min(n, 2*band+4)
+}
+
+func finishCholesky(l *tensor.Tensor, n, band int) (*tensor.Tensor, int, error) {
+	lf, step := cholLayout(l, n)
+	if band <= 1 {
+		for i := range n {
+			at := i * (step + 1)
+			diag := lf[at]
+			if i > 0 && band == 1 {
+				off := lf[at-1] / lf[at-step-1]
+				lf[at-1] = off
+				// Match the rounded product in dot4 before subtraction.
+				diag -= float64(off * off)
+			}
+			if diag <= 0 {
+				return nil, 0, fmt.Errorf("linalg: matrix is not positive definite (non-positive pivot %g at leading minor %d)", diag, i)
+			}
+			lf[at] = math.Sqrt(diag)
+		}
+		return l, band, nil
+	}
+	if cholPanelNative && band >= 8 && band <= 64 && band < n-1 {
+		if err := cholNarrowPanel(lf, n, step, band); err != nil {
+			return nil, 0, err
+		}
+		return l, band, nil
+	}
+	if cholPanelNative && band == n-1 && n >= 12 {
 		if err := cholDense(lf, n); err != nil {
 			return nil, 0, err
 		}
@@ -303,7 +356,7 @@ func cholDense(l []float64, n int) error {
 					cholRows(l, n, j, i, stop, 0)
 				}
 			}
-			if err := cholDiag4(l, n, i, stop); err != nil {
+			if err := cholDiag4(l, n, i, stop, 0); err != nil {
 				return err
 			}
 		}
@@ -332,12 +385,12 @@ func cholDense(l []float64, n int) error {
 
 // Reduce the pivot and its remaining rows together. In a partial
 // final group repeat the last row in the unused lanes.
-func cholDiag4(l []float64, n, i, stop int) error {
+func cholDiag4(l []float64, n, i, stop, start int) error {
 	a, b := l[i*n:], l[min(i+1, stop-1)*n:]
 	c, d := l[min(i+2, stop-1)*n:], l[(stop-1)*n:]
 	for j := i; j < stop; j++ {
 		p := l[j*n:]
-		s0, s1, s2, s3 := cholDotRows(a, b, c, d, p, j)
+		s0, s1, s2, s3 := cholDotRows(a[start:], b[start:], c[start:], d[start:], p[start:], j-start)
 		sums := [4]float64{s0, s1, s2, s3}
 		diag := p[j] - sums[j-i]
 		if diag <= 0 {
@@ -445,6 +498,76 @@ func requireSymmetric(a *tensor.Tensor, n int) error {
 				return fmt.Errorf("linalg: expected a symmetric matrix; A[%d,%d]=%g != A[%d,%d]=%g",
 					i, j, a.AtF64(i, j), j, i, a.AtF64(j, i))
 			}
+		}
+	}
+	return nil
+}
+
+// The first row proposes a bandwidth. Accept it only after checking
+// both exterior spans of every row and comparing all interior pairs.
+func cholNarrowInput(src []float64, n, stride int) (int, bool) {
+	width := n - 1
+	for width > 0 && math.Float64bits(src[width]) == 0 {
+		width--
+	}
+	if width > n/8 {
+		return 0, false
+	}
+	if n < 512 || runtime.GOMAXPROCS(0) == 1 {
+		return width, cholNarrowRows(src, n, stride, width, 0, n)
+	}
+	parts := min(8, n/128)
+	var ok [8]bool
+	parallel.Rows(parts, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			ok[i] = cholNarrowRows(src, n, stride, width, i*n/parts, (i+1)*n/parts)
+		}
+	})
+	for _, v := range ok[:parts] {
+		if !v {
+			return 0, false
+		}
+	}
+	return width, true
+}
+
+func cholNarrowRows(src []float64, n, stride, width, lo, hi int) bool {
+	for i := lo; i < hi; i++ {
+		row := src[i*stride:][:n]
+		start := max(0, i-width)
+		if !zeroSpan(row[:start]) || !zeroSpan(row[min(n, i+width+1):]) {
+			return false
+		}
+		if !(math.Abs(row[i]) < math.Inf(1)) {
+			return false
+		}
+		for j := start; j < i; j++ {
+			x := row[j]
+			if !(math.Abs(x) < math.Inf(1)) || math.Float64bits(x) != math.Float64bits(src[j*stride+i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Restrict the paired kernel to the active prefix of four adjacent
+// rows. Rounding down by at most three positions preserves dot4 lanes.
+// With a band of at least eight, even the fourth row has that padding
+// in the compact layout. Leading products have a zero operand.
+func cholNarrowPanel(l []float64, n, step, band int) error {
+	for i := 0; i < n; i += 4 {
+		stop := min(i+4, n)
+		start := max(0, i-band) &^ 3
+		if stop == i+4 && i > 0 {
+			cholPanel(l[start*step+start:], step, 0, i-start, i-start)
+		} else {
+			for j := max(0, i-band); j < i; j++ {
+				cholRows(l, step, j, i, min(stop, j+band+1), start)
+			}
+		}
+		if err := cholDiag4(l, step, i, stop, start); err != nil {
+			return err
 		}
 	}
 	return nil
