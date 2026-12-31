@@ -166,6 +166,9 @@ func knnWeightsInto(nb []neighbour, w KNNWeights, s *knnScratch) []float64 {
 type knnSearch func(query []float64, scratch *knnScratch) []neighbour
 
 func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+	if search := newKDSearch(x, cfg); search != nil {
+		return search
+	}
 	if search := newManhattanSearch(x, cfg); search != nil {
 		return search
 	}

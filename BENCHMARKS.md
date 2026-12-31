@@ -1185,6 +1185,14 @@ SciPy led on the three-feature Manhattan case. All 13 workloads matched
 both libraries' labels at one and 12 workers.
 [Timings, limitations and reproduction](internal/benchcompare/leadership/evidence/m2-knn-20261230/README.md).
 
+With the low-dimensional indexes, the three-feature Manhattan workload
+on M2 Pro took 0.109 ms for 512 fitted predictions at 12 workers.
+SciPy cKDTree with voting took 0.670 ms. With one worker those times
+were 0.413 and 0.977 ms. All 21 fixtures matched both SciPy and
+scikit-learn labels. Fit allocations increased from 303 to 363 KB for
+the three-feature case.
+[Sorted-line and k-d tree timings, memory tradeoffs and reproduction](internal/benchcompare/leadership/evidence/m2-kdtree-20261231/README.md).
+
 On the same host, Euclidean k-NN at eight features and k=5 took
 0.265 ms for 512 queries with 12 workers, compared with 1.215 ms for
 SciPy including voting and 17.172 ms for scikit-learn auto. At k=1,024

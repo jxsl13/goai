@@ -27,18 +27,35 @@ def measure(run, expected, rounds):
     return median(samples)
 
 
+def fit_time(build, rounds):
+    build()
+    samples = []
+    for _ in range(rounds):
+        start = perf_counter_ns()
+        model = build()
+        samples.append(perf_counter_ns() - start)
+        del model
+    return median(samples)
+
+
 def compare(args, directory):
     env = dict(os.environ, GOAI_KNN_WORKLOAD_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, "-test.run=^TestExportKNNWorkloads$"], env=env,
                    stdout=subprocess.DEVNULL, check=True)
+    ops = "(Predict|Fit)" if args.include_fit else "Predict"
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkKNNWorkload$/.*/^Predict$",
+        [args.binary, "-test.run=^$", f"-test.bench=^BenchmarkKNNWorkload$/.*/^{ops}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], env=env, text=True)
     times = {}
-    for name, ns in re.findall(r"^BenchmarkKNNWorkload/(\w+)/Predict(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", raw, re.M):
-        times.setdefault(name, []).append(float(ns))
+    for name, op, ns in re.findall(r"^BenchmarkKNNWorkload/(\w+)/(Predict|Fit)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", raw, re.M):
+        times.setdefault((name, op), []).append(float(ns))
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["case", "n", "d", "queries", "k", "p", "workers", "go_ns", "scipy_ns", "sklearn_auto_ns"])
+    header = ["case", "n", "d", "queries", "k", "p", "workers", "go_ns", "scipy_ns", "sklearn_auto_ns"]
+    if args.include_fit:
+        header.extend(["go_fit_ns", "scipy_index_ns", "sklearn_fit_ns"])
+    writer.writerow(header)
+    if not times or {name for name, _ in times} != {p.name.split("-")[0] for p in directory.glob("*-x.csv")}:
+        raise ValueError("fixture and benchmark names differ")
     for path in sorted(directory.glob("*-x.csv")):
         name, k, p, _ = path.stem.split("-")
         base = str(path)[:-5]
@@ -61,11 +78,17 @@ def compare(args, directory):
             votes = (labels[:, :, None] == labels[:, None, :]).sum(axis=2)
             return np.where(votes == votes.max(axis=1, keepdims=True), labels, len(y)).min(axis=1)
 
-        if len(times[name]) != args.rounds:
+        if any(len(times[name, op]) != args.rounds for op in (["Predict", "Fit"] if args.include_fit else ["Predict"])):
             raise ValueError(f"missing Go timings for {name}")
-        writer.writerow([name, len(y), x.shape[1], len(q), k, p, args.workers, median(times[name]),
-                         measure(predict, expected, args.rounds),
-                         measure(lambda: model.predict(q), expected, args.rounds)])
+        row = [name, len(y), x.shape[1], len(q), k, p, args.workers, median(times[name, "Predict"]),
+               measure(predict, expected, args.rounds),
+               measure(lambda: model.predict(q), expected, args.rounds)]
+        if args.include_fit:
+            # SciPy builds the spatial index only. Both classifiers also encode labels.
+            row.extend([median(times[name, "Fit"]), fit_time(lambda: cKDTree(x), args.rounds),
+                        fit_time(lambda: KNeighborsClassifier(k, p=p, n_jobs=args.workers).fit(x, y),
+                                 args.rounds)])
+        writer.writerow(row)
 
 
 if __name__ == "__main__":
@@ -73,6 +96,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--include-fit", action="store_true", help="also measure classifier and index construction")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))
