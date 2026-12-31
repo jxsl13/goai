@@ -218,54 +218,17 @@ func (a *AdamMini) Step(grad GradFn) error {
 		}
 		m, v, bs := a.m[pi], a.v[pi], a.blockSize[pi]
 		n := p.Numel()
-		// Typed fast paths (contiguous f64/f32 pairs): per block, one pass to fold
-		// mean(g²) into the shared scalar, one pass for the per-parameter m and the
-		// update — all arithmetic in float64 exactly as the generic path computes it.
-		if pf := flatF64(p); pf != nil {
-			if gf := flatF64(g); gf != nil {
-				//perfscan:ignore PS5001 divide-by-c2 is per-block not per-element; negligible
-				for b := range v {
-					lo := b * bs
-					hi := min(lo+bs, n)
-					sum := 0.0
-					for i := lo; i < hi; i++ {
-						gv := gf[i]
-						sum += gv * gv
-					}
-					//perfscan:ignore PS3084 typed fast-path Adam update; bandwidth-bound, archsimd Adam known-negative
-					v[b] = a.Beta2*v[b] + (1-a.Beta2)*(sum/float64(hi-lo))
-					iden := 1 / (math.Sqrt(v[b]/c2) + a.Eps) // per-block denominator reciprocal
-					for i := lo; i < hi; i++ {
-						//perfscan:ignore PS3084 typed fast-path Adam update; bandwidth-bound streaming
-						m[i] = a.Beta1*m[i] + (1-a.Beta1)*gf[i]
-						pf[i] = pf[i]*decay - a.LR*(m[i]*ic1)*iden
-					}
-				}
-				continue
+		// A block owns its entire reduction and all its writes. Preserve
+		// scalar read/write order for overlapping or strided parameters.
+		dense := g.IsContiguous()
+		if p.IsContiguous() && (dense || g.Ndim() == 2 && g.Shape()[1] == bs) && !optimizerStorageOverlaps(p, g) {
+			u := adamMiniUpdate{a: a, m: m, v: v, bs: bs, ic1: ic1, c2: c2, decay: decay}
+			if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {
+				adamMiniBlocks[float64](p, g, dense, u)
+			} else {
+				adamMiniBlocks[float32](p, g, dense, u)
 			}
-		} else if pf := flatF32(p); pf != nil {
-			if gf := flatF32(g); gf != nil {
-				//perfscan:ignore PS5001 f32 fast-path per-block divide; negligible
-				for b := range v {
-					lo := b * bs
-					hi := min(lo+bs, n)
-					sum := 0.0
-					for i := lo; i < hi; i++ {
-						gv := float64(gf[i])
-						sum += gv * gv
-					}
-					//perfscan:ignore PS3084 f32 fast-path Adam update; bandwidth-bound streaming
-					v[b] = a.Beta2*v[b] + (1-a.Beta2)*(sum/float64(hi-lo))
-					iden := 1 / (math.Sqrt(v[b]/c2) + a.Eps) // per-block denominator reciprocal
-					for i := lo; i < hi; i++ {
-						gv := float64(gf[i])
-						//perfscan:ignore PS3084 f32 fast-path Adam update; bandwidth-bound streaming
-						m[i] = a.Beta1*m[i] + (1-a.Beta1)*gv
-						pf[i] = float32(float64(pf[i])*decay - a.LR*(m[i]*ic1)*iden)
-					}
-				}
-				continue
-			}
+			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors, in the exact
 		// arithmetic (and order) of the fast paths.

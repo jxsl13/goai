@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated Adam-mini across independent parameter blocks and mixed storage types. A 1024 × 1024 FP16 update fell from 16.86 to 0.37 ms on eight M2 Pro workers. [Adam-mini measurements](docs/benchmarking.md#mixed-adam-mini-on-apple-m2-pro-2027-01-01)
+
 - Accelerated Adafactor steps for mixed precision and transposed gradients. A 1024 × 1024 BF16 step on eight M2 Pro workers fell from 19.87 to 2.37 ms. [Adafactor measurements](docs/benchmarking.md#mixed-adafactor-on-apple-m2-pro-2027-01-01)
 
 - Vectorized FP32 DoRA column normalization and gradients on ARM64. A width-1024 Accelerate workspace pass on M2 Pro fell from 4.71 to 1.52 ms with one Go worker. [DoRA column measurements](docs/benchmarking.md#dora-column-kernels-on-apple-m2-pro-2026-12-31)

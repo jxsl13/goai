@@ -15,6 +15,55 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed Adam-mini on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads and writes accounted for most of a 16.3 ms BF16
+optimizer step. The new path partitions complete blocks across workers.
+Each block folds squared gradients in order while updating its FP64
+momentum, then applies the shared second moment. Small blocks share
+conversion buffers. Larger blocks carry the same sum across tiles.
+Overlapping storage and strided parameters keep the scalar walk.
+
+Median milliseconds per warmed optimizer step on eight workers. T
+indicates a transposed gradient. The two PyTorch 2.12.1 columns use the
+same row-block equations with reusable buffers and eager tensor operations.
+The first matches GoAI's FP64 optimizer state. The second uses FP32 state
+except for F64 parameters, which retain FP64 state in both controls.
+
+| Shape | Parameter | Gradient | GoAI before | GoAI after | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---:|---:|---:|---:|---:|
+| 4096 × 16 | F32 | BF16 | 0.9461 | 0.0635 | 14.91× | 0.3052 | 0.2215 |
+| 1024 × 1024 | F32 | F16 | 14.1852 | 0.3595 | 39.46× | 0.5560 | 0.3042 |
+| 1024 × 1024 | F32 | BF16 | 14.1753 | 0.3372 | 42.04× | 0.5531 | 0.3033 |
+| 1024 × 1024 | F16 | F16 | 16.8605 | 0.3709 | 45.45× | 0.5303 | 0.4234 |
+| 1024 × 1024 | BF16 | BF16 | 16.0249 | 0.3660 | 43.79× | 0.5726 | 0.4323 |
+| 1024 × 1024 | BF16 | F32 | 14.8017 | 0.3585 | 41.29× | 0.5815 | 0.3754 |
+| 1024 × 1024 | F64 | BF16 | 14.6006 | 0.3812 | 38.31× | 0.4044 | 0.4087 |
+| 1024 × 1024 | F32 | F32 | 2.1846 | 0.3285 | 6.65× | 0.5682 | 0.2534 |
+| 512 × 512 T | F32 | F32 | 3.1399 | 0.1599 | 19.64× | 0.3521 | 0.2712 |
+| 512 × 512 T | F32 | BF16 | 3.5448 | 0.1576 | 22.49× | 0.3594 | 0.2466 |
+
+On eight workers GoAI led all ten FP64 controls and seven of the faster
+controls, reaching 3.49× on the narrow adapter. PyTorch led every one-worker
+case. GoAI improved 1.15–7.50× over baseline on one worker. Parallel
+dispatch added 144 bytes per step on the square matrices. The single-worker
+steps allocated zero. No fused third-party Adam-mini kernel was measured.
+
+After seven updates all ten parameter tensors matched the prior GoAI
+build bitwise. Maximum absolute differences against the FP64 control were
+0.001221 for F16 parameters and below 1.12e-16 elsewhere. The lower
+precision control differed by up to 0.003907. Separate tests compare
+momentum, variance and parameters with the scalar walk for custom block
+sizes, offset views, zero gradients and transposed gradients.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`e7886cfe3` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/adammini_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six updates after one warmup, including storage conversions.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-adammini-20270101/timings.csv)
+
 ## Mixed Adafactor on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads accounted for 44% of sampled time in the BF16 matrix
