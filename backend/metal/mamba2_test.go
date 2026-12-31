@@ -35,6 +35,7 @@ func TestMetalMamba2ChunkMixer(t *testing.T) {
 	for i := range gain {
 		gain[i] += 0.9
 	}
+	var savedState, savedHistory []float32
 	wantState := slices.Clone(state)
 	wantHistory := slices.Clone(history)
 	want := make([]float32, rows*inner)
@@ -72,6 +73,9 @@ func TestMetalMamba2ChunkMixer(t *testing.T) {
 				gated[feature] = y * silu(float64(p[feature]))
 			}
 		}
+		if row == 1 {
+			savedState, savedHistory = slices.Clone(wantState), slices.Clone(wantHistory)
+		}
 		const size = inner / groups
 		for g := 0; g < groups; g++ {
 			start, end := g*size, (g+1)*size
@@ -107,12 +111,45 @@ func TestMetalMamba2ChunkMixer(t *testing.T) {
 				args := common
 				args.Projected = profileBuffer(t, projected[pos*packed:(pos+chunk)*packed])
 				args.History, args.NextHistory, args.Output = h0, h1, out
-				if err := mix.Mamba2Mix(args, gpudecode.Mamba2Geometry{Rows: chunk, Heads: heads, HeadWidth: width,
-					Groups: groups, Taps: taps, Epsilon: eps}); err != nil {
+				shape := gpudecode.Mamba2Geometry{Rows: chunk, Heads: heads, HeadWidth: width,
+					Groups: groups, Taps: taps, Epsilon: eps}
+				var checkpoint *metal.DeviceBuffer
+				const guard = 4
+				saved := make([]float32, guard+len(state)+len(history)+guard)
+				if pos == 0 {
+					checkpoint = profileBuffer(t, saved)
+					capture := rec.(interface {
+						Mamba2MixCheckpoint(gpudecode.Mamba2Buffers, gpudecode.Mamba2Geometry, gpudecode.Buffer, int, int) error
+					})
+					for _, bad := range [][2]int{{-1, 2}, {2*guard + 1, 2}, {guard, 0}, {guard, chunk + 1}} {
+						if err := capture.Mamba2MixCheckpoint(args, shape, checkpoint, bad[0], bad[1]); err == nil {
+							t.Fatalf("accepted invalid checkpoint %v", bad)
+						}
+					}
+					if err := capture.Mamba2MixCheckpoint(args, shape, checkpoint, guard, 2); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := mix.Mamba2Mix(args, shape); err != nil {
 					t.Fatal(err)
 				}
 				if err := rec.Finish(); err != nil {
 					t.Fatal(err)
+				}
+				if checkpoint != nil {
+					if err := checkpoint.DownloadF32(saved); err != nil {
+						t.Fatal(err)
+					}
+					for i, v := range saved {
+						var ref float32
+						if j := i - guard; j >= 0 && j < len(state) {
+							ref = savedState[j]
+						} else if j >= len(state) && j < len(state)+len(history) {
+							ref = savedHistory[j-len(state)]
+						}
+						if !(math.Abs(float64(v-ref)) <= 2e-6) {
+							t.Fatalf("checkpoint[%d]=%g, want %g", i, v, ref)
+						}
+					}
 				}
 				if err := out.DownloadF32(got[pos*inner : (pos+chunk)*inner]); err != nil {
 					t.Fatal(err)

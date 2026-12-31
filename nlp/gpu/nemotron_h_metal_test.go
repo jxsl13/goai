@@ -241,3 +241,66 @@ func TestNemotronHCheckpointFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNemotronHBranchCheckpoint(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	for _, raw := range []*gguf.RawFileHandle{testutil.DenseNemotronHFixture(t), testutil.NemotronHFixture(t)} {
+		arch := raw.Metadata["general.architecture"].(string)
+		raw.Metadata[arch+".context_length"] = uint32(640)
+		for _, tc := range []struct {
+			name   string
+			limit  int
+			reduce int64
+			hit    int
+		}{
+			{"both", 2, 0, 513}, {"one", 1, 0, 0}, {"shortBudget", 2, 1, 0},
+		} {
+			t.Run(arch+"/"+tc.name, func(t *testing.T) {
+				dec, err := NewSingleMetalBatchDecoder(raw, 640)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size := dec.(*singleDecoder).dec.promptSnapshotBytes()
+				profile, err := ProfileGGUF(raw)
+				if err != nil || profile.singleHistory != 2*size {
+					dec.Close()
+					t.Fatalf("snapshot reserve %d for %d: %v", profile.singleHistory, size, err)
+				}
+				sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, PrefillBatch: 512, MaxCheckpoints: tc.limit, PromptCacheBytes: 2*size - tc.reduce})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+				defer sch.Close()
+				run := singlePromptProbe(t, sch)
+				// The first row of the next chunk must retain prior convolution history.
+				prompt := make([]int, 577)
+				for i := range prompt {
+					prompt[i] = (7*i + 11) % 32
+				}
+				run(prompt, 3, 0, true)
+				run(prompt, 3, len(prompt)-1, true)
+				edit := slices.Clone(prompt)
+				edit[513] ^= 1
+				warm, a := run(edit, 3, tc.hit, true)
+				run(prompt, 3, tc.hit, true)
+				// The changed final checkpoint must not survive the rewind.
+				run(edit, 3, tc.hit, true)
+				cold, b := run(edit, 3, 0, false)
+				if len(a) != 32 || len(b) != len(a) || !slices.Equal(warm, cold) {
+					t.Fatalf("warm %v cold %v", warm, cold)
+				}
+				for i, v := range a {
+					if !(math.Abs(v-b[i]) < 0.006*max(1, math.Abs(b[i]))) {
+						t.Fatalf("logit %d warm %g, cold %g", i, v, b[i])
+					}
+				}
+				run(prompt, 3, 0, true)
+				edit[512] ^= 1
+				run(edit, 3, 0, true)
+			})
+		}
+	}
+}

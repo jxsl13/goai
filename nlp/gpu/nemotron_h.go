@@ -12,7 +12,13 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-const nemotronChunkRows = 512
+const (
+	nemotronChunkRows = 512
+	// Leave one 64-row projection tile for an edited suffix. Reserve
+	// the extra state only for prompts that can skip at least three tiles.
+	nemotronBranchRows = 64
+	nemotronBranchMin  = 4 * nemotronBranchRows
+)
 
 type metalNemotronH struct {
 	decoder           *Decoder
@@ -115,7 +121,7 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil, err
 	}
 	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, w.Embedding, !layout.packed
-	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers)), widths: layout.widths, snapshotBytes: memory.singleHistory}
+	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers)), widths: layout.widths, snapshotBytes: layout.snapshotBytes}
 	mk := d.mkBuf(&err)
 	makeKV := d.mkKVBuf(mk, &err)
 	upload := d.loadMappedProjection(mapWeight, &err)
@@ -278,10 +284,17 @@ func nemotronHMetalLayoutFor(w nemotronh.Weights) nemotronHMetalLayout {
 			}
 		}
 	}
+	if layout.snapshotBytes > math.MaxInt32 {
+		layout.snapshotBytes = 0
+	}
 	return layout
 }
 
 func (m *metalNemotronH) step(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
+	return m.stepWithCheckpoint(tokens, pos, lastOnly, cacheOnly, out, nil, 0)
+}
+
+func (m *metalNemotronH) stepWithCheckpoint(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32, snapshot buffer, cut int) error {
 	vocab := m.decoder.v
 	for start := 0; start < len(tokens); {
 		end := min(start+nemotronChunkRows, len(tokens))
@@ -292,7 +305,11 @@ func (m *metalNemotronH) step(tokens []int, pos int, lastOnly, cacheOnly bool, o
 		} else if !lastOnly && out != nil {
 			output = out[start*vocab : end*vocab]
 		}
-		if err := m.stepChunk(tokens[start:end], pos+start, lastOnly, cacheChunk, output); err != nil {
+		var save buffer
+		if cut > start && cut <= end {
+			save = snapshot
+		}
+		if err := m.stepChunk(tokens[start:end], pos+start, lastOnly, cacheChunk, output, save, cut-start); err != nil {
 			return err
 		}
 		start = end
@@ -300,7 +317,7 @@ func (m *metalNemotronH) step(tokens []int, pos int, lastOnly, cacheOnly bool, o
 	return nil
 }
 
-func (m *metalNemotronH) stepChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
+func (m *metalNemotronH) stepChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32, snapshot buffer, cut int) error {
 	d, rows := m.decoder, len(tokens)
 	if pos != 0 && (m.failed || pos != m.position) {
 		return fmt.Errorf("nlp/gpu: Nemotron-H position %d does not continue its decoder state", pos)
@@ -331,6 +348,7 @@ func (m *metalNemotronH) stepChunk(tokens []int, pos int, lastOnly, cacheOnly bo
 		return err
 	}
 	defer r.Free()
+	offset := 0
 	for i, l := range m.layers {
 		if i == len(m.layers)-1 && l.mixer == nil && l.attention == nil {
 			if cacheOnly {
@@ -348,7 +366,8 @@ func (m *metalNemotronH) stepChunk(tokens []int, pos int, lastOnly, cacheOnly bo
 		}
 		switch {
 		case l.mixer != nil:
-			err = m.recordMixer(r, l.mixer, work[0], rows, pos == 0)
+			err = m.recordMixer(r, l.mixer, work[0], rows, pos == 0, snapshot, offset, cut)
+			offset += l.mixer.stateFloats + l.mixer.historyFloats
 		case l.attention != nil:
 			err = m.recordAttention(r, l.block, l.attention, rows, pos)
 		case l.moe != nil:
@@ -388,7 +407,7 @@ func (m *metalNemotronH) stepChunk(tokens []int, pos int, lastOnly, cacheOnly bo
 	return nil
 }
 
-func (m *metalNemotronH) recordMixer(r recorder, l *metalNemotronMixer, packed buffer, rows int, reset bool) error {
+func (m *metalNemotronH) recordMixer(r recorder, l *metalNemotronMixer, packed buffer, rows int, reset bool, snapshot buffer, offset, cut int) error {
 	d := m.decoder
 	mixer, ok := r.(gpudecode.Mamba2Mixer)
 	if !ok {
@@ -400,8 +419,22 @@ func (m *metalNemotronH) recordMixer(r recorder, l *metalNemotronMixer, packed b
 	}
 	args.Projected, args.Output = packed, d.gate.b
 	shape.Rows, shape.Reset = rows, reset
-	return firstErr(l.in.record(r, d.xn.b, packed, rows), recordBarrier(r),
-		mixer.Mamba2Mix(args, shape), recordBarrier(r), l.out.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
+	if err := firstErr(l.in.record(r, d.xn.b, packed, rows), recordBarrier(r)); err != nil {
+		return err
+	}
+	var err error
+	if snapshot != nil {
+		capture, ok := r.(interface {
+			Mamba2MixCheckpoint(gpudecode.Mamba2Buffers, gpudecode.Mamba2Geometry, buffer, int, int) error
+		})
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "Mamba-2 intermediate checkpoint")
+		}
+		err = capture.Mamba2MixCheckpoint(args, shape, snapshot, offset, cut)
+	} else {
+		err = mixer.Mamba2Mix(args, shape)
+	}
+	return firstErr(err, recordBarrier(r), l.out.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
 }
 
 func (m *metalNemotronH) recordAttention(r recorder, b block, a *metalNemotronAttention, rows, pos int) error {
@@ -485,9 +518,9 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 	m := newMemoryProfile(raw, len(w.Layers))
 	m.TrainedContext = w.Context
 	m.StatePerStream = layout.stateBytes
-	// A prompt snapshot uses one signed 32-bit Metal allocation.
-	if layout.snapshotBytes <= math.MaxInt32 {
-		m.singleHistory = layout.snapshotBytes
+	m.singleHistory = layout.snapshotBytes
+	if w.Context >= nemotronBranchMin {
+		m.singleHistory += layout.snapshotBytes
 	}
 	if w.HeadDim < 1 || layout.heads > math.MaxInt32/w.HeadDim {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H memory geometry")

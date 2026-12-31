@@ -4,6 +4,7 @@ using namespace metal;
 struct Mamba2Shape {
     uint rows, heads, headWidth, groups, taps, inner, conv, projected, reset;
     float eps;
+    uint checkpointRows;
 };
 
 inline float mamba2_silu(float x) { return x / (1.0f + exp(-x)); }
@@ -20,7 +21,7 @@ kernel void mamba2_conv(device const float *projected [[buffer(0)]],
     device const float *filter [[buffer(1)]], device const float *bias [[buffer(2)]],
     device const float *history [[buffer(3)]], device float *next [[buffer(4)]],
     device float *convolved [[buffer(5)]], constant Mamba2Shape &p [[buffer(6)]],
-    uint2 gid [[thread_position_in_grid]]) {
+    device float *snapshot [[buffer(7)]], uint2 gid [[thread_position_in_grid]]) {
     uint channel = gid.x, row = gid.y;
     if (channel >= p.conv) return;
     float value = bias[channel];
@@ -33,17 +34,22 @@ kernel void mamba2_conv(device const float *projected [[buffer(0)]],
     for (uint i = row; i < p.taps-1; i += p.rows) {
         int position = int(p.rows+i+1)-int(p.taps);
         next[i*p.conv+channel] = mamba2_conv_input(projected,history,p,position,channel);
+        if (p.checkpointRows) {
+            int saved = int(p.checkpointRows+i+1)-int(p.taps);
+            snapshot[128*p.inner+i*p.conv+channel] = mamba2_conv_input(projected,history,p,saved,channel);
+        }
     }
 }
 
 // One SIMD group handles eight neighboring channels and four stripes of
 // the 128-dimensional state. Each lane retains its stripe across every
-// token in the chunk; only the final state is written back.
+// token in the chunk and can save one intermediate state.
 kernel void mamba2_scan(device const float *projected [[buffer(0)]],
     device const float *convolved [[buffer(1)]], device const float *a [[buffer(2)]],
     device const float *skip [[buffer(3)]], device const float *dtBias [[buffer(4)]],
     device float *state [[buffer(5)]], device float *out [[buffer(6)]],
-    constant Mamba2Shape &p [[buffer(7)]], uint2 group [[threadgroup_position_in_grid]],
+    constant Mamba2Shape &p [[buffer(7)]], device float *snapshot [[buffer(8)]],
+    uint2 group [[threadgroup_position_in_grid]],
     ushort lane [[thread_index_in_simdgroup]]) {
     constexpr uint n = 128, channels = 8, stripes = 4;
     uint head = group.x, column = group.y*channels+lane%channels;
@@ -67,6 +73,10 @@ kernel void mamba2_scan(device const float *projected [[buffer(0)]],
             uint i = j*stripes+stripe;
             h[j] = fma(xBC[bOffset+i],dx,decay*h[j]);
             sum = fma(xBC[cOffset+i],h[j],sum);
+        }
+        if (row+1 == p.checkpointRows) {
+            device float *saved = snapshot + (head*n+stripe)*p.headWidth+column;
+            for (uint j=0; j<n/stripes; ++j) saved[j*stripes*p.headWidth] = h[j];
         }
         sum += simd_shuffle_xor(sum, 8);
         sum += simd_shuffle_xor(sum, 16);

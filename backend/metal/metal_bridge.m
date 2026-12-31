@@ -20829,10 +20829,11 @@ int mtl_init_mamba2(const char *source, size_t length) {
 
 int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias, void *history, void *next,
     void *a, void *skip, void *dtBias, void *gain, void *state, void *out, int rows, int heads,
-    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore) {
+    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore,
+    void *snapshot, size_t snapshotOffset, int checkpointRows) {
     uint32_t inner = heads*headWidth, conv = inner+256*groups;
-    struct { uint32_t rows, heads, headWidth, groups, taps, inner, conv, projected, reset; float eps; }
-        shape = {rows, heads, headWidth, groups, taps, inner, conv, inner+conv+heads, reset, eps};
+    struct { uint32_t rows, heads, headWidth, groups, taps, inner, conv, projected, reset; float eps; uint32_t checkpointRows; }
+        shape = {rows, heads, headWidth, groups, taps, inner, conv, inner+conv+heads, reset, eps, checkpointRows};
     NSUInteger mixOffset = ((NSUInteger)rows*conv*sizeof(float)+255) & ~(NSUInteger)255;
     id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2Mamba2, mixOffset+(NSUInteger)rows*inner*sizeof(float));
     if (!scratch) return -6;
@@ -20846,6 +20847,7 @@ int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias
     [enc setBuffer:(__bridge id<MTLBuffer>)next offset:0 atIndex:4];
     [enc setBuffer:scratch offset:0 atIndex:5];
     [enc setBytes:&shape length:sizeof shape atIndex:6];
+    [enc setBuffer:(__bridge id<MTLBuffer>)(snapshot ?: next) offset:snapshotOffset atIndex:7];
     [enc dispatchThreads:MTLSizeMake(conv,rows,1)
         threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)128,mamba2Conv.maxTotalThreadsPerThreadgroup),1,1)];
     recorder_end_compute_encoder(rec, enc);
@@ -20861,6 +20863,7 @@ int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias
     [enc setBuffer:(__bridge id<MTLBuffer>)state offset:0 atIndex:5];
     [enc setBuffer:scratch offset:mixOffset atIndex:6];
     [enc setBytes:&shape length:sizeof shape atIndex:7];
+    [enc setBuffer:(__bridge id<MTLBuffer>)(snapshot ?: state) offset:snapshotOffset atIndex:8];
     [enc dispatchThreadgroups:MTLSizeMake(heads,headWidth/8,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
     recorder_end_compute_encoder(rec, enc);
 

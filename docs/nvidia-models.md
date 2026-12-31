@@ -432,19 +432,20 @@ buffer at each copy because the number of tokens does not identify it.
 The attention KV for the matching prefix remains in the slot.
 
 A repeat, an edit of only the final token or an extension can reuse
-the saved prefix. A match with the live state can be longer. An edit
-inside the saved prefix requires a fresh pass. A new checkpoint
-replaces the old one. A failed restore falls back to position zero.
+the saved prefix. A match with the live state can be longer.
+Long prompts also support [edits within the last 64 tokens](#nemotron-h-suffix-edits).
+An edit before every available checkpoint requires a fresh pass. A failed restore falls back to position zero.
 Disable snapshots with `--ctx-checkpoints 0` or `--cache-ram 0`.
 A request with `cache_prompt=false` bypasses reuse.
 
-| Checkpoint | Live state bytes | Additional snapshot bytes |
+| Checkpoint | Live state bytes | Bytes per snapshot |
 | --- | ---: | ---: |
 | Nano 4B Q4_K_M | 87,478,272 | 85,026,816 |
 | Lightning 30B-A3B Q4_0 | 51,625,984 | 49,930,240 |
 
-The memory planner reserves space for one snapshot. The scheduler
-allocates it on demand when the prompt cache budget permits.
+The memory planner reserves space for two snapshots when the model
+context supports prompts of at least 256 tokens, otherwise one.
+The scheduler allocates them on demand within the prompt cache budget.
 A snapshot above the signed 32-bit Metal allocation limit is skipped.
 
 ### Reproduce the timing comparison
@@ -496,3 +497,60 @@ prefix. Changing the last eight tokens forced fresh prefill.
 All 128 output IDs matched. Run the synthetic dense and routed
 checks, including failed saves and restores, with
 `go test ./nlp/gpu -run 'TestNemotronH(PromptCheckpoint|CheckpointFailure)' -v`.
+
+### Nemotron-H suffix edits
+
+For prompts of at least 256 tokens, the single-slot Metal adapter
+can retain a second state 64 tokens before the end. This leaves a
+short suffix to evaluate and skips at least 192 input rows. The
+Mamba-2 scan writes the state directly from registers. The convolution
+kernel saves the corresponding input history, including any rows
+from the preceding chunk. Attention keeps its existing KV. No extra
+matrix pass is required to create the checkpoint.
+
+The original checkpoint still covers a final-token edit. On a
+rewind the decoder discards later checkpoints before overwriting
+their KV rows. With `--ctx-checkpoints 1` or insufficient cache space
+for two snapshots, only the original checkpoint is saved. The second
+snapshot costs another 81.1 MiB on Nano and 47.6 MiB on Lightning.
+
+Use the same single-slot setup as above with parent `cbf895409`.
+Prime each length with the word-count IDs. Replace the final 1, 32,
+64, 8 and 128 IDs in that order, each time starting from the original
+prompt and cycling the capitals IDs without the initial “The”.
+Finish with the original prompt and reuse disabled. Launch parent,
+revision, llama-server 10566, then reverse the order. For Lightning
+compare the two GoAI versions only. These are medians of two runs
+in milliseconds to first nonempty text.
+
+| Model | Input | Changed IDs | Parent | Revision | llama-server |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nano | 256 | 32 | 473.88 | 191.54 | 646.90 |
+| Nano | 577 | 32 | 1047.43 | 187.64 | 854.18 |
+| Nano | 1024 | 1 | 21.04 | 21.05 | 70.97 |
+| Nano | 1024 | 8 | 1785.96 | 181.08 | 1244.40 |
+| Nano | 1024 | 32 | 1747.82 | 181.54 | 2270.44 |
+| Nano | 1024 | 64 | 1761.16 | 181.22 | 1245.78 |
+| Nano | 1024 | 128 | 1771.14 | 1763.88 | 1244.69 |
+| Lightning | 256 | 32 | 466.27 | 353.44 | — |
+| Lightning | 513 | 32 | 800.79 | 352.43 | — |
+
+Cache policies differ. On the 1,024-token Nano prompt, GoAI reused
+960 rows for the 8-, 32- and 64-token edits. llama-server reported
+508, 61 and 508 respectively. For 128 changed IDs, GoAI restarted
+while llama-server still reused 508. The initial GoAI pass at
+1,024 tokens went from 1,753.50 to 1,762.26 ms. This optimization
+targets follow-up latency. All 126 Nano and 56 Lightning streamed
+responses agreed by workload.
+
+```sh
+go test ./backend/metal -run '^TestMetalMamba2ChunkMixer$' -v
+go test ./nlp/gpu -run '^TestNemotronHBranchCheckpoint$' -v
+```
+
+For a separate native token check, use 255, 256, 576, 577 and
+1,024 input tokens and replace the last 1, 32, 8, 64 or 65 IDs.
+Compare each cached response to a fresh pass with reuse disabled.
+All 400 greedy output IDs matched across Nano and Lightning.
+At 577 tokens, the saved state lands one row into the second
+512-row chunk, so the convolution must read the preceding history.

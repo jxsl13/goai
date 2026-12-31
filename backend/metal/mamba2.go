@@ -28,6 +28,13 @@ var initMamba2 = sync.OnceValue(func() error {
 })
 
 func (m decodeRecorder) Mamba2Mix(b gpudecode.Mamba2Buffers, g gpudecode.Mamba2Geometry) error {
+	return m.Mamba2MixCheckpoint(b, g, nil, 0, 0)
+}
+
+// Mamba2MixCheckpoint also packs the state and active convolution history
+// after the first rows inputs at a float offset in snapshot. A nil snapshot
+// with zero rows records the ordinary mixer.
+func (m decodeRecorder) Mamba2MixCheckpoint(b gpudecode.Mamba2Buffers, g gpudecode.Mamba2Geometry, snapshot gpudecode.Buffer, offset, rows int) error {
 	if m.r == nil || m.r.handle == nil || g.Rows < 1 || g.Heads < 1 ||
 		g.HeadWidth < 8 || g.HeadWidth > 256 || g.HeadWidth%8 != 0 ||
 		g.Heads > math.MaxInt32/128/g.HeadWidth || g.Groups < 1 || g.Heads%g.Groups != 0 ||
@@ -55,13 +62,30 @@ func (m decodeRecorder) Mamba2Mix(b gpudecode.Mamba2Buffers, g gpudecode.Mamba2G
 	if buffers[3].handle == buffers[4].handle || buffers[0].handle == buffers[10].handle {
 		return fmt.Errorf("metal: Mamba-2 input and output buffers overlap")
 	}
+	var saved unsafe.Pointer
+	if snapshot != nil {
+		dst, ok := snapshot.(*DeviceBuffer)
+		size := 128*inner + (g.Taps-1)*conv
+		if !ok || dst == nil || dst.handle == nil || dst.bytes != 4 || offset < 0 || offset > dst.n-size || rows < 1 || rows > g.Rows {
+			return fmt.Errorf("metal: invalid Mamba-2 checkpoint")
+		}
+		for _, input := range buffers {
+			if input.handle == dst.handle {
+				return fmt.Errorf("metal: overlapping Mamba-2 checkpoint")
+			}
+		}
+		saved = dst.handle
+	} else if rows != 0 || offset != 0 {
+		return fmt.Errorf("metal: missing Mamba-2 checkpoint")
+	}
 	if err := initMamba2(); err != nil {
 		return err
 	}
 	rc := C.mtl_recorder_mamba2_mix(m.r.handle, buffers[0].handle, buffers[1].handle, buffers[2].handle,
 		buffers[3].handle, buffers[4].handle, buffers[5].handle, buffers[6].handle, buffers[7].handle,
 		buffers[8].handle, buffers[9].handle, buffers[10].handle, C.int(g.Rows), C.int(g.Heads),
-		C.int(g.HeadWidth), C.int(g.Groups), C.int(g.Taps), C.float(g.Epsilon), boolToCInt(g.Reset), m.r.takeBarrier())
+		C.int(g.HeadWidth), C.int(g.Groups), C.int(g.Taps), C.float(g.Epsilon), boolToCInt(g.Reset), m.r.takeBarrier(), saved, C.size_t(offset)*4, C.int(rows))
+	runtime.KeepAlive(snapshot)
 	runtime.KeepAlive(buffers)
 	if rc != 0 {
 		return fmt.Errorf("metal: Mamba-2 mix failed (%d)", int(rc))
