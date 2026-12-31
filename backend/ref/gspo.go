@@ -42,6 +42,9 @@ func gspoKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) 
 		if l <= 0 {
 			return nil, fmt.Errorf("ref: gspo length[%d] = %d, want > 0", i, l)
 		}
+		if l > lpNew.Numel()-total {
+			return nil, fmt.Errorf("ref: gspo length[%d] exceeds remaining tokens", i)
+		}
 		total += l
 	}
 	if lpNew.Ndim() != 1 || lpNew.Shape()[0] != total || !lpOld.Shape().Equal(lpNew.Shape()) {

@@ -15,6 +15,54 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## GSPO training on Apple M2 Pro, 2026-12-31
+
+Profiling 256 variable-length FP32 responses averaging 512 tokens showed
+full-size FP64 copies of both log-probability vectors. The CPU kernel now
+widens values while computing four independent response sums together.
+Workers split large batches at response boundaries. Each response keeps
+its token order and the loss keeps its response order. The tape copies
+the length slice so reusing a rollout buffer cannot redirect gradients.
+For terminal objectives, `nn.GSPOLossAndGrad` shares a single ratio pass
+between the detached loss and the dense policy gradient.
+
+Median microseconds for FP32 loss and policy gradient on eight workers.
+Each shape gives response count × mean token count. The variable cases
+use eight different lengths with the same total tokens as the uniform
+cases. Inputs are precomputed token log probabilities and advantages.
+Model execution and rollout collection are outside these timings.
+
+| Shape | Lengths | Previous tape | New tape | One pass | PyTorch |
+|---|---|---:|---:|---:|---:|
+| 8 × 128 | Uniform | 10.86 | 7.23 | 2.55 | 22.33 |
+| 8 × 128 | Variable | 8.20 | 4.27 | 1.92 | 18.57 |
+| 64 × 512 | Uniform | 149.45 | 57.27 | 36.99 | 76.49 |
+| 64 × 512 | Variable | 129.99 | 46.65 | 27.82 | 60.55 |
+| 256 × 512 | Uniform | 561.70 | 134.99 | 94.26 | 141.05 |
+| 256 × 512 | Variable | 549.56 | 138.54 | 96.60 | 217.55 |
+| 8 × 32768 | Uniform | 930.12 | 257.20 | 183.78 | 151.25 |
+| 8 × 32768 | Variable | 901.79 | 270.78 | 187.32 | 402.45 |
+| 2048 × 64 | Uniform | 688.90 | 178.88 | 122.45 | 152.34 |
+| 2048 × 64 | Variable | 686.14 | 189.26 | 117.62 | 179.32 |
+
+At 256 × 512 variable lengths, FP32 tape allocations fell from 2.62 to
+0.53 MB. PyTorch 2.12.1 used the faster median of eager autograd and an
+analytic gradient with precomputed clipping bounds and response indices.
+It used a reshaped mean for uniform batches and segment reduction for
+variable lengths. PyTorch led both dtypes on uniform 8 × 32768, and
+its single-worker FP32 result led all uniform cases except 8 × 128.
+Across the 20 fixtures, maximum absolute loss and gradient differences
+against both PyTorch implementations were 7.46e-9 and 1.46e-11 in FP32
+and 1.39e-17 and 1.28e-21 in FP64.
+
+Keep `nn/gspo_training_bench_test.go` on baseline bcb93fa32 and this
+revision. Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`
+with and without `GOEXPERIMENT=simd`. From the repository root run
+`python3 internal/benchcompare/gspo_training_compare.py` with absolute
+paths in order before, after, SIMD before, SIMD after. Eight alternating
+rounds measure eight calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-gspo-training-20261231/timings.csv)
+
 ## PPO and GRPO training on Apple M2 Pro, 2026-12-31
 
 A 65536-token FP32 GRPO profile showed scalar exponentials and repeated

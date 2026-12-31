@@ -65,6 +65,14 @@ func (t *Tape) Context() *backend.Context {
 // outputs for NaN/±Inf; a hit is stored (first wins) because Recorder cannot
 // return an error — see [Tape.Err] and anomaly.go.
 func (t *Tape) Record(op backend.Op, inputs, outputs []*tensor.Tensor, attrs backend.Attrs) {
+	// A rollout buffer can be reused before backward. Retain the original
+	// token boundaries so gradients cannot move between responses.
+	if op == backend.OpGSPO {
+		if a, ok := attrs.(backend.GSPOAttrs); ok {
+			a.Lengths = append([]int(nil), a.Lengths...)
+			attrs = a
+		}
+	}
 	t.nodes = append(t.nodes, node{op: op, inputs: inputs, outputs: outputs, attrs: attrs})
 	if t.anomaly && t.anomalyErr == nil {
 		t.anomalyErr = t.checkForward(len(t.nodes)-1, op, inputs, outputs)
