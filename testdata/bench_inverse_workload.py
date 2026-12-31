@@ -14,7 +14,8 @@ import numpy as np
 from scipy import linalg
 from threadpoolctl import threadpool_limits
 
-SHAPES = {"small": (32, 16), "square": (192, 192), "tall": (2048, 48),
+SHAPES = {"thin": (8192, 8), "panel": (1025, 25), "rect": (512, 96),
+          "reverse": (96, 512), "edge": (256, 64), "small": (32, 16), "square": (192, 192), "tall": (2048, 48),
           "wide": (48, 2048), "onehot": (4096, 128), "sparse": (512, 128),
           "blocks": (512, 128), "dependent": (256, 64)}
 
@@ -56,7 +57,7 @@ def compare(args, directory):
         x = read("a").reshape(m, n)
         s, u, v = read("s"), read("u").reshape(m, -1), read("v").reshape(n, -1)
         inverse = read("pinv").reshape(n, m)
-        for op in ("svd", "pinv"):
+        for op in ("svd", "pinv", "norm2"):
             samples = times[name, op]
             if len(samples) != args.rounds:
                 raise ValueError(f"missing samples for {name} {op}")
@@ -65,6 +66,13 @@ def compare(args, directory):
                 b, tb = measure(lambda: linalg.svd(x, full_matrices=False), args.rounds)
                 residual = relative((u * s) @ v.T, x)
                 errors = [relative(s, a[1]), relative(s, b[1])]
+                tol = 2e-11
+            elif op == "norm2":
+                a, ta = measure(lambda: np.linalg.norm(x, ord=2), args.rounds)
+                b, tb = measure(lambda: linalg.svdvals(x)[0], args.rounds)
+                value = read("norm2")[0]
+                residual = abs(value - s[0]) / s[0]
+                errors = [abs(value - a) / a, abs(value - b) / b]
                 tol = 2e-11
             else:
                 a, ta = measure(lambda: np.linalg.pinv(x, rcond=1e-15), args.rounds)

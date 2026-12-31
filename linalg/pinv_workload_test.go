@@ -10,7 +10,11 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-var inverseCases = append([]spectrumCase{{"sparse", 512, 128}, {"blocks", 512, 128}, {"dependent", 256, 64}}, spectrumCases...)
+var inverseCases = append([]spectrumCase{
+	{"thin", 8192, 8}, {"panel", 1025, 25},
+	{"rect", 512, 96}, {"reverse", 96, 512}, {"edge", 256, 64},
+	{"sparse", 512, 128}, {"blocks", 512, 128}, {"dependent", 256, 64},
+}, spectrumCases...)
 
 func inverseData(tc spectrumCase) *tensor.Tensor {
 	a := tc.data()
@@ -42,6 +46,13 @@ func inverseData(tc spectrumCase) *tensor.Tensor {
 func BenchmarkInverseWorkload(b *testing.B) {
 	for _, tc := range inverseCases {
 		a := inverseData(tc)
+		b.Run(tc.name+"/norm2", func(b *testing.B) {
+			for b.Loop() {
+				if _, err := linalg.Norm2(a); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 		b.Run(tc.name+"/pinv", func(b *testing.B) {
 			for b.Loop() {
 				if _, err := linalg.Pinv(a); err != nil {
@@ -74,7 +85,14 @@ func TestExportInverseWorkload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for key, matrix := range map[string]*tensor.Tensor{"a": a, "u": u, "s": s, "v": v, "pinv": inv} {
+		norm, err := linalg.Norm2(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if norm != s.AtF64(0) {
+			t.Fatalf("%s norm2 differs from SVD", tc.name)
+		}
+		for key, matrix := range map[string]*tensor.Tensor{"norm2": tensor.FromFloat64(tensor.Shape{1}, []float64{norm}), "a": a, "u": u, "s": s, "v": v, "pinv": inv} {
 			f, err := os.Create(filepath.Join(dir, tc.name+"-"+key+".bin"))
 			if err != nil {
 				t.Fatal(err)

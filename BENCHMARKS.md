@@ -1259,6 +1259,13 @@ faster on dense inputs. The 192×192 dense SVD median fell from 34.63 to
 27.75 ms in the paired run.
 [Column grouping, timings and residuals](internal/benchcompare/leadership/evidence/m2-jacobi-20261230/README.md).
 
+With guarded bidiagonal QR on M2 Pro at 12 workers, dense 2048×48 SVD
+fell from 14.210 to 1.243 ms and spectral norm from 14.118 to 0.648 ms.
+The SVD allocated 38% more bytes per call. In the independent comparison,
+GoAI took 1.166 ms versus 2.576 ms for NumPy and 3.044 ms for SciPy.
+Both references still led on 192×192 SVD at about 3.3 ms versus 9.038 ms.
+[Dense SVD, pseudoinverse and spectral norm results](internal/benchcompare/leadership/evidence/m2-reduced-svd-20261231/README.md).
+
 ### Householder QR and least squares
 
 On M2 Pro at a 12-worker limit, a 256×64 least-squares fit with 128

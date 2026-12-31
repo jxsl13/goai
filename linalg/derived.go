@@ -21,7 +21,7 @@ const f64Eps = 2.220446049250313e-16
 //
 //perfscan:ignore PS6004 correctness/invariant check, no wall-clock; Pinv is utility
 func Pinv(a *tensor.Tensor) (*tensor.Tensor, error) {
-	f, err := factorJacobi(a, true)
+	f, err := factorSVD(a, true)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +49,10 @@ func Pinv(a *tensor.Tensor) (*tensor.Tensor, error) {
 		}
 	}
 	if len(active) == 0 {
+		return out, nil
+	}
+	if f.qr != nil {
+		f.expandInverse(data, active, inv)
 		return out, nil
 	}
 	work := func(lo, hi int) {
