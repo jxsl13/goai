@@ -8466,10 +8466,10 @@ static id<MTLComputePipelineState> short_prefill_pack(unsigned tilesPerLoad, boo
 // Other formats and larger batches use at most two.
 static uint16_t short_tail_rows(int m, int k, int n, int qt) {
     if ((m == 11 || m == 12) && qt == 1000 && k >= 4096 && n >= 1024 && n % 8 == 0) return m - 8;
-    // Five and seven tiles run as a single compact slice. Spend the
-    // last weight load on dot products only where they beat padding.
-    if ((qt == 12 || qt == 14) && k >= 2048 && n >= 1024 &&
-        (m == 33 || m == 34 || m == 49)) return m % 8;
+    // A compact grid reuses each weight for every full tile and the
+    // trailing dots. Two dots stop paying for themselves past 42 rows.
+    if ((qt == 12 || qt == 14) && k >= 2048 && n >= 1024 && m >= 25 && m <= 57 &&
+        (m % 8 == 1 || (m % 8 == 2 && m <= 42))) return m % 8;
     if (m == 9 || m == 17) return 1;
     if (m != 10 && m != 18) return 0;
     if (k >= 4096 && n >= 1024) return 2;
@@ -8542,16 +8542,18 @@ static id<MTLComputePipelineState> mlx4_wide_prefill_pipeline(void) {
 
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
-                                    const struct MixedPrefill *mixed, bool wideSum);
+                                    const struct MixedPrefill *mixed, int mappedRows);
 
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight, NSUInteger offset,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
-    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed, false);
+    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed, 0);
 }
 
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
-                                    const struct MixedPrefill *mixed, bool wideSum) {
+                                    const struct MixedPrefill *mixed, int mappedRows) {
+    // Zero denotes the ordinary path. Otherwise keep the original row count across slices.
+    const bool wideSum = mappedRows > 0;
     // A cached projection can end in a single row after its full tiles.
     if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset)) return NO;
     const bool ragged = n % 8 != 0;
@@ -8587,9 +8589,13 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // need two equal slices to use a single activation pack.
     if (m > 32 && !wideQ4 && !(mapped && (tiles <= 8 || pair))) return NO;
     if (grouped && ragged) return NO;
+    // Keep matrix reduction for slices of a larger projection. Even
+    // the first slice can have 25 rows when balancing narrow outputs.
+    const bool matrixRemainder = (mlx4 && xOffset != 0) || (m > 24 && m != mappedRows);
+    const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n, qt) : 0;
     // With fewer output groups, 16-row slices provide more parallelism
-    // when the token tiles divide evenly.
-    const bool compact = mapped && (sharedPack || tiles <= 3 || !pair || n >= 4096);
+    // when the token tiles divide evenly. A dot tail needs one compact slice.
+    const bool compact = mapped && (sharedPack || tiles <= 3 || !pair || n >= 4096 || tail);
     const unsigned tilesPerLoad = compact ? 4 : pair ? 2 : 1;
     // Longer transformer prompts will also need attention. Start building
     // its library while the first projection compiles.
@@ -8601,10 +8607,6 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
             });
         });
     }
-    // A sliced MLX4 or wide K-quant projection used matrix accumulation for every row
-    // before splitting. A partial tile in a remainder must not switch to a dot.
-    const bool matrixRemainder = xOffset != 0 && (mlx4 || m > 32);
-    const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n, qt) : 0;
     id<MTLComputePipelineState> pack = short_prefill_pack(tilesPerLoad, tail);
     if (!pack) return NO;
     uint16_t sliceTiles = tiles;
@@ -9915,7 +9917,7 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
         m -= tail;
         if (!encode_short_prefill_at(rec, (__bridge id<MTLBuffer>)x, (NSUInteger)m * k * sizeof(float),
                                      source, offset, (__bridge id<MTLBuffer>)out, (NSUInteger)m * n * sizeof(float),
-                                     tail, k, n, type, NULL, true)) return false;
+                                     tail, k, n, type, NULL, m + tail)) return false;
     }
     return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 1);
 }
@@ -10435,22 +10437,22 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // A full MLX4 decoder chunk can share one activation pack across all
     // eight slices. Narrow outputs decline the shared grid and use MPS.
     if (allowHalf && qtype == 1000 && M == 512 && splitLimit == 512 && K % 256 == 0 &&
-        encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
+        encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, M)) return 0;
     if (allowHalf && (!ordinaryCache || decodeInPlace) && M >= 2 && M < splitLimit && (N >= 512 || narrowKV) && (qtype == 12 || qtype == 14 || decodeInPlace) && K % 256 == 0) {
         // Keep mapped projections on the same accumulation path as active
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
         // Pack once when all row slices fit the same projection grid.
         if (wideSum && M > 32 && (M <= 128 || qtype == 1000) &&
-            encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
+            encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, M)) return 0;
         // A partial final slice need not fragment the preceding full
         // slices. Pack the aligned prefix once, then its remainder.
         if (qtype == 1000 && wideSum && M > 192 && M % 64 && K >= 2048 && K <= 16384 &&
             N >= 4096 && N % 16 == 0) {
             int prefix = M - M % 64;
-            if (encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, prefix, K, N, qtype, NULL, true) &&
+            if (encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, prefix, K, N, qtype, NULL, M) &&
                 encode_short_prefill_at(rec, xb, (NSUInteger)prefix * K * sizeof(float), wb, weightOffset,
-                    ob, (NSUInteger)prefix * N * sizeof(float), M - prefix, K, N, qtype, NULL, true)) return 0;
+                    ob, (NSUInteger)prefix * N * sizeof(float), M - prefix, K, N, qtype, NULL, M)) return 0;
         }
         // Round all but the last chunk to whole eight-row tiles.
         // An odd number of tiles above 64 rows cannot share a single
@@ -10462,7 +10464,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             int rows = (M - row) / (chunks - c);
             if (limit == 64 && c + 1 < chunks) rows = (rows + 7) & ~7;
             encoded = encode_short_prefill_at(rec, xb, (NSUInteger)row * K * sizeof(float), wb, weightOffset,
-                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL, wideSum);
+                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL, wideSum ? M : 0);
             row += rows;
         }
         if (encoded) return 0;

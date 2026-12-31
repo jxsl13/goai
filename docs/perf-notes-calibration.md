@@ -12466,3 +12466,76 @@ absolute products. The largest was 5.30e-8 rounded up.
 Across both models all 28 fresh and replayed greedy choices
 agreed with separate decode. Maximum total variation was
 0.000377.
+
+## Compact tails on even tile counts
+
+At 25, 26, 41, 42 and 57 rows, the padded row count spans
+four, six or eight tiles. Mapped Q4_K and Q6_K layers on
+M2 Pro normally use 16-row slices below 4096 outputs.
+First try trailing dots only above that crossover. Then
+use one compact slice down to 1024 outputs on layers with
+at least 2048 inputs. This lets the narrow layers reuse
+each weight across the full prompt too. Keep 58 rows on
+the original path. The wide-only experiment saved less
+than 1 ms there on 4B.
+
+In the 4B three-way screen at 41 rows, median first text
+took 87.8 ms on the parent, 82.7 ms with wide outputs only
+and 75.1 ms with both. This single run used fixed settings
+and three timed sweeps. The 6144-output microbenchmark
+alone cannot reveal the benefit on narrow layers.
+
+Carry the original row count into dispatch. For example,
+129 rows at 1031 outputs split into five slices, the first
+with 25 rows at offset zero. Checking the offset alone
+would silently change that slice's reduction order.
+Keep full matrix rows bitwise equal to eight-row products
+and check each new dot against a separate nine-row call
+and float64 accumulation. Exercise both sides of the
+crossover, ragged output groups and repeated pipelines.
+
+Use the [wide projection protocol](#wide-projection-tails)
+against `88e43bd96`, extending the token list with
+`279 8059 1433 748 5395 628 1716 9403 12348`. Sweep
+24–27, 40–43 and 56–58 inclusive. Start each process with
+a fresh home directory and `--calibrate auto`. Omit the
+slot, context, KV and speculation overrides. All processes
+selected 16 slots and F16 KV with 256 prompt rows on 4B
+or 512 on 8B. Available KV capacity varied. Send one
+request at a time after startup. Medians in milliseconds
+cover eight timed requests per build and length.
+
+| Tokens | 4B parent | 4B compact | 8B parent | 8B compact |
+| ---: | ---: | ---: | ---: | ---: |
+| 25 | 61.2 | 51.9 | 100.8 | 88.0 |
+| 26 | 61.6 | 56.3 | 100.9 | 92.8 |
+| 41 | 88.7 | 75.7 | 143.3 | 128.1 |
+| 42 | 88.7 | 78.7 | 143.5 | 133.7 |
+| 57 | 110.7 | 97.5 | 182.5 | 166.8 |
+
+Control medians moved at most 0.9 ms. Across all 440
+requests including warmup, every prompt had zero cached
+tokens and all 110 distinct comparisons matched generated
+text on both passes. The two models agreed with separate
+decode on all 68 fresh and replayed greedy decisions.
+Maximum total variation was 0.000377.
+
+For a fixed-capacity comparison, restore the one-slot
+settings above and run the revision followed by llama.cpp
+build 10566 at the five changed lengths. All 50 responses
+matched. First text took 53.3–99.2 ms on 4B and 85.1–167.2
+ms on 8B. The corresponding llama.cpp ranges were 79.3–127.3
+and 125.7–229.5 ms. Paired speedups ranged from 1.28× to
+1.76×. This comparison covers warm requests only.
+
+Repeat the parent comparison at 25–27, 41–43 and 57–58
+tokens with Phi-4-mini-instruct, Granite-4.2-3B and
+Qwen2.5-Coder-7B-Instruct Q4_K_M. These models can leave the
+last token for decode, moving the observed crossover by one.
+All 96 responses matched over four sweeps. On Coder the
+first comparison showed slower controls, including 137.6
+to 152.1 ms at 41 tokens. Repeat in revision, parent,
+parent, revision order with six sweeps per process and
+discard the first sweep for timing. The 25, 41 and 57 token
+controls moved at most 1.1 ms. At 42 tokens the median fell
+from 167.0 to 140.0 ms. All 48 distinct responses matched.

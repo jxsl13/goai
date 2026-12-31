@@ -2055,6 +2055,11 @@ Compare complete output and response time in both cases.
      the sampling row can hide a faster kernel. Compare both fresh
      and replayed scores with a standalone decode.
      [Wide projection tails](perf-notes-calibration.md#wide-projection-tails).
+190. Test projection widths on each side of the output grid
+     crossover. Measure the effect of packing the narrow outputs
+     separately from the wide ones. Replay longer products whose
+     first slice happens to equal the optimized prompt length.
+     [Compact tails on even tile counts](perf-notes-calibration.md#compact-tails-on-even-tile-counts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

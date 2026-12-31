@@ -220,7 +220,7 @@ func TestQwenProjectionTails(t *testing.T) {
 		{qtQ4_K, 2560, 9216, false}, {qtQ6_K, 2560, 4096, false},
 	} {
 		qt, k, n := tc.qt, tc.k, tc.n
-		input := make([]float32, 51*k) // Three reference rows after the sixth full tile.
+		input := make([]float32, 59*k) // Three reference rows after the seventh full tile.
 		for i := range input {
 			input[i] = float32((i*37+i/17*13)%509-254) / 1000
 		}
@@ -233,12 +233,15 @@ func TestQwenProjectionTails(t *testing.T) {
 		w := weight.(*ResidentQWeight)
 		project := func(x []float32, rows int) []float32 { return projectQwenRows(t, w, x, rows, n, true, "") }
 		// Revisit each pipeline after a different tail size on the same tile grid.
-		for _, rows := range []int{10, 17, 18, 11, 19, 10, 18, 17, 33, 34, 35, 49, 50, 34, 33} {
+		for _, rows := range []int{
+			10, 17, 18, 11, 19, 10, 18, 17, 25, 26, 27, 33, 34, 35,
+			41, 42, 43, 49, 50, 57, 58, 34, 33, 26, 25,
+		} {
 			got := project(input, rows)
-			if tail := rows % 8; tail == 1 || tail == 2 && (rows == 34 || rows <= 18 && tc.twoRowTail) {
+			if tail := rows % 8; tail == 1 || tail == 2 && (rows == 26 || rows == 34 || rows == 42 || rows <= 18 && tc.twoRowTail) {
 				for i := rows - tail; i < rows; i++ {
 					single := project(input[(i-8)*k:], 9)
-					if rows > 32 {
+					if rows > 24 {
 						rel, worst := projectionTailError(t, gguf.QuantType(qt), raw, input[i*k:(i+1)*k], got[i*n:(i+1)*n])
 						t.Logf("qt %d k %d row %d relative %.9g scaled %.9g", qt, k, i, rel, worst)
 						if !(worst < 1e-6) {
