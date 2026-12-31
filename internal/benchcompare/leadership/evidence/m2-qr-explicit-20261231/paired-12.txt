@@ -1,0 +1,144 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   48008	      2993 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    2834	     51833 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     601	    240807 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	     981	    149242 ns/op	  197182 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1026	    136510 ns/op	  166448 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1303	    109629 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRWorkload/small/qr-12         	   32917	      4328 ns/op	   10800 B/op	      10 allocs/op
+BenchmarkQRWorkload/small/solve-12      	   25177	      5763 ns/op	   10944 B/op	       9 allocs/op
+BenchmarkQRWorkload/square/qr-12        	     256	    567638 ns/op	 1049878 B/op	      28 allocs/op
+BenchmarkQRWorkload/square/solve-12     	     327	    447458 ns/op	  559582 B/op	      16 allocs/op
+BenchmarkQRWorkload/tall/qr-12          	     100	   1407932 ns/op	 2372820 B/op	      19 allocs/op
+BenchmarkQRWorkload/tall/solve-12       	     130	   1096890 ns/op	 1326938 B/op	      14 allocs/op
+BenchmarkQRWorkload/many/qr-12          	     621	    222198 ns/op	  421280 B/op	      16 allocs/op
+BenchmarkQRWorkload/many/solve-12       	     480	    301765 ns/op	  355506 B/op	      14 allocs/op
+BenchmarkQRWorkload/odd/qr-12           	     286	    484754 ns/op	  962800 B/op	      19 allocs/op
+BenchmarkQRWorkload/odd/solve-12        	     297	    489753 ns/op	  612334 B/op	      16 allocs/op
+BenchmarkQRWorkload/skinny/qr-12        	     306	    470841 ns/op	 1050160 B/op	      10 allocs/op
+BenchmarkQRWorkload/skinny/solve-12     	     345	    415603 ns/op	 1049984 B/op	       9 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   48331	      2947 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    2739	     51816 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     612	    235283 ns/op	  134664 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	     980	    145247 ns/op	  197179 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1070	    134629 ns/op	  166449 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1323	    107634 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRWorkload/small/qr-12         	   34918	      4138 ns/op	   10800 B/op	      10 allocs/op
+BenchmarkQRWorkload/small/solve-12      	   25528	      5594 ns/op	   10944 B/op	       9 allocs/op
+BenchmarkQRWorkload/square/qr-12        	     260	    554024 ns/op	 1049879 B/op	      28 allocs/op
+BenchmarkQRWorkload/square/solve-12     	     334	    428845 ns/op	  559587 B/op	      16 allocs/op
+BenchmarkQRWorkload/tall/qr-12          	     100	   1375907 ns/op	 2372803 B/op	      19 allocs/op
+BenchmarkQRWorkload/tall/solve-12       	     132	   1087105 ns/op	 1326938 B/op	      14 allocs/op
+BenchmarkQRWorkload/many/qr-12          	     646	    217712 ns/op	  421281 B/op	      16 allocs/op
+BenchmarkQRWorkload/many/solve-12       	     501	    290350 ns/op	  355517 B/op	      14 allocs/op
+BenchmarkQRWorkload/odd/qr-12           	     308	    476437 ns/op	  962800 B/op	      19 allocs/op
+BenchmarkQRWorkload/odd/solve-12        	     315	    459358 ns/op	  612341 B/op	      16 allocs/op
+BenchmarkQRWorkload/skinny/qr-12        	     300	    472354 ns/op	 1050160 B/op	      10 allocs/op
+BenchmarkQRWorkload/skinny/solve-12     	     360	    417845 ns/op	 1049984 B/op	       9 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   49168	      2901 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    2808	     51287 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     613	    233048 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	     982	    144844 ns/op	  197184 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1071	    135188 ns/op	  166449 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1335	    108107 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRWorkload/small/qr-12         	   34730	      4193 ns/op	   10800 B/op	      10 allocs/op
+BenchmarkQRWorkload/small/solve-12      	   25612	      5565 ns/op	   10944 B/op	       9 allocs/op
+BenchmarkQRWorkload/square/qr-12        	     259	    557780 ns/op	 1049945 B/op	      28 allocs/op
+BenchmarkQRWorkload/square/solve-12     	     338	    424750 ns/op	  559585 B/op	      16 allocs/op
+BenchmarkQRWorkload/tall/qr-12          	     100	   1416989 ns/op	 2372807 B/op	      19 allocs/op
+BenchmarkQRWorkload/tall/solve-12       	     130	   1088453 ns/op	 1326936 B/op	      14 allocs/op
+BenchmarkQRWorkload/many/qr-12          	     674	    214253 ns/op	  421280 B/op	      16 allocs/op
+BenchmarkQRWorkload/many/solve-12       	     490	    294567 ns/op	  355505 B/op	      14 allocs/op
+BenchmarkQRWorkload/odd/qr-12           	     304	    458603 ns/op	  962805 B/op	      19 allocs/op
+BenchmarkQRWorkload/odd/solve-12        	     321	    446573 ns/op	  612341 B/op	      16 allocs/op
+BenchmarkQRWorkload/skinny/qr-12        	     312	    457582 ns/op	 1050160 B/op	      10 allocs/op
+BenchmarkQRWorkload/skinny/solve-12     	     366	    418165 ns/op	 1049986 B/op	       9 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   48375	      2907 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    2833	     50782 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     619	    234845 ns/op	  134665 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	    1018	    153220 ns/op	  197177 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1071	    171910 ns/op	  166449 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1338	    107561 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRWorkload/small/qr-12         	   35676	      4111 ns/op	   10800 B/op	      10 allocs/op
+BenchmarkQRWorkload/small/solve-12      	   24828	      5790 ns/op	   10944 B/op	       9 allocs/op
+BenchmarkQRWorkload/square/qr-12        	     272	    532421 ns/op	 1049874 B/op	      28 allocs/op
+BenchmarkQRWorkload/square/solve-12     	     334	    415071 ns/op	  559581 B/op	      16 allocs/op
+BenchmarkQRWorkload/tall/qr-12          	     100	   1390722 ns/op	 2372839 B/op	      19 allocs/op
+BenchmarkQRWorkload/tall/solve-12       	     130	   1089756 ns/op	 1326937 B/op	      14 allocs/op
+BenchmarkQRWorkload/many/qr-12          	     656	    219076 ns/op	  421281 B/op	      16 allocs/op
+BenchmarkQRWorkload/many/solve-12       	     514	    286288 ns/op	  355517 B/op	      14 allocs/op
+BenchmarkQRWorkload/odd/qr-12           	     297	    469959 ns/op	  962801 B/op	      19 allocs/op
+BenchmarkQRWorkload/odd/solve-12        	     315	    454523 ns/op	  612341 B/op	      16 allocs/op
+BenchmarkQRWorkload/skinny/qr-12        	     304	    466152 ns/op	 1050160 B/op	      10 allocs/op
+BenchmarkQRWorkload/skinny/solve-12     	     357	    398473 ns/op	 1049984 B/op	       9 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   48417	      2924 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    2612	     51629 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     624	    233332 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	     994	    145093 ns/op	  197184 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1062	    135706 ns/op	  166450 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1280	    108258 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRWorkload/small/qr-12         	   34966	      4086 ns/op	   10800 B/op	      10 allocs/op
+BenchmarkQRWorkload/small/solve-12      	   26072	      5554 ns/op	   10944 B/op	       9 allocs/op
+BenchmarkQRWorkload/square/qr-12        	     260	    550704 ns/op	 1049880 B/op	      28 allocs/op
+BenchmarkQRWorkload/square/solve-12     	     330	    431915 ns/op	  559587 B/op	      16 allocs/op
+BenchmarkQRWorkload/tall/qr-12          	     100	   1378522 ns/op	 2372822 B/op	      19 allocs/op
+BenchmarkQRWorkload/tall/solve-12       	     133	   1076002 ns/op	 1326937 B/op	      14 allocs/op
+BenchmarkQRWorkload/many/qr-12          	     670	    218653 ns/op	  421280 B/op	      16 allocs/op
+BenchmarkQRWorkload/many/solve-12       	     501	    281758 ns/op	  355504 B/op	      14 allocs/op
+BenchmarkQRWorkload/odd/qr-12           	     309	    464200 ns/op	  962789 B/op	      19 allocs/op
+BenchmarkQRWorkload/odd/solve-12        	     312	    457158 ns/op	  612337 B/op	      16 allocs/op
+BenchmarkQRWorkload/skinny/qr-12        	     316	    456795 ns/op	 1050161 B/op	      10 allocs/op
+BenchmarkQRWorkload/skinny/solve-12     	     348	    406511 ns/op	 1049984 B/op	       9 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   49117	      2907 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    2822	     51040 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     610	    234692 ns/op	  134664 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	     994	    144355 ns/op	  197197 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1068	    135439 ns/op	  166449 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1328	    107564 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRWorkload/small/qr-12         	   34612	      4162 ns/op	   10800 B/op	      10 allocs/op
+BenchmarkQRWorkload/small/solve-12      	   23955	      6002 ns/op	   10944 B/op	       9 allocs/op
+BenchmarkQRWorkload/square/qr-12        	     259	    560796 ns/op	 1049855 B/op	      28 allocs/op
+BenchmarkQRWorkload/square/solve-12     	     327	    445729 ns/op	  559582 B/op	      16 allocs/op
+BenchmarkQRWorkload/tall/qr-12          	     100	   1407747 ns/op	 2372811 B/op	      19 allocs/op
+BenchmarkQRWorkload/tall/solve-12       	     130	   1096922 ns/op	 1326936 B/op	      14 allocs/op
+BenchmarkQRWorkload/many/qr-12          	     645	    222265 ns/op	  421280 B/op	      16 allocs/op
+BenchmarkQRWorkload/many/solve-12       	     493	    288169 ns/op	  355505 B/op	      14 allocs/op
+BenchmarkQRWorkload/odd/qr-12           	     272	    518972 ns/op	  962785 B/op	      19 allocs/op
+BenchmarkQRWorkload/odd/solve-12        	     285	    499072 ns/op	  612337 B/op	      16 allocs/op
+BenchmarkQRWorkload/skinny/qr-12        	     303	    464496 ns/op	 1050162 B/op	      10 allocs/op
+BenchmarkQRWorkload/skinny/solve-12     	     346	    412787 ns/op	 1049987 B/op	       9 allocs/op
+PASS

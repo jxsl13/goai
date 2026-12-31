@@ -87,9 +87,13 @@ func (f qrFactor) checkRank() error {
 	return nil
 }
 
-// QRFactor owns a compact set of Householder reflectors and an upper
-// triangular factor for repeated least-squares solves. See [FactorQR].
-type QRFactor struct{ factor qrFactor }
+// QRFactor owns an upper triangular factor and either Householder
+// reflectors or the reduced Q for repeated least-squares solves.
+// See [FactorQR] and [FactorQRExplicit].
+type QRFactor struct {
+	factor qrFactor
+	q      []float64
+}
 
 // FactorQR factors a tall or square matrix for repeated calls to
 // [QRFactor.Solve]. It does not retain a. Like [Lstsq], it rejects
@@ -122,6 +126,9 @@ func (f *QRFactor) Solve(b *tensor.Tensor) (*tensor.Tensor, error) {
 	if b.Ndim() < 1 || b.Ndim() > 2 || b.Shape()[0] != m {
 		return nil, fmt.Errorf("linalg: QRFactor.Solve rhs must be [%d] or [%d,k], got %v", m, m, b.Shape())
 	}
+	if f.q != nil {
+		return f.solveExplicit(b), nil
+	}
 	return f.factor.solve(b), nil
 }
 
@@ -140,17 +147,7 @@ func (f qrFactor) solve(b *tensor.Tensor) *tensor.Tensor {
 		for k := range n {
 			p.reflect(k, f.h[k].v, f.h[k].beta)
 		}
-		// Each row consumes solved rows in ascending order, independently
-		// for every right-hand side in the panel.
-		for i := n - 1; i >= 0; i-- {
-			row := p.data[i*p.pitch:][:p.width]
-			if i+1 < n {
-				subtractRows(row, p.data[(i+1)*p.pitch:], f.r[i*n+i+1:], p.pitch, 1, n-i-1)
-			}
-			for c := range row {
-				row[c] /= f.r[i*n+i]
-			}
-		}
+		f.substitute(p.data, p.pitch, p.width)
 		p.store(dst, cols, n)
 	})
 	return result
