@@ -7,7 +7,7 @@ import (
 )
 
 func init() {
-	for _, op := range []backend.Op{backend.OpDPO, backend.OpIPO, backend.OpSimPO, backend.OpCPO, backend.OpORPO} {
+	for _, op := range []backend.Op{backend.OpKTO, backend.OpDPO, backend.OpIPO, backend.OpSimPO, backend.OpCPO, backend.OpORPO} {
 		kernel := func(_ *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 			return preference.Run(op, in, attrs, nil)
 		}
