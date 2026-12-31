@@ -18,8 +18,8 @@ import (
 //	        / ( Σ_{i<t} e^{−(t−1−i)·w + k_i} + e^{u + k_t} )
 //
 // Inputs (k[seq,D], v[seq,D], w[D] decay, u[D] bonus); numerically stable
-// running-max recurrence, linear in seq. The VJP lives in autograd (O(T²)
-// reverse pass with per-row log-sum-exp).
+// running-max recurrence, linear in seq. The VJP lives in autograd, with a linear reverse
+// scan for ordinary FP32 and FP64 inputs.
 func wkvKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) != 4 {
 		return nil, fmt.Errorf("ref: wkv wants (k,v,w,u), got %d inputs", len(in))

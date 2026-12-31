@@ -15,6 +15,64 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed RWKV training on Apple M2 Pro, 2026-12-31
+
+On eight workers, a 2048-token, 16-channel RWKV-4 weighted key-value
+(WKV) forward pass and all four gradients fell from **747.40 to 0.53 ms**
+for FP32 keys and values with FP64 decay and bonus. That is a 1411×
+speedup over the former GoAI mixed loop. The faster of the two vectorized
+PyTorch measurements was 0.83 ms, a **1.56×** advantage for GoAI.
+On one worker, PyTorch won the same case at 0.76 versus 1.97 ms.
+
+The previous mixed backward pass visited every causal pair. A profile of
+`BenchmarkWKVTraining` showed substantial time computing tensor offsets
+and reading and writing gradient elements. Ordinary mixed FP32 and FP64
+inputs now share the linear recurrence used for uniform dtypes. The reverse
+scan reuses the exponential weights and changes of scale from the prefix
+scan. Workers claim adjacent channels on wide inputs. The typed forward
+scan groups up to 16 channels and skips exponentials of zero.
+
+Mixed gradients now round once per output, so they can differ from the
+old per-addition FP32 rounding. Tests check all 14 mixed dtype combinations
+against explicit causal sums, including independent key, value, decay
+and bonus gradients. For the 2048 × 16 case the maximum absolute difference
+from the FP64-intermediate PyTorch computation across the output and all
+gradients was 7.8e−13, down from 1.7e−6. Uniform dtype results matched the
+prior GoAI bits on the measured fixtures. Exceptional mixed inputs retain
+the quadratic loop. The linear path bounds absolute keys, bonuses and
+sequence length times absolute decay at 65536, and values and cotangents
+at the maximum finite FP32 magnitude.
+
+| Tokens × channels | Activations / parameters | Prior GoAI ms | Updated GoAI ms | PyTorch native ms | PyTorch widened ms |
+|---|---|---:|---:|---:|---:|
+| 64 × 32 | FP32 / FP64 | 1.52 | 0.113 | 0.141 | 0.139 |
+| 256 × 32 | FP32 / FP64 | 22.93 | 0.189 | 0.305 | 0.294 |
+| 512 × 32 | FP32 / FP64 | 91.28 | 0.282 | 0.474 | 0.465 |
+| 1024 × 16 | FP32 / FP64 | 186.57 | 0.287 | 0.452 | 0.444 |
+| 2048 × 16 | FP32 / FP64 | 747.40 | 0.530 | 0.897 | 0.826 |
+| 256 × 32 | FP64 / FP32 | 23.84 | 0.209 | 0.291 | 0.289 |
+| 512 × 1024 | FP32 / FP32 | 10.68 | 6.740 | 5.354 | 7.788 |
+| 512 × 1024 | FP64 / FP64 | 11.76 | 7.852 | 7.299 | 7.327 |
+
+Darwin arm64, Go 1.27.5 without CGO, PyTorch 2.12.1 eager CPU. The table
+uses eight workers and medians over eight alternating rounds. The
+[raw data](../internal/benchcompare/leadership/evidence/m2-wkv-training-20261231/timings.csv)
+also include one worker, experimental SIMD and Go allocations. The mixed
+2048 × 16 case allocated 0.56 MB per call versus 0.43 MB before, reflecting
+parallel scan scratch. Each sample uses two calls for the old binary and
+eight for the updated binaries and PyTorch. PyTorch uses cumulative sums
+of exponentials on the same bounded inputs with native type promotion
+or explicit FP64 intermediates. Exponents stay below 46 in these fixtures.
+GoAI rescales by a running maximum. This compares WKV training operations,
+excluding other model layers, optimizer steps and specialized GPU kernels.
+
+Copy `autograd/wkv_training_bench_test.go` into a checkout of `35898e091`.
+Build both revisions with `CGO_ENABLED=0 go test -c ./autograd` and also
+build the updated revision with `GOEXPERIMENT=simd`. Run the
+[comparison driver](../internal/benchcompare/wkv_training_compare.py)
+from the updated repository root with absolute binary paths in baseline,
+updated and updated SIMD order.
+
 ## One-pass distillation on Apple M2 Pro, 2026-12-31
 
 For a frozen teacher and 256 × 50000 padded FP32 logits, loss and student

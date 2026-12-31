@@ -70,7 +70,7 @@ func TestWKVOpMatchesHostWKV(t *testing.T) {
 }
 
 // §V2: central finite differences of Σ(wkv) w.r.t. k, v, w, u match the
-// analytic O(T²) reverse VJP.
+// analytic reverse VJP.
 func TestWKVGradCheck(t *testing.T) {
 	ins := wkvInputs()
 	sumOut := func(xs []*tensor.Tensor) float64 {
