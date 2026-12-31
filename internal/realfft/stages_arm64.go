@@ -74,3 +74,19 @@ func splitPairs(dst []complex128, stride int, src, roots []complex128, scale flo
 	splitBins(&dst[stride], &src[1], &src[n-2], &roots[1], stride, pairs, scale)
 	return 1 + 2*pairs
 }
+
+var sevenFactors = [6]float64{sevenC1, sevenC2, sevenC3, sevenS1, sevenS2, sevenS3}
+
+//go:noescape
+func sevenPairs(dst, src, roots *complex128, factors *[6]float64, width, stride int)
+
+func (s *fftStage) seven(dst, src []complex128) {
+	if s.width%2 != 0 {
+		s.scalarSeven(dst, src)
+		return
+	}
+	stride := len(src) / 7
+	for i := 0; i < stride; i += s.width {
+		sevenPairs(&dst[7*i], &src[i], &s.roots[0], &sevenFactors, s.width, stride)
+	}
+}

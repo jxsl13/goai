@@ -1100,6 +1100,13 @@ and SciPy took 0.49 ms. GoAI led both directions on the 127×257
 and 128×1×400 cases at 12 workers. SciPy still led most comparisons.
 [Vectorized kernels, worker memory and repeat measurements](internal/benchcompare/leadership/evidence/m2-fft-blocks-20261231/README.md).
 
+Combining input conversion with the first radix-four stage and
+vectorizing radix seven reduced the M2 Pro single-worker 3×224×224
+forward median from 713 to 453 µs and the inverse from 747 to 493 µs.
+At 12 workers GoAI led SciPy on nine of 22 transforms. SciPy still
+led on 720×1280 video in both directions.
+[Fused FFT timings, worker scratch and numerical checks](internal/benchcompare/leadership/evidence/m2-fft-fused-20261231/README.md).
+
 ## 5. Classical ML — vs scikit-learn
 
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded

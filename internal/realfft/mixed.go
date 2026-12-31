@@ -151,8 +151,13 @@ func (p *cpuAxis) apply(work []complex128) []complex128 {
 }
 
 func (p *cpuAxis) forward(src, dst []complex128) ([]complex128, []complex128) {
-	for i := range p.stages {
-		s := &p.stages[i]
+	return runStages(p.stages, src, dst)
+}
+
+// The first radix-four pass may already have run during input conversion.
+func runStages(stages []fftStage, src, dst []complex128) ([]complex128, []complex128) {
+	for i := range stages {
+		s := &stages[i]
 		switch s.radix {
 		case 2:
 			s.two(dst, src)
@@ -294,16 +299,17 @@ func (s *fftStage) scalarFive(dst, src []complex128) {
 	}
 }
 
-func (s *fftStage) seven(dst, src []complex128) {
-	// Cosines and sines of 2*pi*j/7, j=1,2,3.
-	const (
-		c1 = .6234898018587335
-		c2 = -.2225209339563144
-		c3 = -.9009688679024191
-		s1 = .7818314824680298
-		s2 = .9749279121818236
-		s3 = .4338837391175581
-	)
+// Cosines and sines of 2*pi*j/7, j=1,2,3.
+const (
+	sevenC1 = .6234898018587335
+	sevenC2 = -.2225209339563144
+	sevenC3 = -.9009688679024191
+	sevenS1 = .7818314824680298
+	sevenS2 = .9749279121818236
+	sevenS3 = .4338837391175581
+)
+
+func (s *fftStage) scalarSeven(dst, src []complex128) {
 	n, m := len(src)/7, s.width
 	for i := 0; i < n; i += m {
 		for k := range m {
@@ -314,12 +320,12 @@ func (s *fftStage) seven(dst, src []complex128) {
 			g := src[6*n+j] * s.roots[5*m+k]
 			x, y, z := b+g, c+f, d+e
 			p, q, r := b-g, c-f, d-e
-			u := a + speechScale(c1, x) + speechScale(c2, y) + speechScale(c3, z)
-			v := speechRotate(s1, p) + speechRotate(s2, q) + speechRotate(s3, r)
-			u2 := a + speechScale(c2, x) + speechScale(c3, y) + speechScale(c1, z)
-			v2 := speechRotate(s2, p) - speechRotate(s3, q) - speechRotate(s1, r)
-			u3 := a + speechScale(c3, x) + speechScale(c1, y) + speechScale(c2, z)
-			v3 := speechRotate(s3, p) - speechRotate(s1, q) + speechRotate(s2, r)
+			u := a + speechScale(sevenC1, x) + speechScale(sevenC2, y) + speechScale(sevenC3, z)
+			v := speechRotate(sevenS1, p) + speechRotate(sevenS2, q) + speechRotate(sevenS3, r)
+			u2 := a + speechScale(sevenC2, x) + speechScale(sevenC3, y) + speechScale(sevenC1, z)
+			v2 := speechRotate(sevenS2, p) - speechRotate(sevenS3, q) - speechRotate(sevenS1, r)
+			u3 := a + speechScale(sevenC3, x) + speechScale(sevenC1, y) + speechScale(sevenC2, z)
+			v3 := speechRotate(sevenS3, p) - speechRotate(sevenS1, q) + speechRotate(sevenS2, r)
 			dst[out] = a + x + y + z
 			dst[out+m], dst[out+6*m] = u-v, u+v
 			dst[out+2*m], dst[out+5*m] = u2-v2, u2+v2
