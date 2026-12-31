@@ -136,7 +136,7 @@ func (b *batchedMetalDecoder) spreadsPrefill() bool {
 	return b.model != nil && b.model.qwen35 != nil && b.mtp == nil
 }
 
-// NewBatchedQuantMetalFromGGUF serves dense Llama-style, DeepSeek-V2 and Qwen3.5 sequences from a
+// NewBatchedQuantMetalFromGGUF serves dense Llama-style, Nemotron, DeepSeek-V2 and Qwen3.5 sequences from a
 // single set of mapped Metal weights. Keep raw open until Close. Reserve one
 // slot per sequence in [1,512]. A zero context limit uses the model's default.
 // NewSequence returns nil when every slot is live. A failed Qwen3.5 GPU call
@@ -202,6 +202,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		d, err = newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, !config.reconstructedMLA, kvF16, maxSequences, config)
 	case "gemma3":
 		d, err = newGemma3Decoder(raw, contextLimit, maxSequences, config)
+	case "nemotron":
+		d, err = newNemotronDecoderMetal(raw, contextLimit, maxSequences, config)
 	case "qwen35", "qwen35moe", qwen4Arch:
 		if arch == qwen4Arch && !config.usesPagedKV() {
 			// The block index shares the pages of the KV pool.

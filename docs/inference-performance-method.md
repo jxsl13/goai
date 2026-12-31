@@ -2197,6 +2197,16 @@ Compare complete output and response time in both cases.
      when both report the same number of reused rows.
      [Single-slot Nemotron reuse](nvidia-models.md#single-slot-nemotron-reuse).
 
+213. Check whether a model serializes independent requests before
+     tuning another projection. Compare synchronized bursts at one,
+     two and four clients, keeping the total context and output
+     lengths comparable. Divide generated tokens by the wall time
+     until the slowest client finishes. Verify IDs per request,
+     reverse slot order across a KV page boundary and compare full
+     logits to CPU. Report automatic planning separately, including
+     startup cost and whether the measurement was provisional.
+     [Batched Mini 4B on Metal](nvidia-models.md#batched-mini-4b-on-metal).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

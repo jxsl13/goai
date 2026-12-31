@@ -156,7 +156,7 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 func profileMetalGGUF(raw *gguf.RawFileHandle, config metalBatchConfig) (ModelMemory, error) {
 	arch := ggufdispatch.Family(raw)
 	if len(config.lora) > 0 {
-		if !MetalSupportsBatching(arch) || arch == "deepseek2" || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" {
+		if !MetalSupportsBatching(arch) || arch == "deepseek2" || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" || arch == "nemotron" {
 			return ModelMemory{}, fmt.Errorf("nlp/gpu: LoRA requires a dense pre-norm SwiGLU decoder, got %s", arch)
 		}
 	}
@@ -458,8 +458,9 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 	}
 	context := m.TrainedContext
 	if m.contiguousLimit > 0 && poolBytes == 0 {
-		context = min(context, m.contiguousLimit)
-		if request > context {
+		// Every contiguous slot occupies its own range of the same buffer.
+		context = min(context, m.contiguousLimit/slots)
+		if max(request, 1) > context {
 			return 0, fmt.Errorf("nlp/gpu: %s context %d exceeds the Metal KV buffer limit of %d tokens", m.architecture, request, context)
 		}
 	}

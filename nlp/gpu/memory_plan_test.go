@@ -79,3 +79,20 @@ func TestMinimumMetalBudgetRejectsOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalContiguousLimitAcrossSlots(t *testing.T) {
+	m := ModelMemory{TrainedContext: 4096, Batchable: true, contiguousLimit: 1024, KVPerToken: map[kvStorage]int64{kvF16: 128 << 10}}
+	req := MetalMemoryRequest{Slots: 4, Budget: 8 << 30}
+	fit, err := m.PlanMetalMemory(req)
+	if err != nil || fit.Context != 256 {
+		t.Fatalf("automatic context %+v, error %v", fit, err)
+	}
+	req.Context = 257
+	if _, err := m.MinimumMetalBudget(req); err == nil {
+		t.Fatal("accepted oversized contiguous KV allocation")
+	}
+	req.Paged = true
+	if _, err := m.PlanMetalMemory(req); err != nil {
+		t.Fatal(err)
+	}
+}

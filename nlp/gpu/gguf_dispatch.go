@@ -143,6 +143,7 @@ var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, 
 	loaders := map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
 		"deepseek2":  NewBatchedQuantMetalFromGGUF,
 		"gemma3":     NewBatchedQuantMetalFromGGUF,
+		"nemotron":   NewBatchedQuantMetalFromGGUF,
 		"k2-horizon": NewBatchedQuantMetalFromGGUF,
 		"qwen35":     NewBatchedQuantMetalFromGGUF,
 		"qwen35moe":  NewBatchedQuantMetalFromGGUF,

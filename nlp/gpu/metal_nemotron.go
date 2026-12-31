@@ -33,6 +33,13 @@ func nemotronMemoryProfile(raw *gguf.RawFileHandle, c nlp.NemotronConfig) (Model
 }
 
 func newNemotronMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
+	return newNemotronDecoderMetal(raw, limit, 1, metalBatchConfig{})
+}
+
+func newNemotronDecoderMetal(raw *gguf.RawFileHandle, limit, slots int, config metalBatchConfig) (*Decoder, error) {
+	if config.q8KV || config.cpuPrefill || len(config.cpuFFN) > 0 || len(config.lora) > 0 {
+		return nil, fmt.Errorf("nlp/gpu: batched Nemotron requires F16 KV and GPU projections without LoRA")
+	}
 	model, err := nlp.QuantNemotronFromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
@@ -48,17 +55,41 @@ func newNemotronMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil, err
 	}
 	storage := memory.kvFormat(false)
-	budget, known := decoderMemoryBudget(dev)
-	cfg.Ctx, err = memory.fitContext(limit, cfg.Ctx, 1, storage, budget, known, 0)
+	if storage != kvF16 && (slots > 1 || config.usesPagedKV()) {
+		return nil, fmt.Errorf("nlp/gpu: batched Nemotron requires a binary16 KV head width")
+	}
+	if config.usesPagedKV() {
+		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
+		if !ok || !paged.PagedF16KVAvailable() {
+			return nil, fmt.Errorf("nlp/gpu: paged Nemotron requires tier-2 Metal argument buffers")
+		}
+	}
+	layout, err := config.poolLayout(cfg.KVHeads, cfg.HeadDim, cfg.Layers)
 	if err != nil {
 		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	cfg.Ctx, err = memory.fitContext(limit, cfg.Ctx, slots, storage, budget, known, layout.reserved)
+	if err != nil {
+		return nil, err
+	}
+	kvTokens := cfg.Ctx * slots
+	if layout.pages > 0 {
+		kvTokens = layout.seed * metalKVPageTokens
+	}
+	if kvTokens > memory.contiguousLimit {
+		return nil, fmt.Errorf("nlp/gpu: Nemotron KV exceeds Metal buffer limit")
 	}
 	mapper, err := mappedMetalWeights(dev, raw)
 	if err != nil {
 		return nil, err
 	}
+	configure, err := config.recorderSetup(dev, slots)
+	if err != nil {
+		return nil, err
+	}
 	pool := dev.NewDecodeRecorderPool()
-	ops := metalOpsWithPool(dev, func(concurrent bool) (recorder, error) { return uncachedMetalRecorder(pool(concurrent)) })
+	ops := metalOpsWithPool(dev, func(concurrent bool) (recorder, error) { return configure(pool(concurrent)) })
 	if err := setMetalKVStorage(&ops, dev, storage); err != nil {
 		return nil, err
 	}
@@ -66,6 +97,7 @@ func newNemotronMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.metalKVLayout = layout
 	d.mappedEmbed = raw.Tensors["token_embd.weight"]
 	d.kvStorage, d.separateQKVOnly = storage, true
 	mk := d.mkBuf(&err)
@@ -77,7 +109,7 @@ func newNemotronMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 			gAttn: mk(flat1D(b.InputNorm.Gamma)).b, bAttn: mk(flat1D(b.InputNorm.Beta)).b,
 			gFFN: mk(flat1D(b.PostAttnNorm.Gamma)).b, bFFN: mk(flat1D(b.PostAttnNorm.Beta)).b,
 			wG: upload(b.Wup), wD: upload(b.Wdown),
-			kC: cache(d.maxLen * d.kvDim), vC: cache(d.maxLen * d.kvDim),
+			kC: cache(kvTokens * d.kvDim), vC: cache(kvTokens * d.kvDim),
 		})
 		if err != nil {
 			d.Release()
