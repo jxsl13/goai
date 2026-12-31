@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `nn.NewLoRAWorkspace` for repeated FP32 adapter training on CPU and BLAS. With input gradients at width 256, the warmed Accelerate step fell from 173 to 92 µs and from 1.08 MB to 112 bytes of Go allocations on M2 Pro. [LoRA workspace measurements](docs/benchmarking.md#lora-workspace-on-apple-m2-pro-2026-12-31)
+
 - Accelerated FP32 LoRA training on ARM64. A rank-8, width-1024 pass including the input gradient fell from 836 to 481 µs on eight M2 Pro workers. [Low-rank training measurements](docs/benchmarking.md#low-rank-training-on-apple-m2-pro-2026-12-31)
 
 - Extended Apple AMX matrix multiplication to uneven FP32 expert batches. The 144-token, width-384 MoE training step fell from 32.18 to 13.36 ms on one M2 Pro worker and from 6.92 to 4.72 ms on eight. [Uneven expert measurements](docs/benchmarking.md#uneven-expert-batches-on-apple-m2-pro-2026-12-31)

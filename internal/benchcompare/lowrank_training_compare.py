@@ -26,9 +26,18 @@ def make_step(m, d, rank, dx):
 
 
 def main():
-    before, after = sys.argv[1:]
+    workspace = sys.argv[1] == "--workspace"
+    before, after = sys.argv[2:] if workspace else sys.argv[1:]
     shapes = [(16, 1024, 8), (64, 512, 16), (128, 256, 8), (32, 512, 32)]
-    arms = [("before", before), ("after", after), ("torch", None)]
+    tape = "BenchmarkLowRankTraining"
+    if workspace:
+        # Compare each backend to its own tape on the same revision.
+        arms = [("cpu", before, tape), ("workspace", before, "BenchmarkLowRankWorkspace"),
+                ("blas", after, "BenchmarkBLASLowRankTraining"),
+                ("blas-workspace", after, "BenchmarkBLASLowRankWorkspace")]
+    else:
+        arms = [("before", before, tape), ("after", after, tape)]
+    arms.append(("torch", None, None))
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations",
                   "ns_per_op", "bytes_per_op", "allocs_per_op"))
@@ -40,7 +49,7 @@ def main():
             for m, d, r in shapes for dx in (False, True)
         }
         for trial in range(1, 9):
-            for label, binary in arms[::1 if trial % 2 else -1]:
+            for label, binary, bench in arms[::1 if trial % 2 else -1]:
                 if binary is None:
                     for case, step in steps.items():
                         step()
@@ -48,7 +57,7 @@ def main():
                         out.writerow((threads, trial, label, case, count, ns, "", ""))
                     continue
                 lines = subprocess.check_output(
-                    [binary, "-test.run=^$", "-test.bench=^BenchmarkLowRankTraining$",
+                    [binary, "-test.run=^$", f"-test.bench=^{bench}$",
                      f"-test.benchtime={count}x", f"-test.cpu={threads}", "-test.benchmem"],
                     cwd="nn", text=True, env=dict(os.environ, GOMAXPROCS=str(threads)),
                 )
