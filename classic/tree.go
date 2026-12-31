@@ -638,7 +638,8 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 		node.value = b.mean(idx)
 		imp = b.variance(idx, node.value)
 	} else {
-		node.index, imp = b.classifyCounts(idx)
+		class, impurity := b.classifyCounts(idx)
+		node.value, imp = float64(class), impurity
 	}
 
 	pure := imp <= 1e-12
@@ -676,8 +677,8 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 	b.scratch.nodes = append(b.scratch.nodes, forestNode{}, forestNode{})
 	leftNode := b.buildIdx(left, depth+1)
 	rightNode := b.buildIdx(right, depth+1)
-	b.scratch.nodes[slot], b.scratch.nodes[slot+1] = leftNode, rightNode
-	return forestNode{left: slot, index: feat, value: thr}
+	b.scratch.nodes[slot], b.scratch.nodes[slot+1] = leftNode.at(slot), rightNode.at(slot+1)
+	return forestNode{left: uint32(slot), feature: uint32(feat), value: thr}
 }
 
 // bestSplitIdx finds the best split over an explicit index slice, sorting each
@@ -1100,18 +1101,6 @@ func (b *cartBuilder) majority(idx []int) int {
 	return best
 }
 
-// predict routes a single row down the fitted tree.
-func (n *cartNode) predict(row []float64) *cartNode {
-	for !n.leaf {
-		if row[n.feature] <= n.threshold {
-			n = n.left
-		} else {
-			n = n.right
-		}
-	}
-	return n
-}
-
 // --- public classifier --------------------------------------------------------
 
 // DecisionTreeClassifier is a CART decision tree for classification (Breiman
@@ -1123,7 +1112,8 @@ func (n *cartNode) predict(row []float64) *cartNode {
 // at the midpoint of adjacent sorted feature values — matching scikit-learn.
 type DecisionTreeClassifier struct {
 	root     *cartNode
-	classes  []int // sorted distinct labels; leaf.predClass indexes into this
+	nodes    forestTree // root in prediction layout
+	classes  []int      // sorted distinct labels; leaf.predClass indexes into this
 	nFeature int
 	cfg      cartConfig
 }
@@ -1155,6 +1145,7 @@ func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
 	b := cartBuilder{x: x, yi: indices, nClasses: len(classes), cfg: m.cfg}
 	b.initColumns(len(x), d)
 	m.root = b.build(0, len(x), 0)
+	m.nodes = compactTree(m.root, true)
 	m.classes = classes
 	m.nFeature = d
 	return nil
@@ -1163,7 +1154,7 @@ func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
 // Predict returns the predicted label for each row of X. It errors if called
 // before Fit or if a row's width does not match the training data.
 func (m *DecisionTreeClassifier) Predict(x [][]float64) ([]int, error) {
-	if m.root == nil {
+	if m.nodes == nil {
 		return nil, fmt.Errorf("classic: DecisionTreeClassifier.Predict before Fit")
 	}
 	for i, row := range x {
@@ -1171,15 +1162,32 @@ func (m *DecisionTreeClassifier) Predict(x [][]float64) ([]int, error) {
 			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeature)
 		}
 	}
-	// Each row is an independent root-to-leaf walk of the immutable fitted tree (predict is
-	// pure and reads no shared mutable state), writing only out[i], so the row loop fans out
-	// over GOMAXPROCS bit-identically to the serial loop. Widths are pre-validated above so
-	// the parallel body is error-free.
 	out := make([]int, len(x))
-	knnParallelRows(len(x), func(i int) {
-		out[i] = m.classes[m.root.predict(x[i]).predClass]
-	})
+	if len(x) < 64 {
+		m.predictRows(x, out)
+		return out, nil
+	}
+	// Rows are independent, so the partition cannot change a result.
+	parallel.Rows(len(x), func(lo, hi int) { m.predictRows(x[lo:hi], out[lo:hi]) })
 	return out, nil
+}
+
+func (m *DecisionTreeClassifier) predictRows(x [][]float64, out []int) {
+	if len(x) < 8 {
+		for i, row := range x {
+			out[i] = m.classes[int(m.nodes.predict(row))]
+		}
+		return
+	}
+	var leaf [walkBlock]int
+	for len(x) > 0 {
+		n := min(len(x), walkBlock)
+		m.nodes.leavesRows(0, x[:n], &leaf)
+		for i, p := range leaf[:n] {
+			out[i] = m.classes[int(m.nodes[p].value)]
+		}
+		x, out = x[n:], out[n:]
+	}
 }
 
 // --- public regressor ---------------------------------------------------------
@@ -1189,6 +1197,7 @@ func (m *DecisionTreeClassifier) Predict(x [][]float64) ([]int, error) {
 // within-child target variance ([MSE]); Predict returns each leaf's mean target.
 type DecisionTreeRegressor struct {
 	root     *cartNode
+	nodes    forestTree // root in prediction layout
 	nFeature int
 	cfg      cartConfig
 }
@@ -1216,6 +1225,7 @@ func (m *DecisionTreeRegressor) Fit(x [][]float64, y []float64) error {
 	b := cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg}
 	b.initColumns(len(x), d)
 	m.root = b.build(0, len(x), 0)
+	m.nodes = compactTree(m.root, false)
 	m.nFeature = d
 	return nil
 }
@@ -1223,7 +1233,7 @@ func (m *DecisionTreeRegressor) Fit(x [][]float64, y []float64) error {
 // Predict returns the predicted value for each row of X. It errors if called
 // before Fit or if a row's width does not match the training data.
 func (m *DecisionTreeRegressor) Predict(x [][]float64) ([]float64, error) {
-	if m.root == nil {
+	if m.nodes == nil {
 		return nil, fmt.Errorf("classic: DecisionTreeRegressor.Predict before Fit")
 	}
 	for i, row := range x {
@@ -1231,14 +1241,32 @@ func (m *DecisionTreeRegressor) Predict(x [][]float64) ([]float64, error) {
 			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeature)
 		}
 	}
-	// Each row is an independent root-to-leaf walk of the immutable fitted tree (predict is
-	// pure), writing only out[i], so the row loop fans out over GOMAXPROCS bit-identically to
-	// the serial loop. Widths are pre-validated above so the parallel body is error-free.
 	out := make([]float64, len(x))
-	knnParallelRows(len(x), func(i int) {
-		out[i] = m.root.predict(x[i]).value
-	})
+	if len(x) < 64 {
+		m.predictRows(x, out)
+		return out, nil
+	}
+	// Rows are independent, so the partition cannot change a result.
+	parallel.Rows(len(x), func(lo, hi int) { m.predictRows(x[lo:hi], out[lo:hi]) })
 	return out, nil
+}
+
+func (m *DecisionTreeRegressor) predictRows(x [][]float64, out []float64) {
+	if len(x) < 8 {
+		for i, row := range x {
+			out[i] = m.nodes.predict(row)
+		}
+		return
+	}
+	var leaf [walkBlock]int
+	for len(x) > 0 {
+		n := min(len(x), walkBlock)
+		m.nodes.leavesRows(0, x[:n], &leaf)
+		for i, p := range leaf[:n] {
+			out[i] = m.nodes[p].value
+		}
+		x, out = x[n:], out[n:]
+	}
 }
 
 // encodeLabels returns the sorted distinct labels and, for each sample, its

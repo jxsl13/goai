@@ -1278,6 +1278,16 @@ scoring 1024 rows took 0.261 ms in GoAI and 0.587 ms in scikit-learn.
 Scikit-learn led on this shape with one worker.
 [Mixture fit quality, scoring and reproduction](internal/benchcompare/leadership/evidence/m2-mixture-20261231/README.md).
 
+### One-row predictions
+
+On M2 Pro, GoAI answered single-row requests 1,138–1,362× faster than
+scikit-learn for least squares, Gaussian naive Bayes and 100-tree random
+forests. A forest classifier took 1.88 µs instead of 2.53 ms on identical
+trees. Most of the gap is per-call overhead in Python. It falls to 9–42×
+for these models when 512 rows share a call, where GoAI also uses more
+threads. Nearest neighbors reached 59× and the RBF SVC 10×.
+[All eleven models, limits and reproduction](internal/benchcompare/leadership/evidence/m2-online-20261231/README.md).
+
 ### K-means reassignment
 
 On M2 Pro at a 12-worker limit, fitting 32 centers to 16384×32 data

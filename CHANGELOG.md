@@ -5,6 +5,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 ## [Unreleased]
 
 - Added `nn.LinearCrossEntropy` and `nn.TiedCrossEntropy` for masked fine-tuning. DiffusionLM and Coconut now select supervised rows before projecting to vocabulary logits. [Training measurements](docs/benchmarking.md#supervised-vocabulary-rows-on-apple-m2-pro-2026-12-31)
+- Overlapped the tree descents of random forest predictions and shrank forest nodes from 24 to 16 bytes. On M2 Pro one held-out row through a 100-tree regressor fell from 14.19 to 2.41 µs. Stump classifiers can take up to 16% longer. [One-row prediction measurements](internal/benchcompare/leadership/evidence/m2-online-20261231/README.md)
 
 - Fixed missing output-layer gradients on the tied embedding in recorded Gemma and Gemma 2 forwards. Added `nn.TiedProjection` for direct vocabulary projection. On M2 Pro the 16-token CPU training fixture fell from 28.30 to 12.10 ms. [Projection measurements](docs/benchmarking.md#direct-tied-vocabulary-projection-on-apple-m2-pro-2026-12-31)
 

@@ -162,13 +162,13 @@ func TestForestBatchOrder(t *testing.T) {
 			for i, row := range queries[:size] {
 				votes := make([]int, len(cls.classes))
 				var sum float64
-				for _, tree := range cls.trees {
-					votes[tree.predict(row).index]++
+				for _, tree := range cls.trees.roots {
+					votes[int(cls.trees.nodes[tree:].predict(row))]++
 				}
-				for _, tree := range reg.trees {
-					sum += tree.predict(row).value
+				for _, tree := range reg.trees.roots {
+					sum += reg.trees.nodes[tree:].predict(row)
 				}
-				if labels[i] != cls.classes[mostVotes(votes)] || preds[i] != sum/float64(len(reg.trees)) {
+				if labels[i] != cls.classes[mostVotes(votes)] || preds[i] != sum/float64(len(reg.trees.roots)) {
 					t.Fatalf("features=%d size=%d row=%d", features, size, i)
 				}
 			}

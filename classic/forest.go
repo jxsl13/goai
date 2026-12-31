@@ -90,7 +90,7 @@ func resolveMaxFeatures(m, d int, regression bool) int {
 // Claim each tree together with its bootstrap draws and split seed.
 // Only the draw sequence is serialized. The worker keeps its sample
 // indices until the fit completes and then reuses them for its next tree.
-func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes, d int) []forestTree {
+func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes, d int) *forest {
 	n, nt := len(x), cfg.nTrees
 	regression := yf != nil
 	cfg.tree.maxFeatures = resolveMaxFeatures(cfg.maxFeatures, d, regression)
@@ -132,7 +132,7 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 			trees[t] = b.buildForestTree(n, d)
 		}
 	})
-	return trees
+	return joinTrees(trees)
 }
 
 // --- classifier ---------------------------------------------------------------
@@ -146,9 +146,10 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 // prediction has lower variance than a single deep tree on noisy data. Fitting
 // is deterministic given the seed ([WithSeed]).
 type RandomForestClassifier struct {
-	trees    []forestTree
+	trees    *forest
 	classes  []int
 	nFeature int
+	quick    bool // votes settle after few splits, see settlesQuickly
 	cfg      forestConfig
 }
 
@@ -178,6 +179,7 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 	m.trees = m.cfg.fitTrees(x, indices, nil, len(classes), d)
 	m.classes = classes
 	m.nFeature = d
+	m.quick = m.settlesQuickly(x)
 	return nil
 }
 
@@ -193,81 +195,130 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
-	nw := runtime.GOMAXPROCS(0)
-	if nw > len(x) {
-		nw = len(x)
-	}
-	if nw <= 1 || len(x)*len(m.trees) < 1<<13 {
-		votes := make([]int, len(m.classes))
-		for i := range x {
-			out[i] = m.vote(x[i], votes)
-		}
-		return out, nil
-	}
-	// Workers claim blocks to balance different tree depths and core speeds.
-	const grain = 64
-	width := 1
-	if len(m.classes) > 2 {
-		// Walking one tree for several rows improves locality on multiclass
-		// batches. Limit the extra per-worker scratch to 256 vote counters.
-		width = max(1, min(16, 256/len(m.classes)))
-	}
-	var next atomic.Int64
-	parallel.Rows(nw, func(_, _ int) {
-		//perfscan:ignore PS6008 one vote buffer per worker, reused across claimed rows
-		votes := make([]int, width*len(m.classes))
-		for {
-			lo := int(next.Add(grain)) - grain
-			if lo >= len(x) {
-				return
-			}
-			hi := min(lo+grain, len(x))
-			if width > 1 {
-				for ; lo+width <= hi; lo += width {
-					m.voteRows(x[lo:lo+width], out[lo:lo+width], votes)
-				}
-			}
-			for i := lo; i < hi; i++ {
-				out[i] = m.vote(x[i], votes[:len(m.classes)])
-			}
-		}
-	})
+	forestRows(len(x), len(m.trees.roots), func(lo, hi int) { m.vote(x[lo:hi], out[lo:hi]) })
 	return out, nil
 }
 
-// vote counts indices in the sorted class space shared by every bootstrap tree.
-func (m *RandomForestClassifier) vote(row []float64, votes []int) int {
-	clear(votes)
-	majority := len(m.trees)/2 + 1
-	for _, tree := range m.trees {
-		class := tree.predict(row).index
-		votes[class]++
-		if votes[class] == majority {
-			return m.classes[class]
-		}
+// forestRows gives work consecutive rows. Workers claim blocks to balance
+// different tree depths and core speeds.
+func forestRows(n, trees int, work func(lo, hi int)) {
+	workers := min(runtime.GOMAXPROCS(0), n)
+	if workers <= 1 || n*trees < 1<<13 {
+		work(0, n)
+		return
 	}
-	return m.classes[mostVotes(votes)]
+	// A multiple of walkBlock keeps full blocks for large batches. Smaller
+	// batches still give every worker something to claim.
+	grain := max(1, min(walkBlock, n/(4*workers)))
+	var next atomic.Int64
+	parallel.Rows(workers, func(_, _ int) {
+		for {
+			lo := int(next.Add(int64(grain))) - grain
+			if lo >= n {
+				return
+			}
+			work(lo, min(lo+grain, n))
+		}
+	})
 }
 
-func (m *RandomForestClassifier) voteRows(x [][]float64, out, votes []int) {
-	clear(votes)
-	k := len(m.classes)
-	for _, tree := range m.trees {
-		i := 0
-		for ; i+4 <= len(x); i += 4 {
-			a, b, c, d := tree.four(x[i:])
-			votes[i*k+a.index]++
-			votes[(i+1)*k+b.index]++
-			votes[(i+2)*k+c.index]++
-			votes[(i+3)*k+d.index]++
-		}
-		for ; i < len(x); i++ {
-			votes[i*k+tree.predict(x[i]).index]++
-		}
+// vote counts indices in the sorted class space shared by every bootstrap tree.
+func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
+	if m.quick {
+		m.voteQuick(x, out)
+		return
 	}
-	for i := range x {
-		out[i] = m.classes[mostVotes(votes[i*k:(i+1)*k])]
+	k, nodes, roots := len(m.classes), m.trees.nodes, m.trees.roots
+	var small [walkBlock]int
+	var leaf [walkBlock]int
+	if !m.trees.acrossRows(len(x)) || k > walkBlock {
+		votes := small[:]
+		if k > len(small) {
+			votes = make([]int, k)
+		}
+		votes = votes[:k]
+		majority := len(roots)/2 + 1
+		for i, row := range x {
+			clear(votes)
+			best := -1
+			// A unanimous first group already holds the majority.
+			for lo, hi := 0, min(majority, walkBlock); lo < len(roots) && best < 0; lo, hi = hi, min(hi+walkBlock, len(roots)) {
+				nodes.leaves(roots[lo:hi], row, &leaf)
+				for _, p := range leaf[:hi-lo] {
+					class := int(nodes[p].value)
+					votes[class]++
+					if votes[class] == majority {
+						best = class
+					}
+				}
+			}
+			if best < 0 {
+				best = mostVotes(votes)
+			}
+			out[i] = m.classes[best]
+		}
+		return
 	}
+	votes := make([]int, min(len(x), walkBlock)*k)
+	for len(x) > 0 {
+		rows := x[:min(len(x), walkBlock)]
+		clear(votes)
+		for _, root := range roots {
+			nodes.leavesRows(root, rows, &leaf)
+			for i, p := range leaf[:len(rows)] {
+				votes[i*k+int(nodes[p].value)]++
+			}
+		}
+		for i := range rows {
+			out[i] = m.classes[mostVotes(votes[i*k:(i+1)*k])]
+		}
+		x, out = x[len(rows):], out[len(rows):]
+	}
+}
+
+// voteQuick visits one tree at a time and stops at the tree that completes a
+// majority. It returns the number of splits it evaluated.
+func (m *RandomForestClassifier) voteQuick(x [][]float64, out []int) (splits int) {
+	nodes, roots := m.trees.nodes, m.trees.roots
+	votes := make([]int, len(m.classes))
+	majority := len(roots)/2 + 1
+rows:
+	for i, row := range x {
+		clear(votes)
+		for _, p := range roots {
+			n := &nodes[p]
+			for n.left != 0 {
+				left := p + int(n.left)
+				p = left + 1
+				if row[n.feature] <= n.value {
+					p = left
+				}
+				n = &nodes[p]
+				splits++
+			}
+			class := int(n.value)
+			votes[class]++
+			if votes[class] == majority {
+				out[i] = m.classes[class]
+				continue rows
+			}
+		}
+		out[i] = m.classes[mostVotes(votes)]
+	}
+	return splits
+}
+
+// settlesQuickly samples training rows. Overlapping the descents pays for its
+// setup only if a vote needs more than about two splits per tree. Easily
+// separated classes and stumps need fewer, because short paths agree early.
+func (m *RandomForestClassifier) settlesQuickly(x [][]float64) bool {
+	const samples = 32
+	step := max(1, len(x)/samples)
+	rows := make([][]float64, 0, samples)
+	for i := 0; i < len(x) && len(rows) < samples; i += step {
+		rows = append(rows, x[i])
+	}
+	return m.voteQuick(rows, make([]int, len(rows))) <= 2*len(m.trees.roots)*len(rows)
 }
 
 // mostVotes resolves ties in favor of the first (lowest) class.
@@ -287,7 +338,7 @@ func mostVotes(votes []int) int {
 // §C18). Each tree is fit on a bootstrap sample and considers a random d/3-sized
 // feature subset at each split; Predict averages the tree outputs.
 type RandomForestRegressor struct {
-	trees    []forestTree
+	trees    *forest
 	nFeature int
 	cfg      forestConfig
 }
@@ -329,35 +380,19 @@ func (m *RandomForestRegressor) Predict(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
-	// Walk one tree over a short block before moving on. Each row
-	// still sees its trees in ascending order, with the same final division.
-	work := func(lo, hi int) {
-		for start := lo; start < hi; start += 32 {
-			end := min(start+32, hi)
-			rows, values := x[start:end], out[start:end]
-			for _, tree := range m.trees {
-				i := 0
-				for ; i+4 <= len(rows); i += 4 {
-					a, b, c, d := tree.four(rows[i:])
-					values[i] += a.value
-					values[i+1] += b.value
-					values[i+2] += c.value
-					values[i+3] += d.value
-				}
-				for ; i < len(rows); i++ {
-					values[i] += tree.predict(rows[i]).value
-				}
-			}
-			for i := range values {
-				values[i] /= float64(len(m.trees))
+	f := m.trees
+	forestRows(len(x), len(f.roots), func(lo, hi int) {
+		if f.acrossRows(hi - lo) {
+			f.sumRows(x[lo:hi], out[lo:hi])
+		} else {
+			for i := lo; i < hi; i++ {
+				out[i] = f.sum(x[i])
 			}
 		}
-	}
-	if len(x)*len(m.trees) < 1<<13 || runtime.GOMAXPROCS(0) == 1 {
-		work(0, len(x))
-	} else {
-		parallel.Rows(len(x), work)
-	}
+		for i := lo; i < hi; i++ {
+			out[i] /= float64(len(f.roots))
+		}
+	})
 	return out, nil
 }
 

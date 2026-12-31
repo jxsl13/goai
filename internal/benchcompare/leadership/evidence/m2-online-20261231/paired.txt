@@ -1,0 +1,860 @@
+old BenchmarkTreeRequests/cls/batch1-12         	  647736	        72.39 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  408974	       113.2 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     848	     54966 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     492	     95797 ns/op
+old BenchmarkTreeRequests/cls/batch1-12         	  713665	        68.02 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  441226	       110.8 ns/op
+old BenchmarkTreeRequests/cls/batch3-12         	  350748	       135.1 ns/op
+old BenchmarkTreeRequests/reg/batch3-12         	  170944	       279.9 ns/op
+old BenchmarkTreeRequests/cls/batch4-12         	  286245	       168.3 ns/op
+old BenchmarkTreeRequests/reg/batch4-12         	  140048	       351.8 ns/op
+old BenchmarkTreeRequests/cls/batch16-12        	   91317	       526.7 ns/op
+old BenchmarkTreeRequests/reg/batch16-12        	   37766	      1281 ns/op
+old BenchmarkTreeRequests/cls/batch63-12        	   24645	      1909 ns/op
+old BenchmarkTreeRequests/reg/batch63-12        	    8816	      4924 ns/op
+old BenchmarkTreeRequests/cls/batch512-12       	    2964	     15885 ns/op
+old BenchmarkTreeRequests/reg/batch512-12       	    1593	     29181 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     872	     54735 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     499	     92708 ns/op
+old BenchmarkForestNoisyMulticlass-12     	     176	    669627 ns/op	   23532 B/op	      16 allocs/op
+old BenchmarkTreeFit-12                   	      16	   6764099 ns/op
+old BenchmarkForestFit-12                 	       2	  51686416 ns/op
+old BenchmarkForestPredict-12             	    2196	     55238 ns/op	    6632 B/op	       4 allocs/op
+old BenchmarkForestRegressorPredict-12    	     187	    633330 ns/op	    6608 B/op	       3 allocs/op
+old BenchmarkForestPredictBatch/1-12      	  590199	       201.9 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/32-12     	   18650	      6216 ns/op	     256 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/800-12    	    2125	     53185 ns/op	    6632 B/op	       4 allocs/op
+new BenchmarkTreeRequests/cls/batch1-12         	  958722	        44.37 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  519363	        81.25 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1005	     46070 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     903	     52899 ns/op
+new BenchmarkTreeRequests/cls/batch1-12         	  981092	        43.88 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  528877	        79.47 ns/op
+new BenchmarkTreeRequests/cls/batch3-12         	  377382	       117.2 ns/op
+new BenchmarkTreeRequests/reg/batch3-12         	  192925	       237.6 ns/op
+new BenchmarkTreeRequests/cls/batch4-12         	  305432	       150.7 ns/op
+new BenchmarkTreeRequests/reg/batch4-12         	  150326	       308.8 ns/op
+new BenchmarkTreeRequests/cls/batch16-12        	  119542	       404.7 ns/op
+new BenchmarkTreeRequests/reg/batch16-12        	   83017	       578.2 ns/op
+new BenchmarkTreeRequests/cls/batch63-12        	   37518	      1288 ns/op
+new BenchmarkTreeRequests/reg/batch63-12        	   27801	      1734 ns/op
+new BenchmarkTreeRequests/cls/batch512-12       	    4422	     11330 ns/op
+new BenchmarkTreeRequests/reg/batch512-12       	    3661	     13681 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1095	     46234 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     919	     52017 ns/op
+new BenchmarkForestNoisyMulticlass-12     	     542	    227504 ns/op	    6666 B/op	       5 allocs/op
+new BenchmarkTreeFit-12                   	      18	   6770951 ns/op
+new BenchmarkForestFit-12                 	       3	  47377486 ns/op
+new BenchmarkForestPredict-12             	    2848	     42324 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestRegressorPredict-12    	     616	    193587 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestPredictBatch/1-12      	  729427	       159.4 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/32-12     	   25114	      4817 ns/op	     320 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/800-12    	    2750	     43270 ns/op	    6664 B/op	       5 allocs/op
+old BenchmarkTreeRequests/cls/batch1-12         	  687637	        69.68 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  412326	       110.5 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     876	     53161 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     513	     91977 ns/op
+old BenchmarkTreeRequests/cls/batch1-12         	  734038	        67.64 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  434470	       108.7 ns/op
+old BenchmarkTreeRequests/cls/batch3-12         	  356358	       133.4 ns/op
+old BenchmarkTreeRequests/reg/batch3-12         	  175053	       273.7 ns/op
+old BenchmarkTreeRequests/cls/batch4-12         	  301404	       162.8 ns/op
+old BenchmarkTreeRequests/reg/batch4-12         	  140625	       342.8 ns/op
+old BenchmarkTreeRequests/cls/batch16-12        	   93114	       514.3 ns/op
+old BenchmarkTreeRequests/reg/batch16-12        	   38172	      1260 ns/op
+old BenchmarkTreeRequests/cls/batch63-12        	   25123	      1897 ns/op
+old BenchmarkTreeRequests/reg/batch63-12        	    8934	      4792 ns/op
+old BenchmarkTreeRequests/cls/batch512-12       	    3210	     14259 ns/op
+old BenchmarkTreeRequests/reg/batch512-12       	    1624	     28543 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     829	     53583 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     522	     91448 ns/op
+old BenchmarkForestNoisyMulticlass-12     	     214	    582515 ns/op	   23531 B/op	      16 allocs/op
+old BenchmarkTreeFit-12                   	      16	   6760424 ns/op
+old BenchmarkForestFit-12                 	       3	  46324042 ns/op
+old BenchmarkForestPredict-12             	    2224	     53856 ns/op	    6632 B/op	       4 allocs/op
+old BenchmarkForestRegressorPredict-12    	     231	    523601 ns/op	    6608 B/op	       3 allocs/op
+old BenchmarkForestPredictBatch/1-12      	  593985	       200.5 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/32-12     	   19717	      6026 ns/op	     256 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/800-12    	    2322	     50649 ns/op	    6632 B/op	       4 allocs/op
+new BenchmarkTreeRequests/cls/batch1-12         	  918733	        44.81 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  528560	        79.68 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1050	     45951 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     912	     52639 ns/op
+new BenchmarkTreeRequests/cls/batch1-12         	 1000000	        43.76 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  509013	        81.17 ns/op
+new BenchmarkTreeRequests/cls/batch3-12         	  384140	       117.9 ns/op
+new BenchmarkTreeRequests/reg/batch3-12         	  188434	       241.3 ns/op
+new BenchmarkTreeRequests/cls/batch4-12         	  305238	       151.2 ns/op
+new BenchmarkTreeRequests/reg/batch4-12         	  149857	       308.9 ns/op
+new BenchmarkTreeRequests/cls/batch16-12        	  120140	       413.9 ns/op
+new BenchmarkTreeRequests/reg/batch16-12        	   83445	       578.6 ns/op
+new BenchmarkTreeRequests/cls/batch63-12        	   37396	      1298 ns/op
+new BenchmarkTreeRequests/reg/batch63-12        	   27396	      1747 ns/op
+new BenchmarkTreeRequests/cls/batch512-12       	    4479	     11125 ns/op
+new BenchmarkTreeRequests/reg/batch512-12       	    3584	     13495 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1099	     45536 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     919	     52289 ns/op
+new BenchmarkForestNoisyMulticlass-12     	     544	    227304 ns/op	    6665 B/op	       5 allocs/op
+new BenchmarkTreeFit-12                   	      16	   6840557 ns/op
+new BenchmarkForestFit-12                 	       3	  48597167 ns/op
+new BenchmarkForestPredict-12             	    2811	     42635 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestRegressorPredict-12    	     625	    192327 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestPredictBatch/1-12      	  715260	       160.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/32-12     	   25113	      4785 ns/op	     320 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/800-12    	    2425	     42927 ns/op	    6664 B/op	       5 allocs/op
+old BenchmarkTreeRequests/cls/batch1-12         	  665203	        68.98 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  417542	       111.5 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     868	     54027 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     518	     92663 ns/op
+old BenchmarkTreeRequests/cls/batch1-12         	  662182	        69.33 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  411398	       109.6 ns/op
+old BenchmarkTreeRequests/cls/batch3-12         	  353080	       133.5 ns/op
+old BenchmarkTreeRequests/reg/batch3-12         	  171186	       271.0 ns/op
+old BenchmarkTreeRequests/cls/batch4-12         	  300711	       163.1 ns/op
+old BenchmarkTreeRequests/reg/batch4-12         	  139084	       341.9 ns/op
+old BenchmarkTreeRequests/cls/batch16-12        	   93339	       520.2 ns/op
+old BenchmarkTreeRequests/reg/batch16-12        	   38575	      1263 ns/op
+old BenchmarkTreeRequests/cls/batch63-12        	   25071	      1893 ns/op
+old BenchmarkTreeRequests/reg/batch63-12        	    9232	      4865 ns/op
+old BenchmarkTreeRequests/cls/batch512-12       	    3398	     14344 ns/op
+old BenchmarkTreeRequests/reg/batch512-12       	    1656	     28515 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     826	     54367 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     520	     91336 ns/op
+old BenchmarkForestNoisyMulticlass-12     	     223	    531765 ns/op	   23532 B/op	      16 allocs/op
+old BenchmarkTreeFit-12                   	      18	   6791266 ns/op
+old BenchmarkForestFit-12                 	       3	  44330528 ns/op
+old BenchmarkForestPredict-12             	    2259	     53003 ns/op	    6632 B/op	       4 allocs/op
+old BenchmarkForestRegressorPredict-12    	     228	    523815 ns/op	    6608 B/op	       3 allocs/op
+old BenchmarkForestPredictBatch/1-12      	  634752	       204.4 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/32-12     	   20535	      5897 ns/op	     256 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/800-12    	    2124	     52019 ns/op	    6632 B/op	       4 allocs/op
+new BenchmarkTreeRequests/cls/batch1-12         	  997575	        44.15 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  501850	        81.44 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1053	     45644 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     908	     52579 ns/op
+new BenchmarkTreeRequests/cls/batch1-12         	  952380	        44.04 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  530508	        79.59 ns/op
+new BenchmarkTreeRequests/cls/batch3-12         	  384537	       117.8 ns/op
+new BenchmarkTreeRequests/reg/batch3-12         	  192310	       240.0 ns/op
+new BenchmarkTreeRequests/cls/batch4-12         	  303124	       150.8 ns/op
+new BenchmarkTreeRequests/reg/batch4-12         	  150469	       307.9 ns/op
+new BenchmarkTreeRequests/cls/batch16-12        	  118798	       404.9 ns/op
+new BenchmarkTreeRequests/reg/batch16-12        	   83299	       576.5 ns/op
+new BenchmarkTreeRequests/cls/batch63-12        	   37448	      1292 ns/op
+new BenchmarkTreeRequests/reg/batch63-12        	   27816	      1735 ns/op
+new BenchmarkTreeRequests/cls/batch512-12       	    4491	     11164 ns/op
+new BenchmarkTreeRequests/reg/batch512-12       	    3368	     13684 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1064	     45958 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     879	     53043 ns/op
+new BenchmarkForestNoisyMulticlass-12     	     542	    227528 ns/op	    6665 B/op	       5 allocs/op
+new BenchmarkTreeFit-12                   	      16	   6872115 ns/op
+new BenchmarkForestFit-12                 	       3	  48527417 ns/op
+new BenchmarkForestPredict-12             	    2682	     42434 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestRegressorPredict-12    	     621	    193375 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestPredictBatch/1-12      	  694008	       161.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/32-12     	   25126	      4783 ns/op	     320 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/800-12    	    2740	     43388 ns/op	    6664 B/op	       5 allocs/op
+old BenchmarkTreeRequests/cls/batch1-12         	  665127	        69.46 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  426429	       111.0 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     842	     54223 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     522	     94594 ns/op
+old BenchmarkTreeRequests/cls/batch1-12         	  648574	        68.75 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  424137	       111.9 ns/op
+old BenchmarkTreeRequests/cls/batch3-12         	  351572	       136.8 ns/op
+old BenchmarkTreeRequests/reg/batch3-12         	  171099	       272.7 ns/op
+old BenchmarkTreeRequests/cls/batch4-12         	  298994	       162.5 ns/op
+old BenchmarkTreeRequests/reg/batch4-12         	  140211	       343.3 ns/op
+old BenchmarkTreeRequests/cls/batch16-12        	   92516	       513.9 ns/op
+old BenchmarkTreeRequests/reg/batch16-12        	   38575	      1249 ns/op
+old BenchmarkTreeRequests/cls/batch63-12        	   24741	      1911 ns/op
+old BenchmarkTreeRequests/reg/batch63-12        	    9052	      4823 ns/op
+old BenchmarkTreeRequests/cls/batch512-12       	    3216	     14295 ns/op
+old BenchmarkTreeRequests/reg/batch512-12       	    1627	     28423 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     878	     53634 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     520	     91408 ns/op
+old BenchmarkForestNoisyMulticlass-12     	     222	    530781 ns/op	   23530 B/op	      16 allocs/op
+old BenchmarkTreeFit-12                   	      16	   6718508 ns/op
+old BenchmarkForestFit-12                 	       3	  44500681 ns/op
+old BenchmarkForestPredict-12             	    2179	     52341 ns/op	    6632 B/op	       4 allocs/op
+old BenchmarkForestRegressorPredict-12    	     226	    523354 ns/op	    6608 B/op	       3 allocs/op
+old BenchmarkForestPredictBatch/1-12      	  531178	       208.5 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/32-12     	   20444	      5702 ns/op	     256 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/800-12    	    2149	     50093 ns/op	    6632 B/op	       4 allocs/op
+new BenchmarkTreeRequests/cls/batch1-12         	  951672	        44.39 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  520888	        80.96 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1020	     46061 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     930	     52391 ns/op
+new BenchmarkTreeRequests/cls/batch1-12         	  943952	        44.31 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  517752	        81.83 ns/op
+new BenchmarkTreeRequests/cls/batch3-12         	  387578	       117.5 ns/op
+new BenchmarkTreeRequests/reg/batch3-12         	  192002	       241.3 ns/op
+new BenchmarkTreeRequests/cls/batch4-12         	  304770	       151.2 ns/op
+new BenchmarkTreeRequests/reg/batch4-12         	  150050	       308.5 ns/op
+new BenchmarkTreeRequests/cls/batch16-12        	  119430	       404.3 ns/op
+new BenchmarkTreeRequests/reg/batch16-12        	   83432	       581.4 ns/op
+new BenchmarkTreeRequests/cls/batch63-12        	   37363	      1287 ns/op
+new BenchmarkTreeRequests/reg/batch63-12        	   27724	      1740 ns/op
+new BenchmarkTreeRequests/cls/batch512-12       	    3987	     11277 ns/op
+new BenchmarkTreeRequests/reg/batch512-12       	    3474	     13346 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1053	     45381 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     901	     52568 ns/op
+new BenchmarkForestNoisyMulticlass-12     	     542	    227437 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkTreeFit-12                   	      16	   6773435 ns/op
+new BenchmarkForestFit-12                 	       2	  50692292 ns/op
+new BenchmarkForestPredict-12             	    2894	     42269 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestRegressorPredict-12    	     613	    193366 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestPredictBatch/1-12      	  703432	       160.3 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/32-12     	   25226	      4793 ns/op	     320 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/800-12    	    2492	     42726 ns/op	    6664 B/op	       5 allocs/op
+old BenchmarkTreeRequests/cls/batch1-12         	  687555	        69.50 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  400236	       110.5 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     860	     53831 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     518	     91309 ns/op
+old BenchmarkTreeRequests/cls/batch1-12         	  666204	        68.54 ns/op
+old BenchmarkTreeRequests/reg/batch1-12         	  426334	       111.4 ns/op
+old BenchmarkTreeRequests/cls/batch3-12         	  356313	       133.1 ns/op
+old BenchmarkTreeRequests/reg/batch3-12         	  175094	       269.8 ns/op
+old BenchmarkTreeRequests/cls/batch4-12         	  300798	       162.8 ns/op
+old BenchmarkTreeRequests/reg/batch4-12         	  138404	       340.8 ns/op
+old BenchmarkTreeRequests/cls/batch16-12        	   93385	       513.6 ns/op
+old BenchmarkTreeRequests/reg/batch16-12        	   38617	      1248 ns/op
+old BenchmarkTreeRequests/cls/batch63-12        	   25323	      1879 ns/op
+old BenchmarkTreeRequests/reg/batch63-12        	    9224	      4809 ns/op
+old BenchmarkTreeRequests/cls/batch512-12       	    3104	     14178 ns/op
+old BenchmarkTreeRequests/reg/batch512-12       	    1651	     28625 ns/op
+old BenchmarkTreeRequests/cls/batch4096-12      	     861	     53774 ns/op
+old BenchmarkTreeRequests/reg/batch4096-12      	     518	     90924 ns/op
+old BenchmarkForestNoisyMulticlass-12     	     220	    541811 ns/op	   23530 B/op	      16 allocs/op
+old BenchmarkTreeFit-12                   	      16	   6782242 ns/op
+old BenchmarkForestFit-12                 	       3	  47338875 ns/op
+old BenchmarkForestPredict-12             	    2218	     51403 ns/op	    6632 B/op	       4 allocs/op
+old BenchmarkForestRegressorPredict-12    	     229	    523552 ns/op	    6608 B/op	       3 allocs/op
+old BenchmarkForestPredictBatch/1-12      	  617230	       189.9 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/32-12     	   21195	      5680 ns/op	     256 B/op	       1 allocs/op
+old BenchmarkForestPredictBatch/800-12    	    2128	     51501 ns/op	    6632 B/op	       4 allocs/op
+new BenchmarkTreeRequests/cls/batch1-12         	  949945	        44.25 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  524900	        80.77 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1059	     45590 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     910	     52358 ns/op
+new BenchmarkTreeRequests/cls/batch1-12         	 1043469	        46.00 ns/op
+new BenchmarkTreeRequests/reg/batch1-12         	  603184	        79.31 ns/op
+new BenchmarkTreeRequests/cls/batch3-12         	  380674	       117.7 ns/op
+new BenchmarkTreeRequests/reg/batch3-12         	  189355	       241.9 ns/op
+new BenchmarkTreeRequests/cls/batch4-12         	  305084	       154.1 ns/op
+new BenchmarkTreeRequests/reg/batch4-12         	  145564	       313.9 ns/op
+new BenchmarkTreeRequests/cls/batch16-12        	  119106	       405.5 ns/op
+new BenchmarkTreeRequests/reg/batch16-12        	   83330	       575.7 ns/op
+new BenchmarkTreeRequests/cls/batch63-12        	   37266	      1300 ns/op
+new BenchmarkTreeRequests/reg/batch63-12        	   27694	      1736 ns/op
+new BenchmarkTreeRequests/cls/batch512-12       	    3873	     11314 ns/op
+new BenchmarkTreeRequests/reg/batch512-12       	    3614	     13621 ns/op
+new BenchmarkTreeRequests/cls/batch4096-12      	    1113	     45219 ns/op
+new BenchmarkTreeRequests/reg/batch4096-12      	     909	     52131 ns/op
+new BenchmarkForestNoisyMulticlass-12     	     540	    222906 ns/op	    6665 B/op	       5 allocs/op
+new BenchmarkTreeFit-12                   	      16	   6810359 ns/op
+new BenchmarkForestFit-12                 	       3	  45864750 ns/op
+new BenchmarkForestPredict-12             	    2821	     42371 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestRegressorPredict-12    	     630	    193916 ns/op	    6664 B/op	       5 allocs/op
+new BenchmarkForestPredictBatch/1-12      	  723200	       159.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/32-12     	   25136	      4809 ns/op	     320 B/op	       2 allocs/op
+new BenchmarkForestPredictBatch/800-12    	    2755	     43283 ns/op	    6664 B/op	       5 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    9996	      5991 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    4128	     14042 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     159	    373782 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     100	    521249 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      22	   2515042 ns/op	   33121 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      12	   4442413 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   45307	      1317 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   30658	      1976 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	     715	     83266 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	     553	    107532 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      81	    636626 ns/op	   32877 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      66	    886507 ns/op	   32851 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    4102	     14429 ns/op	     328 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    3642	     16411 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      68	    862979 ns/op	     832 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      81	    617647 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4703663 ns/op	   57461 B/op	      16 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4969000 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  135343	       415.9 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	   57378	      1070 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    2191	     26039 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    1156	     50995 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     240	    250399 ns/op	   32873 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     130	    458524 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    5274	     10642 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    1486	     39121 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      79	    684748 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      50	   1164201 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      12	   4752062 ns/op	   32876 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	       5	  11781275 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  234481	       247.7 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  144428	       422.3 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3856	     14944 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2734	     21798 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     320	    180357 ns/op	   32873 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     222	    270752 ns/op	   32849 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  111579	       531.1 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	   76146	       789.8 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1736	     33349 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1237	     48067 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     193	    311612 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     128	    467693 ns/op	   32850 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   46964	      1259 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	    4108	     14166 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	     772	     77173 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     100	    534891 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	      85	    613140 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      12	   4386438 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  135499	       443.6 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	    4046	     14606 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2349	     24806 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     100	    533445 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     240	    249497 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      12	   4404625 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  179684	       322.8 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	    4245	     14006 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3165	     17821 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     100	    534048 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     298	    203439 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      12	   4396757 ns/op	   32848 B/op	       3 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   25700	      2333 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   23528	      2509 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     470	    127070 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     409	    144685 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      56	    963844 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      44	   1242711 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   67585	       897.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   83629	       722.3 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1130	     52457 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1363	     43847 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     132	    453282 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     150	    397640 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   16209	      3755 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   21822	      2729 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     297	    200072 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     349	    169157 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      33	   1626691 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      38	   1431998 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  132122	       447.4 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  138476	       420.8 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    4288	     13734 ns/op	    1600 B/op	       3 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    3523	     16488 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     327	    178662 ns/op	  100752 B/op	      54 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     306	    193064 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	   17738	      3212 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    9654	      6056 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     276	    199570 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     157	    378480 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      36	   1609329 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      14	   3709292 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  204996	       288.6 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  149389	       406.8 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3480	     16677 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2494	     23869 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     307	    195947 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     225	    265593 ns/op	   32909 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  101695	       570.4 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	  119150	       512.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1677	     34426 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1965	     30369 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     193	    309448 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     195	    310282 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   66397	       903.4 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	   23718	      2479 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	    1153	     51819 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     392	    151469 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	     135	    439117 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      42	   1294431 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  140406	       412.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	   23710	      2464 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2460	     23643 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     393	    151317 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     249	    241609 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      42	   1293952 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  184342	       306.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	   24320	      2514 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    2985	     17831 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     348	    160003 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     303	    198601 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      43	   1291207 ns/op	   32904 B/op	       5 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   10171	      5885 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    3854	     14618 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     158	    375350 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     100	    524228 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      22	   2551773 ns/op	   33121 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      12	   4432306 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   44896	      1332 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   30302	      1992 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	     705	     83684 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	     552	    107811 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      82	    637592 ns/op	   32877 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      66	    880994 ns/op	   32850 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    4056	     15049 ns/op	     328 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    3492	     16600 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      67	    871118 ns/op	     832 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      81	    618224 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4696538 ns/op	   57458 B/op	      16 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4967365 ns/op	   32857 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  139492	       415.5 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	   57726	      1048 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    2209	     25956 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    1160	     51284 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     241	    250504 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     132	    454403 ns/op	   32849 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    5272	     10628 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    1477	     39195 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      78	    698121 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      50	   1165045 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      12	   4735104 ns/op	   32876 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	       5	  11699167 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  202964	       289.6 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  139755	       432.8 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3296	     17407 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2720	     21934 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     300	    201358 ns/op	   32875 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     216	    275923 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  105566	       561.6 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	   72586	       797.2 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1658	     35123 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1240	     47873 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     186	    323205 ns/op	   32875 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     128	    465207 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   47736	      1243 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	    4059	     14654 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	     787	     76352 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     100	    542017 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	      85	    605591 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      12	   4479184 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  133674	       453.0 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	    4214	     14083 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2274	     25606 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     100	    539239 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     236	    254949 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      12	   4444604 ns/op	   32857 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  188234	       305.7 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	    4105	     14365 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3285	     17912 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	      98	    537208 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     296	    204885 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      12	   4499469 ns/op	   32848 B/op	       3 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   26556	      2288 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   24790	      2352 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     470	    127705 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     406	    145159 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      56	    963920 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      44	   1249074 ns/op	   33026 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   66573	       893.2 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   83830	       720.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1147	     52381 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1369	     43784 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     133	    454029 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     148	    403733 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   16366	      3595 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   21405	      2794 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     298	    198631 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     349	    169225 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      33	   1603385 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      37	   1433404 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  130960	       453.3 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  138766	       421.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    4212	     13727 ns/op	    1600 B/op	       3 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    3501	     16507 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     327	    181931 ns/op	  100752 B/op	      54 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     310	    191717 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	   17842	      3203 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    9644	      6074 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     274	    199830 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     157	    379715 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      36	   1633410 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      13	   3889231 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  207060	       287.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  147699	       407.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3470	     16708 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2505	     23733 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     298	    199577 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     220	    269830 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  103957	       570.0 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	  119588	       509.6 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1700	     34471 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1969	     30407 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     183	    330851 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     193	    314302 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   67039	       896.2 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	   23810	      2474 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	    1142	     52055 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     391	    151747 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	     130	    454818 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      45	   1301298 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  143073	       410.7 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	   24381	      2436 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2449	     23707 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     392	    151347 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     243	    245835 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      42	   1301615 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  179340	       306.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	   23446	      2607 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3183	     17643 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     382	    152784 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     303	    198420 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      40	   1312547 ns/op	   32907 B/op	       5 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   10180	      5884 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    4058	     14404 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     159	    374143 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     100	    520740 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      22	   2523576 ns/op	   33116 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      12	   4302823 ns/op	   32857 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   45236	      1332 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   30183	      2016 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	     712	     83406 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	     553	    108081 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      85	    636791 ns/op	   32873 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      66	    884559 ns/op	   32850 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    4020	     14805 ns/op	     328 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    3615	     16401 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      67	    874854 ns/op	     832 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      82	    616391 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4697354 ns/op	   57461 B/op	      16 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      10	   5056138 ns/op	   32859 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  139257	       416.1 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	   57571	      1054 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    2265	     25859 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    1150	     51218 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     241	    250170 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     129	    462593 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    5247	     10666 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    1299	     44893 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      78	    688323 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      49	   1195597 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      12	   4766191 ns/op	   32873 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	       5	  11810092 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  235262	       249.1 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  143960	       424.6 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3837	     15000 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2748	     21737 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     319	    181607 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     219	    271886 ns/op	   32851 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	   99232	       591.5 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	   73108	       818.2 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1586	     37189 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1246	     47908 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     177	    336246 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     128	    466901 ns/op	   32852 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   46602	      1266 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	    3836	     14908 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	     754	     76139 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	      98	    535105 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	      84	    608796 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      12	   4416837 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  134858	       431.4 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	    4129	     14283 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2260	     25014 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     100	    534895 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     238	    250597 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      12	   4403990 ns/op	   32857 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  198289	       292.9 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	    4177	     14077 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3302	     17353 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     100	    534425 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     303	    198441 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      12	   4432267 ns/op	   32848 B/op	       3 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   25214	      2305 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   23444	      2474 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     475	    125645 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     409	    145110 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      56	    957470 ns/op	   32907 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      46	   1249223 ns/op	   32907 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   66693	       892.6 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   83272	       722.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1141	     52372 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1360	     43895 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     129	    457238 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     148	    401677 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   15806	      3647 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   21182	      2771 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     297	    198939 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     348	    170080 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      32	   1607887 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      37	   1444175 ns/op	   32907 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  133041	       447.6 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  141350	       421.2 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    4297	     13729 ns/op	    1600 B/op	       3 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    3573	     16465 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     327	    180861 ns/op	  100757 B/op	      54 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     310	    192459 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	   17680	      3213 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    9603	      6084 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     273	    200815 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     156	    380415 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      36	   1618963 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      14	   3691149 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  206887	       287.4 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  148844	       408.8 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3426	     16683 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2480	     23828 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     306	    195364 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     222	    268334 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  104383	       566.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	  117996	       509.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1695	     34563 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1953	     30498 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     194	    309043 ns/op	   32907 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     194	    312010 ns/op	   32909 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   66247	       894.3 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	   22435	      2635 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	    1153	     51709 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     392	    151612 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	     133	    446502 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      42	   1298176 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  140464	       407.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	   23958	      2464 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2444	     23675 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     393	    151582 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     252	    239816 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      42	   1296257 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  183422	       306.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	   23733	      2499 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3247	     17530 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     391	    151378 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     302	    197887 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      42	   1295506 ns/op	   32904 B/op	       5 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   10146	      5886 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    4068	     14019 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     158	    375097 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     100	    522784 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      22	   2522019 ns/op	   33121 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      12	   4333021 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   44684	      1334 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   30387	      1993 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	     708	     83780 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	     550	    108038 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      86	    641492 ns/op	   32876 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      64	    882081 ns/op	   32855 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    4042	     14737 ns/op	     328 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    3658	     15905 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      68	    864294 ns/op	     832 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      84	    614481 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4706184 ns/op	   57461 B/op	      16 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      10	   5006396 ns/op	   32859 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  135128	       422.2 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	   56990	      1077 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    2163	     26234 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    1154	     50743 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     241	    249423 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     129	    458775 ns/op	   32851 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    5270	     10649 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    1496	     38899 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      79	    686851 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      50	   1165214 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      12	   4781205 ns/op	   32877 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	       5	  11701658 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  236647	       247.9 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  143522	       422.3 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3886	     14992 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2302	     21982 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     320	    182376 ns/op	   32876 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     218	    273086 ns/op	   32849 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	   94228	       623.4 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	   72315	       828.6 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1518	     39174 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1244	     47958 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     174	    344613 ns/op	   32875 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     128	    468137 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   45643	      1244 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	    3924	     14802 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	     758	     76019 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     100	    542496 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	      84	    603484 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      12	   4516698 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  125900	       461.2 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	    4066	     14540 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2296	     26133 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     100	    542777 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     238	    250442 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      12	   4473792 ns/op	   32857 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  181831	       322.0 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	    4227	     13990 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    2850	     18326 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     100	    536388 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     300	    201996 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      12	   4648799 ns/op	   32857 B/op	       3 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   26253	      2272 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   24570	      2407 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     471	    126962 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     408	    145342 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      56	    958196 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      44	   1243540 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   66396	       895.0 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   83637	       722.7 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1147	     52670 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1363	     43860 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     129	    462097 ns/op	   32948 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     148	    399442 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   16574	      3526 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   19296	      3126 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     279	    204610 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     339	    171186 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      32	   1696264 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      40	   1445789 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  134461	       448.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  135157	       425.5 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    4299	     13709 ns/op	    1600 B/op	       3 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    3517	     16497 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     338	    180082 ns/op	  100750 B/op	      54 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     304	    197227 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	   17857	      3218 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    9633	      6115 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     274	    199519 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     157	    379589 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      36	   1633179 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      14	   3807693 ns/op	   32914 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  206220	       287.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  146863	       418.3 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3444	     16687 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2510	     24004 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     302	    195776 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     231	    261545 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  104214	       570.9 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	  119001	       509.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1690	     34546 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1944	     30924 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     169	    353817 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     186	    323169 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   66145	       900.7 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	   22659	      2519 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	    1131	     52584 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     388	    151982 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	     121	    492273 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      45	   1311894 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  143318	       408.8 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	   23624	      2480 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2499	     23772 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     387	    152099 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     241	    244091 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      42	   1308142 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  185865	       308.4 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	   22704	      2551 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3267	     17534 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     391	    151367 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     312	    192610 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      40	   1425748 ns/op	   32904 B/op	       5 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    9699	      6173 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	    3945	     14188 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     159	    374706 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     100	    518626 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      22	   2553640 ns/op	   33116 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      12	   4332163 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   45351	      1352 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   30262	      1991 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	     703	     83238 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	     550	    107780 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      85	    628163 ns/op	   32875 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	      66	    877072 ns/op	   32855 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    4023	     14541 ns/op	     328 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	    3664	     16047 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      68	    866715 ns/op	     832 B/op	       2 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	      96	    616476 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      12	   4707913 ns/op	   57460 B/op	      16 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      10	   5008162 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  137370	       419.0 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	   57321	      1064 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    2194	     25942 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    1165	     51053 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     241	    245344 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     132	    454282 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    5305	     10592 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    1482	     39222 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      79	    684928 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	      50	   1167587 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      12	   4760410 ns/op	   32884 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	       5	  12388867 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  235632	       248.4 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  140478	       424.3 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3842	     15026 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2745	     21744 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     318	    182256 ns/op	   32873 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     219	    272579 ns/op	   32850 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  110852	       539.7 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	   76651	       791.7 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1774	     33230 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1254	     47705 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     187	    318152 ns/op	   32874 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     128	    465992 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   47662	      1256 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	    4122	     14219 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	     770	     77305 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     100	    534355 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	      82	    631037 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      13	   4442990 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  134353	       443.4 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	    4016	     14628 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2376	     25191 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     100	    534378 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     238	    251083 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      12	   4510281 ns/op	   32848 B/op	       3 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  195288	       299.5 ns/op	       8 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	    3968	     15035 ns/op	      72 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3211	     17937 ns/op	     512 B/op	       1 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     100	    533939 ns/op	     576 B/op	       2 allocs/op
+old BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     303	    200463 ns/op	   32872 B/op	       4 allocs/op
+old BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      12	   4503170 ns/op	   32848 B/op	       3 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   24788	      2341 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch1-12         	   24082	      2389 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     468	    127052 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch64-12        	     410	    144750 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      56	    961539 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap1.5/batch4096-12      	      43	   1250256 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch1-12          	   67257	       885.7 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch1-12          	   83797	       721.2 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1129	     52535 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch64-12         	    1366	     43745 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     134	    443504 ns/op	   32948 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth4-c2-gap1.5/batch4096-12       	     152	    387854 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   16881	      3586 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch1-12        	   21037	      2785 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     295	    199262 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch64-12       	     346	    169718 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      32	   1609348 ns/op	   32909 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c40-gap1.5/batch4096-12     	      36	   1445839 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  133495	       446.0 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch1-12          	  139906	       422.3 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    4214	     14827 ns/op	    1600 B/op	       3 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch64-12         	    3147	     20086 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     306	    196545 ns/op	  100751 B/op	      54 allocs/op
+new BenchmarkForestRequests/reg/n4096-t10-depth-1-c2-gap1.5/batch4096-12       	     278	    216677 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch1-12        	   17702	      3356 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch1-12        	    9372	      6246 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     273	    200572 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch64-12       	     151	    393453 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      34	   1656726 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n40000-t100-depth-1-c2-gap1.5/batch4096-12     	      13	   3987817 ns/op	   32915 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch1-12          	  206652	       288.2 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch1-12          	  147696	       408.2 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch64-12         	    3488	     16700 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch64-12         	    2497	     23839 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     315	    190652 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth1-c2-gap1.5/batch4096-12       	     230	    262088 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch1-12          	  102910	       567.6 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch1-12          	  118236	       511.8 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1713	     34443 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch64-12         	    1957	     30419 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     196	    304283 ns/op	   32908 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth2-c2-gap1.5/batch4096-12       	     199	    301010 ns/op	   32906 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch1-12           	   66249	       893.7 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch1-12           	   23845	      2465 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch64-12          	    1150	     51913 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch64-12          	     391	    151250 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap4/batch4096-12        	     140	    425715 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap4/batch4096-12        	      40	   1291721 ns/op	   32905 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch1-12           	  143421	       406.7 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch1-12           	   24115	      2449 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch64-12          	    2467	     23665 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch64-12          	     393	    152028 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap6/batch4096-12        	     258	    236144 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap6/batch4096-12        	      42	   1293383 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch1-12          	  183597	       311.1 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch1-12          	   24192	      2451 ns/op	      72 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch64-12         	    3366	     17605 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch64-12         	     349	    159192 ns/op	     576 B/op	       2 allocs/op
+new BenchmarkForestRequests/cls/n4096-t100-depth-1-c2-gap12/batch4096-12       	     310	    195652 ns/op	   32904 B/op	       5 allocs/op
+new BenchmarkForestRequests/reg/n4096-t100-depth-1-c2-gap12/batch4096-12       	      43	   1291401 ns/op	   32905 B/op	       5 allocs/op

@@ -2,21 +2,50 @@ package classic
 
 import "slices"
 
-// Siblings occupy adjacent slots. A zero left index marks a leaf,
-// where the two remaining fields hold the class index and target mean.
+// walkBlock bounds how many descents advance together. Its scratch stays on the
+// stack, and the default forest of 100 trees fits in one block.
+const walkBlock = 128
+
+// Siblings occupy adjacent slots. An offset of zero marks a leaf, whose value
+// is its mean target or class index. A leaf keeps feature zero so that reading
+// its feature is valid for every row.
+//
+// Offsets are relative to the node itself, so trees can be concatenated without
+// rewriting them and only a single tree is subject to the 32-bit range. A tree
+// has fewer than 2n nodes for n training rows.
 type forestNode struct {
-	left  int
-	index int     // split feature or leaf class
-	value float64 // split threshold or leaf mean
+	value   float64 // split threshold, leaf mean or leaf class
+	left    uint32  // distance to the left child
+	feature uint32
 }
 
 type forestTree []forestNode
+
+// forest stores all trees back to back. Tree i starts at roots[i].
+type forest struct {
+	nodes forestTree
+	roots []int
+}
+
+func joinTrees(trees []forestTree) *forest {
+	size := 0
+	for _, t := range trees {
+		size += len(t)
+	}
+	f := &forest{nodes: make(forestTree, 0, size), roots: make([]int, len(trees))}
+	for i, t := range trees {
+		f.roots[i] = len(f.nodes)
+		f.nodes = append(f.nodes, t...)
+		trees[i] = nil
+	}
+	return f
+}
 
 func (b *cartBuilder) buildForestTree(n, d int) forestTree {
 	if !b.subsampled(d) {
 		// The all-feature path uses the same presort as a standalone tree.
 		b.initColumns(n, d)
-		return compactForest(b.build(0, n, 0))
+		return compactTree(b.build(0, n, 0), !b.regression)
 	}
 	b.initIdx(n)
 	defer b.release()
@@ -27,66 +56,159 @@ func (b *cartBuilder) buildForestTree(n, d int) forestTree {
 	return slices.Clone(sc.nodes)
 }
 
-func forestSize(node *cartNode) int {
-	if node.leaf {
-		return 1
-	}
-	return 1 + forestSize(node.left) + forestSize(node.right)
-}
-
-func compactForest(root *cartNode) forestTree {
-	t := make(forestTree, 1, forestSize(root))
-	t.put(0, root)
-	return t
-}
-
-func (t *forestTree) put(pos int, node *cartNode) {
-	if node.leaf {
-		(*t)[pos] = forestNode{index: node.predClass, value: node.value}
-		return
-	}
-	left := len(*t)
-	(*t)[pos] = forestNode{left, node.feature, node.threshold}
-	*t = append(*t, forestNode{}, forestNode{})
-	t.put(left, node.left)
-	t.put(left+1, node.right)
-}
-
-func (t forestTree) predict(row []float64) forestNode {
-	n := t[0]
-	for n.left != 0 {
-		n = t[n.next(row)]
+// at converts a child's absolute slot to an offset from the node's own slot.
+func (n forestNode) at(pos int) forestNode {
+	if n.left != 0 {
+		n.left -= uint32(pos)
 	}
 	return n
 }
 
-func (n forestNode) next(row []float64) int {
-	next := n.left + 1
-	if row[n.index] <= n.value {
-		next = n.left
+func treeSize(node *cartNode) int {
+	if node.leaf {
+		return 1
 	}
-	return next
+	return 1 + treeSize(node.left) + treeSize(node.right)
 }
 
-// Interleave four independent descents until the first leaf. Finish
-// deeper paths individually, without assuming that trees are balanced.
-func (t forestTree) four(rows [][]float64) (forestNode, forestNode, forestNode, forestNode) {
-	a, b, c, d := rows[0], rows[1], rows[2], rows[3]
-	p, q, r, s := t[0], t[0], t[0], t[0]
-	for p.left != 0 && q.left != 0 && r.left != 0 && s.left != 0 {
-		p, q, r, s = t[p.next(a)], t[q.next(b)], t[r.next(c)], t[s.next(d)]
+// compactTree stores class indices as leaf values when classify is set and
+// target means otherwise.
+func compactTree(root *cartNode, classify bool) forestTree {
+	t := make(forestTree, 1, treeSize(root))
+	t.put(0, root, classify)
+	return t
+}
+
+func (t *forestTree) put(pos int, node *cartNode, classify bool) {
+	if node.leaf {
+		(*t)[pos].value = node.value
+		if classify {
+			(*t)[pos].value = float64(node.predClass)
+		}
+		return
 	}
-	for p.left != 0 {
-		p = t[p.next(a)]
+	left := len(*t)
+	(*t)[pos] = forestNode{node.threshold, uint32(left - pos), uint32(node.feature)}
+	*t = append(*t, forestNode{}, forestNode{})
+	t.put(left, node.left, classify)
+	t.put(left+1, node.right, classify)
+}
+
+// predict returns the value of the leaf that row reaches.
+func (t forestTree) predict(row []float64) float64 {
+	p := 0
+	n := t[0]
+	for n.left != 0 {
+		left := p + int(n.left)
+		p = left + 1
+		if row[n.feature] <= n.value {
+			p = left
+		}
+		n = t[p]
 	}
-	for q.left != 0 {
-		q = t[q.next(b)]
+	return n.value
+}
+
+// leaves stores in out[i] the leaf that row reaches in the tree at roots[i].
+//
+// One descent is a chain of dependent loads. Advancing every unfinished tree by
+// one level per sweep lets those loads overlap. Finished trees are dropped by
+// not advancing the write position, which avoids an unpredictable branch for
+// each leaf. There may be at most walkBlock roots.
+func (t forestTree) leaves(roots []int, row []float64, out *[walkBlock]int) {
+	const mask = walkBlock - 1
+	var pos [walkBlock]int
+	var id [walkBlock]uint8
+	active := copy(pos[:], roots)
+	for i := range active {
+		id[i&mask] = uint8(i)
 	}
-	for r.left != 0 {
-		r = t[r.next(c)]
+	for active > 0 {
+		kept := 0
+		for i := range active {
+			p, tree := pos[i&mask], id[i&mask]
+			n := &t[p]
+			left := p + int(n.left)
+			next := left + 1
+			if row[n.feature] <= n.value {
+				next = left
+			}
+			out[tree&mask] = p
+			pos[kept&mask], id[kept&mask] = next, tree
+			advanced := kept + 1
+			if n.left == 0 {
+				advanced = kept
+			}
+			kept = advanced
+		}
+		active = kept
 	}
-	for s.left != 0 {
-		s = t[s.next(d)]
+}
+
+// leavesRows is the counterpart of leaves for many rows in the tree at root.
+// It reuses the cached tree, which matters once a forest outgrows the cache.
+// There may be at most walkBlock rows.
+func (t forestTree) leavesRows(root int, rows [][]float64, out *[walkBlock]int) {
+	const mask = walkBlock - 1
+	var pos [walkBlock]int
+	var id [walkBlock]uint8
+	active := min(len(rows), walkBlock)
+	for i := range active {
+		pos[i&mask], id[i&mask] = root, uint8(i)
 	}
-	return p, q, r, s
+	for active > 0 {
+		kept := 0
+		for i := range active {
+			p, r := pos[i&mask], id[i&mask]
+			n := &t[p]
+			left := p + int(n.left)
+			next := left + 1
+			if rows[r][n.feature] <= n.value {
+				next = left
+			}
+			out[r&mask] = p
+			pos[kept&mask], id[kept&mask] = next, r
+			advanced := kept + 1
+			if n.left == 0 {
+				advanced = kept
+			}
+			kept = advanced
+		}
+		active = kept
+	}
+}
+
+// acrossRows reports whether walking n rows through one tree at a time beats
+// walking one row through all trees. The wider side keeps more loads in flight.
+// From about 24 trees on, each row alone fills the core.
+func (f *forest) acrossRows(n int) bool { return len(f.roots) < min(n, 24) }
+
+// sum adds the leaf values of one row in ascending tree order.
+func (f *forest) sum(row []float64) float64 {
+	var leaf [walkBlock]int
+	var s float64
+	for roots := f.roots; len(roots) > 0; {
+		k := min(walkBlock, len(roots))
+		f.nodes.leaves(roots[:k], row, &leaf)
+		for _, p := range leaf[:k] {
+			s += f.nodes[p].value
+		}
+		roots = roots[k:]
+	}
+	return s
+}
+
+// sumRows adds each tree's leaf values to out in ascending tree order.
+func (f *forest) sumRows(rows [][]float64, out []float64) {
+	var leaf [walkBlock]int
+	for len(rows) > 0 {
+		k := min(walkBlock, len(rows))
+		for _, root := range f.roots {
+			f.nodes.leavesRows(root, rows[:k], &leaf)
+			for i, p := range leaf[:k] {
+				out[i] += f.nodes[p].value
+			}
+		}
+		rows, out = rows[k:], out[k:]
+	}
 }
