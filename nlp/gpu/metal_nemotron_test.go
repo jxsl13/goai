@@ -15,7 +15,8 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
-func TestMappedNemotronMetal(t *testing.T) {
+func mappedNemotronFixture(t *testing.T) *gguf.RawFileHandle {
+	t.Helper()
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
@@ -28,19 +29,23 @@ func TestMappedNemotronMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, tensors := nlp.NemotronToGGUF(model)
-	raw := mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.Q8_0 })
+	return mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.Q8_0 })
+}
+
+func TestMappedNemotronMetal(t *testing.T) {
+	raw := mappedNemotronFixture(t)
 	memory, err := ProfileGGUF(raw)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if memory.Batchable || memory.TrainedContext != 32 || memory.KVBytes(false) != int64(2*32*4*len(model.Blocks)) {
-		t.Fatalf("unexpected memory plan: %+v", memory)
 	}
 	cpu, err := nlp.QuantNemotronFromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cpu.Close()
+	if memory.Batchable || memory.TrainedContext != 32 || memory.KVBytes(false) != int64(2*32*4*len(cpu.Blocks)) {
+		t.Fatalf("unexpected memory plan: %+v", memory)
+	}
 	d, err := NewMetalFromGGUF(raw, 16)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +69,7 @@ func TestMappedNemotronMetal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != model.Config.Vocab {
+		if len(got) != cpu.Config.Vocab {
 			t.Fatalf("logit count %d", len(got))
 		}
 		var maxDelta float64

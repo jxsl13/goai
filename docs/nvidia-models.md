@@ -306,3 +306,57 @@ Mini also matched llama-server 10566 on all 104 IDs and strings.
 These checks cover sampled outputs. MPS and the direct kernels can
 round logits differently. Run the per-tile CPU comparison on M2 Pro
 with `go test ./backend/metal -run '^TestMappedBatchProjectionCacheTail$' -v`.
+
+### Single-slot Nemotron reuse
+
+The original transformer keeps a full KV history in its one Metal
+slot. The scheduler can rewind to a common prefix when the next
+prompt branches, even though the model cannot batch independent
+streams. It keeps IDs only for consumed rows, including generated
+tokens that were fed back into the decoder. On an exact repeat it
+runs the final token again for sampling. A different first token,
+an error or disabling reuse forces a fresh start.
+
+The scheduler also uses cache-only prefill for single-slot prompt
+chunks whose logits it would discard. That avoids the vocabulary
+projection and readback. The public `Prefill` method still returns
+a prediction. Recurrent and sliding-window models keep their own
+rules for when a prefix is valid.
+
+On M2 Pro, compare commit `3e712605b`, the revision and llama-server
+10566 with the Mini 4B file and server settings above. Leave prompt
+reuse enabled by default. Launch revision, baseline, llama-server,
+then reverse the order. Warm each process with 32 tokens and reuse
+disabled. Run each sequence twice per process. Report median
+milliseconds to first nonempty streamed text over four observations.
+Use the word-count IDs above and replace the final 32 tokens for
+the branch with tokens cycled from the capitals prompt, omitting
+its initial “The”. Run the original, its repeat, the branch, then
+the branch with `cache_prompt=false`. The last request is the
+cold control because servers may retain different prefixes between
+lengths. Confirm zero cached tokens there. On the repeat and branch
+the revision and llama-server reuse N−1 and N−32 rows respectively.
+The baseline reports zero for both.
+
+| Prompt tokens | Request | Baseline ms | Revised ms | llama-server ms |
+| --- | --- | ---: | ---: | ---: |
+| 320 | Repeat | 433.76 | 18.09 | 18.19 |
+| 320 | Branch | 431.75 | 67.87 | 61.56 |
+| 320 | Disabled | 432.51 | 412.49 | 393.56 |
+| 384 | Repeat | 511.83 | 18.55 | 18.64 |
+| 384 | Branch | 513.75 | 69.62 | 61.55 |
+| 384 | Disabled | 513.35 | 491.86 | 474.91 |
+| 512 | Repeat | 634.35 | 18.03 | 19.14 |
+| 512 | Branch | 634.25 | 71.52 | 62.17 |
+| 512 | Disabled | 632.46 | 605.27 | 625.70 |
+| 1024 | Repeat | 1272.91 | 18.61 | 19.39 |
+| 1024 | Branch | 1272.58 | 78.10 | 65.80 |
+| 1024 | Disabled | 1272.94 | 1225.21 | 1275.68 |
+
+All three servers returned the same completion text in this sweep.
+In a separate native token comparison, cached and fresh generation
+agreed on all 224 greedy IDs across the four lengths and suffixes
+of 0, 1, 7, 32, 63, 64 and 127 tokens. Matrix and single-row
+arithmetic can round differently. Check logits on the small fixture
+and the scheduler's cache-only contract with
+`go test ./nlp/gpu -run 'TestSingleMetalNemotronPromptBranch|TestSingleDecoderCacheOnlyPrefill'`.
