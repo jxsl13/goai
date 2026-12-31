@@ -188,6 +188,7 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
 		Ngram:                     cfg.ngram,
 		DisableContinuousBatching: cfg.noContinuousBatching,
+		PreferPrefillThroughput:   cfg.planning.profile == "throughput",
 	}
 	if plan.Admission.Adaptive && plan.Admission.retainedTPS == 0 && plan.Admission.MinStreamTPS > 0 {
 		config.TargetStep = time.Duration(min(float64(time.Hour), float64(time.Second)/plan.Admission.MinStreamTPS))

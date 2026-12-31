@@ -683,6 +683,12 @@ the completion routes. To print the plan as JSON and exit, run
   rate retains at least 98% of the single-stream rate at the shortest
   request’s context. `--min-stream-tps` replaces that relative target with
   an absolute per-stream rate.
+  With at least eight slots and a 512-row prefill budget, the
+  throughput profile can collect two passes of cold 65–128 token
+  prompts on dense Qwen3.5-9B MLX4. A lone request may wait up to
+  500 µs for peers. A confirmed burst can wait up to 3 ms from
+  the first arrival. This can delay the first client's response
+  while reducing the time until everyone has text.
 - In the other profiles `--min-stream-tps` (10 by default) also paces
   prompts. When long prompts keep the average decode step above that rate
   for longer than a short burst, every second step reads no prompt rows.

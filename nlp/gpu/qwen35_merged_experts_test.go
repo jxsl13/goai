@@ -1188,6 +1188,27 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 		}
 		cases = append(cases, []int{65, 128, 96, 112}, slices.Repeat([]int{65}, 7), slices.Repeat([]int{80}, 6), slices.Repeat([]int{96}, 5))
 	}
+	checkDensePromptGroups(t, b, cases, separateFrom)
+}
+
+// Check the two-pass admission window at a full first tile, with
+// a single remaining row per stream, and at the longest eligible prefix.
+func TestDenseMLXThroughputPeers(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_MLX_QWEN35_9B")
+	if path == "" || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro and GOAI_TEST_MLX_QWEN35_9B")
+	}
+	b := openQwen35MLXBatch(t, path, 16)
+	b.ConfigurePromptReplays(16*b.snapshotBytes(), true)
+	cases := [][]int{slices.Repeat([]int{65}, 16)}
+	for _, n := range []int{66, 72, 80, 96, 112, 128} {
+		cases = append(cases, slices.Repeat([]int{n}, 8))
+	}
+	checkDensePromptGroups(t, b, cases, 0)
+}
+
+func checkDensePromptGroups(t *testing.T, b *batchedMetalDecoder, cases [][]int, separateFrom int) {
+	t.Helper()
 	for round, lengths := range cases {
 		var groups [][]int32
 		var prompts, replays [][]int
@@ -1222,6 +1243,22 @@ func checkDensePromptPeers(t *testing.T, b *batchedMetalDecoder) {
 			for i, g := range groups {
 				last[i] = g[len(g)-1]
 				groups[i] = g[:len(g)-1]
+			}
+			// The throughput cases have equal prefix lengths and a
+			// stream count that divides the scheduler's first tile.
+			rows := 0
+			for _, g := range groups {
+				rows += len(g)
+			}
+			if rows > metalBatchTile {
+				first := make([][]int32, len(groups))
+				split := metalBatchTile / len(groups)
+				for i, g := range groups {
+					first[i], groups[i] = g[:split], g[split:]
+				}
+				if err := b.prefillBatchCache(active, first); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := b.prefillBatchCache(active, groups); err != nil {
 				t.Fatal(err)

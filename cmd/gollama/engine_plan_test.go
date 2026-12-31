@@ -191,3 +191,13 @@ func TestAdaptivePlanPacesPromptSteps(t *testing.T) {
 		}
 	}
 }
+
+func TestThroughputPrefillProfile(t *testing.T) {
+	for _, profile := range []string{"", "latency", "balanced", "throughput"} {
+		var cfg settings
+		cfg.planning.profile = profile
+		if got := plannedSchedulerConfig(cfg, Plan{}).PreferPrefillThroughput; got != (profile == "throughput") {
+			t.Errorf("profile %q set PreferPrefillThroughput to %t", profile, got)
+		}
+	}
+}

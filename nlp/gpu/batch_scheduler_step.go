@@ -436,13 +436,20 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 	collectPages := false
 	cachedRows := 0
 	if d.model.denseQwen35() && d.sampleRowLimit > 0 {
-		// A lone request after an idle period starts immediately. Collect
-		// peers only when a burst is queued or streams just ran together.
-		if first.pos != 0 || !first.batchPrompt() || len(s.waiting) == 1 && time.Since(lastShared) >= time.Second {
+		if first.pos != 0 || !first.batchPrompt() {
 			return
 		}
 		peers, rows := d.densePeerLimits(target, first.promptLen)
 		budget := min(s.cfg.TokenBudget, s.cfg.PrefillBatch)
+		// Two passes can spread independent prefixes across all streams
+		// before decoding starts. Require two full pages per prefix.
+		// Shorter groups changed a greedy continuation at 40 tokens.
+		twoPass := s.cfg.PreferPrefillThroughput && d.mlx4PromptPeers && target >= 8 &&
+			budget == metalBatchTile && first.promptLen > 2*metalKVPageTokens && first.promptLen <= d.densePromptLimit()
+		quiet := len(s.waiting) == 1 && time.Since(lastShared) >= time.Second
+		if quiet && !twoPass {
+			return
+		}
 		target = min(target, peers, budget/first.promptLen)
 		// Keep joint scoring separate from collection. A long prompt
 		// can share prefill even when its final row is scored later.
@@ -452,12 +459,16 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 		// scoring limit does not apply to a separately sampled prefix.
 		longer := (mappedQ4 || d.mlx4PromptPeers) && target >= 4 &&
 			first.promptLen > limit && first.promptLen <= d.densePromptLimit()
-		if longer && first.reusePrompt && len(s.waiting) < target {
+		if longer && first.reusePrompt && (twoPass || len(s.waiting) < target) {
 			// Estimate only the work that remains after restoring state.
 			// As in admission, let submitters append during the lookup.
 			s.mu.Unlock()
 			cached := d.queuePrefix(first)
 			s.mu.Lock()
+			twoPass = twoPass && cached == 0
+			if quiet && !twoPass {
+				return
+			}
 			longer = first.promptLen-cached > limit
 		}
 		if longer {
@@ -470,7 +481,12 @@ func (s *BatchScheduler) waitForPromptPeers(lastShared time.Time, sharedPage boo
 		} else if target > 8 && mappedQ4 && first.promptLen <= rows/9 {
 			rows = denseBurstRows
 		}
-		target = min(target, rows/first.promptLen)
+		if twoPass {
+			// Each prefix leaves one input row for sampling.
+			target = min(len(d.slots), peers, 2*budget/(first.promptLen-1))
+		} else {
+			target = min(target, rows/first.promptLen)
+		}
 		if rows == metalBatchTile || target > 8 && (first.promptLen <= 9 || rows == denseBurstRows) {
 			window = 3 * time.Millisecond
 		}

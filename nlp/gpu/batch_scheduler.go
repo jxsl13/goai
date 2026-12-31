@@ -25,6 +25,11 @@ type BatchSchedulerConfig struct {
 	TokenBudget int
 	// PrefillBatch limits prompt-only iterations. Zero uses TokenBudget.
 	PrefillBatch int
+	// PreferPrefillThroughput lets an idle Metal scheduler collect up to
+	// two passes of short dense Qwen3.5 MLX4 prompts. This can delay the
+	// first response while reducing the time to serve the whole burst.
+	// Each pass still respects PrefillBatch and TokenBudget.
+	PreferPrefillThroughput bool
 	// SoloPrefillBatch optionally lowers the prompt chunk size when only
 	// one request is running. Zero keeps PrefillBatch. MergedPrefill may
 	// still group several chunks while preserving their projection widths.

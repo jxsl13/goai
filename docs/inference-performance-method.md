@@ -2130,6 +2130,12 @@ Compare complete output and response time in both cases.
      that the repeat leaves the branch usable. Then evict its
      page and require a miss even if the state still exists.
      [Parking short headers in idle slots](perf-notes-omlx.md#parking-short-headers-in-idle-slots).
+204. Measure the first and last clients to receive text in
+     each synchronized burst, plus the time until all finish.
+     Count the rows actually processed before sampling and test
+     on each side of the pass boundary. Keep a throughput win
+     that delays early clients behind the throughput profile.
+     [Collecting two passes of cold dense prompts](perf-notes-omlx.md#collecting-two-passes-of-cold-dense-prompts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

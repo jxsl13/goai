@@ -7352,3 +7352,115 @@ four trials per family. Hits combine the four families.
 All 96 paired original responses matched and all 192 exact
 repeats restored the expected counts and text. The gains
 depend on repeated branches and available idle slots.
+
+## Collecting two passes of cold dense prompts
+
+The parent `31f901959` estimated the number of equal prompts
+in one pass using their entire length. For eight 65-token
+requests the scheduler could stop collecting at seven.
+Each request actually uses 64 prefix rows before the separate
+sampling step. All eight prefixes fit in one 512-row pass.
+At longer lengths, collecting the remaining clients before
+decode starts lets the scheduler spread two prompt passes
+across a burst. Late prompts otherwise compete with active
+decode for much smaller chunks.
+
+The initial screen widened collection for lengths 33–128.
+At 16 clients and 56 tokens, the last client received text in
+2230 ms instead of 3036 ms. The earliest client waited 2229 ms
+instead of 1376 ms. At 40 tokens, one response differed and
+independent float32 MLX-LM agreed with the parent. Keep the
+existing collection policy below two complete prefix pages
+and enable the wider window only for `--profile throughput`.
+The balanced and latency profiles keep the old behavior.
+
+For dense MLX4 on the measured Metal path, require at least
+eight slots, a 512-row budget and an initial prompt of 65–128
+tokens without a known prefix hit. Collect up to the smaller
+of 16, the slot count and `floor(1024 / (prompt length - 1))`.
+This estimates the number of peers. The scheduler still enforces
+the configured token limit independently in each pass. Give the
+first two clients up to 500 µs to find peers and extend to 3 ms
+when a third arrives. Both deadlines start at first submission.
+
+### Cold comparison protocol
+
+Use the M2 Pro with 19 GPU cores and Go 1.27.5. Serve the
+same Qwen3.5-9B-4bit directory in both GoAI builds and native
+oMLX 0.8.9. GoAI uses `--profile throughput --no-mmproj
+--calibrate off --spec-type none -np 8`. oMLX uses its VLM
+engine with `--max-concurrent-requests 8 --no-cache`. Verify
+token IDs with oMLX before timing. Require an explicit zero
+cached-token count, the requested prompt length and eight
+generated tokens in each streamed completion. Use greedy
+decoding, repetition penalty one and ignore EOS.
+
+Take the first eight [place names](#natural-prompts-through-33-tokens)
+and extend the [airport question](#eight-client-natural-prompts)
+after “year” with “and how often do the trains go to the
+central station by the town square each day and which stations
+are the best to travel to the city by train in the morning and
+when can visitors get tickets for the train and what is the best
+place to stay for a week if you have never been there before in
+your life”. Warm with the first 128 tokens of the Paris question.
+Synchronize clients at a barrier. Sweep 64, 65, 66, 72, 80, 96,
+112 and 128 tokens twice per process. Run parent, revision,
+oMLX, oMLX, revision, parent. Measure from earliest submission
+to the first and last clients' first nonempty text and to the
+last text event of the entire burst.
+
+### Burst latency and correctness
+
+Exclude the unchanged 64-token control. Each value is the
+median of 28 bursts per server in milliseconds. Use the same
+weights with MLX-LM in float32 for independent greedy decoding,
+one request at a time with a fresh prompt cache. Compare the
+hash of the full decoded text, including leading whitespace.
+
+| Server | First client | Everyone has text | All finished | Exact reference texts |
+| --- | ---: | ---: | ---: | ---: |
+| GoAI parent | 1326.14 | 1940.38 | 2188.59 | 221/224 |
+| GoAI throughput | 1609.54 | 1611.24 | 1935.66 | 221/224 |
+| oMLX | 465.03 | 3819.67 | 4136.56 | 0/224 |
+
+oMLX delivered the earliest text fastest. GoAI throughput
+reduced the wait for the last client by 17% versus the parent.
+At 96 tokens the last client's median fell from 2445 to
+1917 ms while the first client's median rose from 1327 to
+1917 ms. The throughput policy favors the whole group.
+The 64-token control varied from 1285 to 1418 ms for the
+last client across builds. The first burst can split when
+only one request arrives before the scheduler wakes.
+
+Removing one leading space from the reference accounted
+for 161 oMLX differences. Another 63 differed further. The
+servers use different model engines and return different
+text, so timings cover the complete serving configurations.
+The parent differed from the reference twice at 80 tokens
+and once at 112. The revision differed three times at 80.
+Both returned both variants on the same 80-token prompt.
+
+### Sixteen clients
+
+Use the first 16 place names. Run revision, parent, parent,
+revision with 16 slots and two sweeps of 40, 64 and 65 tokens
+per process. The 65-token burst fills exactly two prefix
+passes. Four trials per build yielded these medians in ms.
+
+| Build | First client | Everyone has text | All finished |
+| --- | ---: | ---: | ---: |
+| Parent | 1225.19 | 3100.92 | 3461.82 |
+| Throughput | 2561.73 | 2582.05 | 3089.00 |
+
+One revised burst took 3287 ms until everyone had text.
+The window cannot guarantee simultaneous arrival. All 64
+responses at 65 tokens matched the reference on each build.
+At the unchanged 40- and 64-token controls, last-client
+medians moved from 2092 to 2201 and 3103 to 3188 ms.
+Both builds differed from the reference once at 40 tokens
+on the same prompt and agreed on every 64-token response.
+
+```sh
+go test -race ./nlp/gpu -run '^TestDenseThroughputWindow$' -count=10
+GOAI_TEST_MLX_QWEN35_9B="$MLX" go test ./nlp/gpu -run '^TestDenseMLXThroughputPeers$' -count=1 -v
+```
