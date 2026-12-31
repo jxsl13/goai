@@ -1615,6 +1615,13 @@ matched for all 21 fixtures across four scikit-learn modes. The sparse
 Manhattan filter traded extra index storage for faster fits.
 [Radius filters, controls and reproduction](internal/benchcompare/leadership/evidence/m2-radius-20261231/README.md).
 
+Exact binary DBSCAN reduced a single-worker 2048×512 Manhattan fit
+on M2 Pro from 216.19 to 1.20 ms. A separate comparison took 1.16 ms
+in GoAI and 7.51 ms using FAISS range search with scikit-learn cluster
+expansion. Labels and core indices matched on eight binary workloads
+at both worker limits.
+[Binary radius search, controls and external measurements](internal/benchcompare/leadership/evidence/m2-dbscan-bits-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6

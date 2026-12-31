@@ -14,7 +14,7 @@ import (
 // counts and their square roots have identical rank and tie order.
 const binaryMaxFeatures = 4096
 
-func newBinaryKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+func packBinaryRows(x [][]float64) []uint64 {
 	n, d := len(x), len(x[0])
 	if n < 128 || d < 32 || d > binaryMaxFeatures {
 		return nil
@@ -49,6 +49,16 @@ func newBinaryKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 	if invalid.Load() {
 		return nil
 	}
+	return codes
+}
+
+func newBinaryKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+	codes := packBinaryRows(x)
+	if codes == nil {
+		return nil
+	}
+	n, d := len(x), len(x[0])
+	words := len(codes) / n
 	// A later continuous query must still use the original metric.
 	fallback := sync.OnceValue(func() knnSearch { return newMetricKNNSearch(x, cfg).search })
 	return func(q []float64, s *knnScratch) []neighbour {

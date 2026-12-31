@@ -279,6 +279,9 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 	n := len(x)
 	eps2 := m.cfg.eps * m.cfg.eps
 	d := len(x[0])
+	if d >= 32 && m.fitBinary(x, labels, eps2) {
+		return
+	}
 	if n >= 256 && d == 2 {
 		if grid := newPlaneGrid(x, m.cfg.eps); grid != nil {
 			grid.fit(x, m, labels, eps2)

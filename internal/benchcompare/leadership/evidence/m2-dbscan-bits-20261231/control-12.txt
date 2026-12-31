@@ -1,0 +1,108 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/noise-12         	     291	    411571 ns/op	  261853 B/op	      80 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      97	   1554791 ns/op	 1504011 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      98	   1072140 ns/op	  266730 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      50	   2303255 ns/op	 8617660 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      30	   3973061 ns/op	  271933 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	     156	    775404 ns/op	  310555 B/op	      73 allocs/op
+BenchmarkBinaryKNN/dense/fit-12          	    1144	    101190 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12      	     510	    234071 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12         	     693	    157484 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12     	     607	    197292 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12           	     709	    152831 ns/op	  278925 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12       	     644	    182193 ns/op	    1162 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/noise-12         	     284	    410742 ns/op	  261827 B/op	      80 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      91	   1548981 ns/op	 1503826 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      96	   1068368 ns/op	  266769 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      50	   2349564 ns/op	 8617829 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      30	   4023301 ns/op	  271909 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	     156	    767123 ns/op	  310555 B/op	      73 allocs/op
+BenchmarkBinaryKNN/dense/fit-12          	    1134	    100118 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12      	     505	    234903 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12         	     693	    156922 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12     	     610	    196367 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12           	     706	    151137 ns/op	  278926 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12       	     643	    183586 ns/op	    1162 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/noise-12         	     284	    417741 ns/op	  261854 B/op	      80 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      93	   1556680 ns/op	 1503873 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      98	   1057139 ns/op	  266739 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      49	   2415464 ns/op	 8617658 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      28	   3972057 ns/op	  271967 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	     154	    776206 ns/op	  310556 B/op	      73 allocs/op
+BenchmarkBinaryKNN/dense/fit-12          	    1144	    100683 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12      	     504	    236037 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12         	     692	    157795 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12     	     608	    196459 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12           	     717	    151426 ns/op	  278925 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12       	     650	    181006 ns/op	    1162 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/noise-12         	     291	    417322 ns/op	  261750 B/op	      80 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      88	   1582673 ns/op	 1504195 B/op	     178 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	     100	   1064676 ns/op	  266800 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      51	   2296277 ns/op	 8617656 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      30	   3975668 ns/op	  271917 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	     153	    778661 ns/op	  310553 B/op	      73 allocs/op
+BenchmarkBinaryKNN/dense/fit-12          	    1160	    101162 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12      	     508	    234215 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12         	     687	    158164 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12     	     610	    196114 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12           	     685	    154983 ns/op	  278925 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12       	     650	    182102 ns/op	    1162 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/noise-12         	     288	    412120 ns/op	  261853 B/op	      80 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      88	   1521687 ns/op	 1503941 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      98	   1067230 ns/op	  266743 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      44	   2334439 ns/op	 8617658 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      30	   4000278 ns/op	  271946 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	     158	    755248 ns/op	  310554 B/op	      73 allocs/op
+BenchmarkBinaryKNN/dense/fit-12          	    1162	    101539 ns/op	  164237 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12      	     504	    234726 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12         	     687	    156908 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12     	     606	    196927 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12           	     694	    153639 ns/op	  278926 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12       	     644	    184969 ns/op	    1162 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/noise-12         	     285	    419218 ns/op	  261782 B/op	      80 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      84	   1553973 ns/op	 1503897 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	     100	   1061807 ns/op	  266750 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      50	   2345838 ns/op	 8617698 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      30	   3953396 ns/op	  272101 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	     157	    777641 ns/op	  310554 B/op	      73 allocs/op
+BenchmarkBinaryKNN/dense/fit-12          	    1136	    101201 ns/op	  164238 B/op	      10 allocs/op
+BenchmarkBinaryKNN/dense/predict-12      	     501	    235700 ns/op	    2189 B/op	       4 allocs/op
+BenchmarkBinaryKNN/sparse/fit-12         	     688	    157644 ns/op	  295309 B/op	      10 allocs/op
+BenchmarkBinaryKNN/sparse/predict-12     	     612	    192538 ns/op	    1164 B/op	       4 allocs/op
+BenchmarkBinaryKNN/wide/fit-12           	     685	    150685 ns/op	  278924 B/op	      10 allocs/op
+BenchmarkBinaryKNN/wide/predict-12       	     650	    184236 ns/op	    1162 B/op	       4 allocs/op
+PASS

@@ -1,0 +1,84 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryDBSCAN/duplicates         	      12	  13429372 ns/op	  630696 B/op	      29 allocs/op
+BenchmarkBinaryDBSCAN/flags              	      34	   4739663 ns/op	  661352 B/op	      35 allocs/op
+BenchmarkBinaryDBSCAN/patches            	      12	  13023615 ns/op	  652896 B/op	      32 allocs/op
+BenchmarkBinaryDBSCAN/wide               	       1	 213650500 ns/op	 1444592 B/op	     542 allocs/op
+BenchmarkBinaryDBSCAN/noise              	       1	 260891834 ns/op	  647488 B/op	     526 allocs/op
+BenchmarkBinaryDBSCAN/dense              	      20	   8051600 ns/op	  111448 B/op	     280 allocs/op
+BenchmarkBinaryDBSCAN/broad              	      13	  12470660 ns/op	  598497 B/op	      33 allocs/op
+BenchmarkBinaryDBSCAN/skew               	      10	  14624625 ns/op	 1172328 B/op	      44 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryDBSCAN/duplicates         	    1524	    105518 ns/op	   83188 B/op	     148 allocs/op
+BenchmarkBinaryDBSCAN/flags              	     453	    367281 ns/op	  224880 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/patches            	     249	    668425 ns/op	  366704 B/op	      21 allocs/op
+BenchmarkBinaryDBSCAN/wide               	     142	   1165898 ns/op	  412272 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/noise              	     458	    355189 ns/op	  305524 B/op	      16 allocs/op
+BenchmarkBinaryDBSCAN/dense              	     368	    455519 ns/op	   27520 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/broad              	      84	   1981038 ns/op	  233344 B/op	      19 allocs/op
+BenchmarkBinaryDBSCAN/skew               	      56	   2985871 ns/op	  366720 B/op	      24 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryDBSCAN/duplicates         	    1533	    105720 ns/op	   83188 B/op	     148 allocs/op
+BenchmarkBinaryDBSCAN/flags              	     453	    367204 ns/op	  224880 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/patches            	     250	    674696 ns/op	  366704 B/op	      21 allocs/op
+BenchmarkBinaryDBSCAN/wide               	     136	   1202380 ns/op	  412272 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/noise              	     456	    359645 ns/op	  305524 B/op	      16 allocs/op
+BenchmarkBinaryDBSCAN/dense              	     366	    456298 ns/op	   27520 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/broad              	      82	   1999158 ns/op	  233344 B/op	      19 allocs/op
+BenchmarkBinaryDBSCAN/skew               	      55	   3142762 ns/op	  366720 B/op	      24 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryDBSCAN/duplicates         	      12	  13700358 ns/op	  630696 B/op	      29 allocs/op
+BenchmarkBinaryDBSCAN/flags              	      33	   4888910 ns/op	  661352 B/op	      35 allocs/op
+BenchmarkBinaryDBSCAN/patches            	      12	  13472781 ns/op	  652896 B/op	      32 allocs/op
+BenchmarkBinaryDBSCAN/wide               	       1	 216185250 ns/op	 1444592 B/op	     542 allocs/op
+BenchmarkBinaryDBSCAN/noise              	       1	 264077042 ns/op	  647488 B/op	     526 allocs/op
+BenchmarkBinaryDBSCAN/dense              	      20	   8247348 ns/op	  111448 B/op	     280 allocs/op
+BenchmarkBinaryDBSCAN/broad              	      13	  12582083 ns/op	  598497 B/op	      33 allocs/op
+BenchmarkBinaryDBSCAN/skew               	      10	  14860488 ns/op	 1172328 B/op	      44 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryDBSCAN/duplicates         	      12	  13569132 ns/op	  630696 B/op	      29 allocs/op
+BenchmarkBinaryDBSCAN/flags              	      34	   4758969 ns/op	  661352 B/op	      35 allocs/op
+BenchmarkBinaryDBSCAN/patches            	      12	  13170611 ns/op	  652896 B/op	      32 allocs/op
+BenchmarkBinaryDBSCAN/wide               	       1	 220375917 ns/op	 1444592 B/op	     542 allocs/op
+BenchmarkBinaryDBSCAN/noise              	       1	 273574667 ns/op	  647488 B/op	     526 allocs/op
+BenchmarkBinaryDBSCAN/dense              	      19	   8413430 ns/op	  111448 B/op	     280 allocs/op
+BenchmarkBinaryDBSCAN/broad              	      12	  13041465 ns/op	  598497 B/op	      33 allocs/op
+BenchmarkBinaryDBSCAN/skew               	      10	  14951750 ns/op	 1172328 B/op	      44 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBinaryDBSCAN/duplicates         	    1506	    110770 ns/op	   83188 B/op	     148 allocs/op
+BenchmarkBinaryDBSCAN/flags              	     427	    387547 ns/op	  224880 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/patches            	     235	    715118 ns/op	  366704 B/op	      21 allocs/op
+BenchmarkBinaryDBSCAN/wide               	     135	   1226344 ns/op	  412272 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/noise              	     433	    369084 ns/op	  305524 B/op	      16 allocs/op
+BenchmarkBinaryDBSCAN/dense              	     360	    464392 ns/op	   27520 B/op	      23 allocs/op
+BenchmarkBinaryDBSCAN/broad              	      82	   2101655 ns/op	  233344 B/op	      19 allocs/op
+BenchmarkBinaryDBSCAN/skew               	      54	   3134070 ns/op	  366720 B/op	      24 allocs/op
+PASS
