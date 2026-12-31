@@ -19,3 +19,5 @@ func (f *LU) forwardTiles(_ []float64, _, _, _ int) int { return 0 }
 func (f *LU) factorPanel(start, end int, _ []float64) bool {
 	return f.panelRows(start, end)
 }
+
+func luSwapPrefix(_, _ []float64) int { return 0 }

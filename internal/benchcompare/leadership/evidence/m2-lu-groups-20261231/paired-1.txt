@@ -1,0 +1,170 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3034	     45064 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	      99	   1403522 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      40	   3426096 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      44	   3332213 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   35712	      4168 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1262	    112291 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      43	   3403782 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      14	   9356988 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     291	    489147 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     620	    225647 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1204	    110204 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3062	     42873 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	     100	   1319925 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      43	   3234047 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      44	   3108098 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   37381	      3928 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1431	    104173 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      45	   3159907 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      15	   9280536 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     302	    463959 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     699	    203815 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1154	    117897 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3013	     43227 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	     100	   1313467 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      44	   3246882 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      44	   3199799 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   35948	      3972 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1428	    103448 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      42	   3205835 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      15	   9303975 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     307	    459484 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     661	    210246 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1225	    110730 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    2997	     43446 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	     100	   1413838 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      42	   3378692 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      43	   3328172 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   34324	      4169 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1286	    111203 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      43	   3347103 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      14	   9555089 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     284	    496224 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     603	    228314 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1288	    114058 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    2965	     44795 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	      99	   1405651 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      43	   3382182 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      43	   3325354 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   35366	      4210 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1224	    115841 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      43	   3371174 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      14	   9701107 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     280	    501476 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     601	    229077 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1240	    112401 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3090	     42955 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	     100	   1376541 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      44	   3262695 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      44	   3222609 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   35835	      3998 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1377	    103479 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      42	   3210963 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      15	   9142247 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     301	    458064 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     644	    212627 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1146	    115756 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3019	     43549 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	     100	   1335019 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      43	   3324690 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      44	   3258706 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   34982	      4084 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1339	    105538 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      44	   3208324 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      14	   9386199 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     307	    465175 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     657	    211466 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1154	    117501 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3127	     43879 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	      97	   1410201 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      42	   3426357 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      43	   3371225 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   34891	      4155 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1275	    112309 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      39	   3391487 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      14	   9965685 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     285	    500114 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     583	    236980 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1215	    110654 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3018	     44333 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	      98	   1431075 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      42	   3454936 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      43	   3360795 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   34831	      4096 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1287	    111030 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      44	   3371388 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      14	   9591155 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     283	    502855 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     637	    226371 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1196	    112423 ns/op	 2105440 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkLUWorkload/pair/factor         	    3126	     43289 ns/op	   76176 B/op	      25 allocs/op
+BenchmarkLUWorkload/triple/factor       	     100	   1340591 ns/op	 1284192 B/op	      50 allocs/op
+BenchmarkLUWorkload/tail/factor         	      43	   3300578 ns/op	 2261680 B/op	      64 allocs/op
+BenchmarkLUWorkload/block/factor        	      45	   3197619 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/small/factor        	   35274	      4099 ns/op	    8976 B/op	       9 allocs/op
+BenchmarkLUWorkload/odd/factor          	    1345	    105502 ns/op	  183344 B/op	      30 allocs/op
+BenchmarkLUWorkload/dense/factor        	      42	   3207249 ns/op	 2236192 B/op	      62 allocs/op
+BenchmarkLUWorkload/large/factor        	      15	   9111828 ns/op	 4926624 B/op	      86 allocs/op
+BenchmarkLUWorkload/many/factor         	     304	    462993 ns/op	  594336 B/op	      38 allocs/op
+BenchmarkLUWorkload/band/factor         	     652	    209136 ns/op	 2105440 B/op	       4 allocs/op
+BenchmarkLUWorkload/diagonal/factor     	    1212	    115856 ns/op	 2105440 B/op	       4 allocs/op
+PASS

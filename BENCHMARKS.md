@@ -1396,6 +1396,13 @@ and 257 µs in SciPy. Packing the panel requires 192 KiB of scratch
 for this matrix.
 [LU benchmarks, allocation tradeoffs and accuracy](internal/benchcompare/leadership/evidence/m2-lu-tiles-20261231/README.md).
 
+Grouping eight pivots inside each ARM64 panel and vectorizing row
+swaps reduced 768×768 factorization from 5.199 to 4.542 ms on M2 Pro
+with 12 workers. SciPy led in a separate run at 2.519 ms versus
+4.837 ms for GoAI. All 11 exported solutions and inverses matched
+the prior build byte for byte at one and 12 workers.
+[Grouped LU timings and reproduction](internal/benchcompare/leadership/evidence/m2-lu-groups-20261231/README.md).
+
 ### Symmetric eigenpairs
 
 On M2 Pro at a 12-worker limit, full eigendecomposition of a 512×512
