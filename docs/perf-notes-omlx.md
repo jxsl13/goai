@@ -6678,3 +6678,113 @@ tokens. The 16-client cases require more than one 512-row pass.
 Of 1380 paired texts including controls, 1379 matched. The
 difference was client three of cold burst 23 at 48 input tokens.
 Both revisions and the second parent matched float32 MLX-LM.
+
+## Live MLX4 scoring
+
+At `6f108b58e`, a short Qwen3.5-9B-4bit request arriving
+during generation waited for a second pass to score its
+last row. On M2 Pro, include that row if one decode token
+and the entire incoming suffix fit in eight rows. Use the
+existing measured dense MLX4 policy. Leave other formats,
+multiple active streams and previously split prompts alone.
+
+The active slot advances once. Only the new prompt can
+publish a replay. Exclude the live row from the prefix
+scan, then include both sampling rows after the snapshot.
+A zero-length span is invalid. Under snapshot pressure,
+the incoming request can use an idle slot without reserving
+space for a second replay. If no page is available, retain
+the normal buffer recycling policy.
+
+### Compare the servers
+
+Use Go 1.27.5 on a 19-core M2 Pro and the same Qwen3.5-9B
+MLX4 directory on all servers. Disable prompt caching,
+speculation and calibration on GoAI. Use 16 slots and
+16384 unified KV tokens with 2048 per slot. Run oMLX
+0.8.9 with 16 concurrent requests and caching disabled.
+oMLX selected its VLM engine. GoAI disabled the projector.
+Use greedy streaming completions, repetition penalty one
+and EOS ignored.
+
+Take the first eight tokens of each of the
+[natural prompts](#natural-prompts-through-33-tokens).
+Use the same 16 place names in order. Verify every prefix
+of length 2–8 against oMLX tokenization. Warm with the
+eight-token Paris input and four outputs. Start an
+eight-token prompt requesting ten outputs. Upon its
+first text, submit a second request for four outputs.
+Sweep lengths 2 through 8 twice. For trial r starting at
+one, the live client uses place index r modulo 16 and
+the new request uses (r + 8) modulo 16, indexed from zero.
+
+Run parent, revision, oMLX, oMLX, revision, parent in
+separate processes. Exclude the eight-token control from
+the medians. Time from submission of the second request.
+For each trial take the largest gap between nonempty text
+events on the live stream overlapping the new client's
+wait. Median milliseconds across 24 trials per server follow.
+
+| Server | Incoming first text | Both finished | Live gap |
+| --- | ---: | ---: | ---: |
+| GoAI parent | 104.59 | 289.54 | 42.23 |
+| GoAI revision | 71.69 | 287.13 | 42.79 |
+| oMLX | 296.61 | 404.35 | 152.08 |
+
+The revision saved 31% on incoming first text and added
+0.56 ms to the median gap. At eight input tokens the
+parent and revision took 106.84 and 105.37 ms to first
+text. This comparison covers a short overlap with the
+specified server configurations.
+
+Generate both continuations independently with FP32
+MLX-LM on the same weights. Include controls. Each GoAI
+build matched all 56 reference texts. oMLX matched four
+exactly. Removing leading spaces from the reference
+accounted for all 52 remaining differences.
+
+### Automatic calibration and replay
+
+Repeat the [live stream protocol](perf-notes-calibration.md#scoring-beside-a-live-stream)
+on Qwen3.5-9B-4bit with the same active and incoming
+output counts. Sweep 2–8 tokens twice for each prefix
+length, revision then parent, with fresh automatic
+calibration. Both selected 16 slots, 512 prompt rows,
+31 mixed rows and F16 KV.
+
+| Cached tokens | Server | Incoming first text | Both finished | Live gap |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | Parent | 103.53 | 285.19 | 42.36 |
+| 0 | Revision | 69.94 | 279.11 | 42.81 |
+| 128 | Parent | 107.02 | 289.19 | 43.34 |
+| 128 | Revision | 73.23 | 282.66 | 46.17 |
+
+Medians cover 12 trials per cell in milliseconds. The
+cached case saved 33.79 ms for the new request and added
+2.83 ms to the median live gap. All 56 paired response
+texts matched, including controls.
+
+For a separate fixed-capacity check enable caching and
+repeat the incoming request and then the original stream
+after each pair finishes. Sweep 2–8 tokens once per prefix
+length. Run once with a single initial prime and once
+with the 128-token header primed before each extension.
+Across both builds and sweeps all 112 exact repeats
+restored the prompt through its penultimate row and
+reproduced the original response text.
+
+An exact repeat does not establish that the earlier
+header is still reusable. With just one prime, both
+builds restored 128 tokens on the first extension and
+zero on the next six. Re-priming restored every header.
+The mixed scoring change leaves that eviction issue open.
+
+Check the live and incoming predictions, the next live
+row and the restored incoming sequence against the
+previous schedule. All 51 distribution comparisons kept
+the top token. Maximum total variation was 0.000497.
+
+```sh
+go test -race ./nlp/gpu -run '^TestLive(MLXReplay|DensePromptPlan)' -count=10
+GOAI_TEST_MLX_QWEN35_9B="$MODEL" go test ./nlp/gpu -run '^TestLiveMLXPromptScores$' -count=1 -v
+```
