@@ -36,7 +36,7 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 	cols := cpuPlan(h)
 	// Keep large images row-major for the four-column pass. Short
 	// axes and Bluestein convolutions use less scratch one at a time.
-	blocked := h >= 256 && h <= 4096 && half >= 128 && cols.chirp == nil
+	blocked := h >= 64 && h <= 4096 && half >= 32 && cols.chirp == nil
 	// Pad transposed columns to avoid mapping all stores to the same cache sets.
 	pitch := h
 	if !blocked && !g.Inverse && h >= 128 && h%128 == 0 {
@@ -124,6 +124,9 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 				result := rows.apply(work)
 				dst := output[i*w:][:w]
 				if rotations != nil {
+					if storeRow(dst, result, scale) {
+						continue
+					}
 					for j, v := range result[:w/2] {
 						dst[2*j], dst[2*j+1] = T(real(v)*scale), T(-imag(v)*scale)
 					}
@@ -152,10 +155,16 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 			}
 			dst := temp[offset:]
 			if rotations != nil {
-				for k := range w / 2 {
-					work[k] = complex(float64(row[2*k]), float64(row[2*k+1]))
+				var result []complex128
+				if w%8 == 0 && rows.chirp == nil {
+					startRow(work, row)
+					result, _ = runStages(rows.stages[1:], work[:w/2], work[w/2:w])
+				} else {
+					for k := range w / 2 {
+						work[k] = complex(float64(row[2*k]), float64(row[2*k+1]))
+					}
+					result = rows.apply(work)
 				}
-				result := rows.apply(work)
 				packHalfRow(dst, stride, result, rotations)
 			} else {
 				for x, v := range row {

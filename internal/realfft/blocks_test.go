@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -15,7 +16,7 @@ import (
 // including those replaced with packed rotations in a native plan.
 func TestImageStages(t *testing.T) {
 	rng := rand.New(rand.NewPCG(62, 19))
-	for _, n := range []int{4, 5, 8, 12, 15, 16, 24, 25, 32, 45, 48, 60, 64, 75, 80, 96, 120, 128, 135, 160, 192, 225, 240, 480, 525, 640, 720, 1024} {
+	for _, n := range []int{4, 5, 7, 8, 12, 15, 16, 24, 25, 28, 32, 49, 56, 84, 112, 196, 224, 448, 784, 45, 48, 60, 64, 75, 80, 96, 120, 128, 135, 160, 192, 225, 240, 480, 525, 640, 720, 1024} {
 		plan := newCPUAxis(n)
 		src, got, want := make([]complex128, n), make([]complex128, n), make([]complex128, n)
 		for i := range src {
@@ -41,6 +42,9 @@ func TestImageStages(t *testing.T) {
 			case 5:
 				s.five(got, src)
 				ref.scalarFive(want, src)
+			case 7:
+				s.seven(got, src)
+				ref.scalarSeven(want, src)
 			default:
 				continue
 			}
@@ -95,5 +99,75 @@ func TestPlanePartitions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Compare direct input conversion with the original two-pass operation.
+// Include quarter lengths of one, unaligned rows and larger powers of two.
+func TestFusedFirstRow(t *testing.T) {
+	rng := rand.New(rand.NewPCG(62, 20))
+	for _, w := range []int{8, 16, 24, 40, 56, 64, 72, 224, 512, 1280} {
+		data := make([]float32, w+1)[1:]
+		wide := make([]float64, w+1)[1:]
+		want := make([]complex128, w/2)
+		src := make([]complex128, w/2)
+		for i := range data {
+			data[i] = float32(rng.NormFloat64())
+			wide[i] = float64(data[i])
+		}
+		for i := range src {
+			src[i] = complex(wide[2*i], wide[2*i+1])
+		}
+		cpuPlan(w / 2).stages[0].scalarFour(want, src)
+		got := make([]complex128, w/2+2)
+		got[0], got[len(got)-1] = 7, 9
+		startRow(got[1:len(got)-1], data)
+		if !slices.Equal(got[1:len(got)-1], want) {
+			t.Fatalf("float32 row width %d", w)
+		}
+		clear(got[1 : len(got)-1])
+		startRow(got[1:len(got)-1], wide)
+		if !slices.Equal(got[1:len(got)-1], want) || got[0] != 7 || got[len(got)-1] != 9 {
+			t.Fatalf("float64 row width %d", w)
+		}
+	}
+}
+
+func TestFusedColumnEdges(t *testing.T) {
+	for _, h := range []int{64, 72, 75, 112, 224} {
+		for _, w := range []int{62, 64, 66, 68} {
+			for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+				f, i := (imageCase{"edge", 2, h, w, dt}).inputs(t)
+				for _, norm := range []backend.FFTNorm{backend.FFTOrtho, backend.FFTForward, backend.FFTBackward} {
+					f.Norm, i.Norm = norm, norm
+					checkFusedColumns(t, f)
+					checkFusedColumns(t, i)
+				}
+			}
+		}
+	}
+}
+
+// Force the transposed reference layout for comparison with blocked
+// gathers and stores in both directions and all normalization modes.
+func checkFusedColumns(t *testing.T, g Geometry) {
+	t.Helper()
+	h, w, dt := g.Height, g.Width, g.Input.Dtype()
+	rows := cpuPlan(w / 2)
+	plan := imagePlan{rows: rows, cols: cpuPlan(h), pitch: h, rotations: rows.rotations}
+	temp := make([]complex128, g.Planes*h*(w/2+1))
+	got := Transform(tensor.CPU(), g, true)
+	match := false
+	if dt == tensor.F32 {
+		want := make([]float32, g.Output.Numel())
+		transformBatch(g, g.Input.Storage().F32(), want, temp, plan, false)
+		match = slices.Equal(got.Storage().F32(), want)
+	} else {
+		want := make([]float64, g.Output.Numel())
+		transformBatch(g, g.Input.Storage().F64(), want, temp, plan, false)
+		match = slices.Equal(got.Storage().F64(), want)
+	}
+	if !match {
+		t.Fatalf("%dx%d dtype=%v inverse=%v norm=%v", h, w, dt, g.Inverse, g.Norm)
 	}
 }

@@ -10,3 +10,5 @@ func (s *fftStage) three(dst, src []complex128) { s.scalarThree(dst, src) }
 func (s *fftStage) five(dst, src []complex128)  { s.scalarFive(dst, src) }
 
 func splitPairs(_ []complex128, _ int, _, _ []complex128, _ float64) int { return 1 }
+
+func (s *fftStage) seven(dst, src []complex128) { s.scalarSeven(dst, src) }

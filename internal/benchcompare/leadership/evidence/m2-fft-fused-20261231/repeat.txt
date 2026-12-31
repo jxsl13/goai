@@ -1,0 +1,120 @@
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     302	   1156573 ns/op	 3763973 B/op	      12 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     288	   1285178 ns/op	 3769028 B/op	      11 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1148	    301218 ns/op	 1107901 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1216	    305494 ns/op	 1099910 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1930	    301048 ns/op	  497399 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	     949	    349795 ns/op	  497757 B/op	       9 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     162	   2139650 ns/op	 3830149 B/op	      13 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     211	   1584623 ns/op	 3782747 B/op	      13 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1226	    280060 ns/op	 1107833 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1425	    381638 ns/op	 1101522 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1801	    209197 ns/op	  495162 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1887	    230714 ns/op	  494050 B/op	       8 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     211	   1579408 ns/op	 3823651 B/op	      13 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     218	   1421101 ns/op	 3761032 B/op	      11 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1256	    295516 ns/op	 1108422 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1227	    299207 ns/op	 1100417 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1933	    190205 ns/op	  495177 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1944	    186079 ns/op	  494100 B/op	       8 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     151	   2069443 ns/op	 3854829 B/op	      14 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     231	   1526880 ns/op	 3780326 B/op	      13 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1186	    319992 ns/op	 1107620 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1202	    294076 ns/op	 1100607 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1930	    181816 ns/op	  497230 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1928	    196150 ns/op	  497413 B/op	       9 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     307	   1134846 ns/op	 3799164 B/op	      13 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     246	   1412948 ns/op	 3778012 B/op	      12 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1156	    281485 ns/op	 1106671 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1324	    296410 ns/op	 1101529 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1892	    182229 ns/op	  497696 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1807	    175138 ns/op	  497738 B/op	       9 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     200	   1805924 ns/op	 3842306 B/op	      14 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     190	   1767660 ns/op	 3776855 B/op	      12 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1016	    453198 ns/op	 1107378 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	     780	    471907 ns/op	 1099073 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1125	    294001 ns/op	  495440 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1407	    235590 ns/op	  494317 B/op	       8 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     226	   1559243 ns/op	 3810519 B/op	      13 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     199	   1690640 ns/op	 3789657 B/op	      13 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1130	    276704 ns/op	 1108534 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1332	    271925 ns/op	 1101647 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    2214	    162093 ns/op	  495193 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    2083	    168908 ns/op	  494157 B/op	       8 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     286	   1207470 ns/op	 3772489 B/op	      12 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     285	   1254021 ns/op	 3737796 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1382	    247303 ns/op	 1108243 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1460	    248084 ns/op	 1100372 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    2170	    174753 ns/op	  497821 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1797	    195405 ns/op	  498144 B/op	       9 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     259	   1369516 ns/op	 3789463 B/op	      12 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     247	   1525128 ns/op	 3779912 B/op	      12 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	    1060	    356459 ns/op	 1109680 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	     996	    345232 ns/op	 1102588 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1822	    210896 ns/op	  497670 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1600	    214970 ns/op	  498389 B/op	       9 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/video/forward-12 	     231	   1590285 ns/op	 3804661 B/op	      13 allocs/op
+BenchmarkImageFFT/video/inverse-12 	     188	   1818676 ns/op	 3786003 B/op	      13 allocs/op
+BenchmarkImageFFT/mixed/forward-12 	     957	    391400 ns/op	 1110090 B/op	      10 allocs/op
+BenchmarkImageFFT/mixed/inverse-12 	    1029	    337611 ns/op	 1100514 B/op	      10 allocs/op
+BenchmarkImageFFT/odd/forward-12   	    1851	    201116 ns/op	  495331 B/op	       9 allocs/op
+BenchmarkImageFFT/odd/inverse-12   	    1896	    203646 ns/op	  494155 B/op	       8 allocs/op
+PASS
