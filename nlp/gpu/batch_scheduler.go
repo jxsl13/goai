@@ -297,6 +297,7 @@ type scheduledBatchRequest struct {
 	priority, expectedReply int
 	bypasses                int
 	queuedAtWork            uint64 // evaluated prompt rows and output tokens at enqueue
+	shortGroup              bool   // prefix completed in the first of two cold passes
 	burstLeader             bool   // first cold request under PreferFirstResponse
 	waitedForAdmission      bool   // observed contention on a decoder without a slot count
 	background              bool   // evaluates its prompt while the scheduler is idle

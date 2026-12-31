@@ -2143,6 +2143,13 @@ Compare complete output and response time in both cases.
      improves. Check a one-token reply to catch accidental
      serialization of the queue.
      [Prioritizing the first response](perf-notes-omlx.md#prioritizing-the-first-response).
+206. When prompts need two passes, compare spreading partial
+     prefixes across both passes with finishing whole prefixes
+     in each. Sweep the output limit independently. Measure
+     time to the first, middle and last replies as well as mean
+     wait across all clients. Check the smaller pass for rounding
+     changes against independent decoding.
+     [Completing short replies between passes](perf-notes-omlx.md#completing-short-replies-between-passes).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

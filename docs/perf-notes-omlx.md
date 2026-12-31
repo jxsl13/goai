@@ -7554,3 +7554,85 @@ balanced when most callers need a prompt response.
 ```sh
 go test -race ./cmd/gollama ./nlp/gpu -run '^TestPrefillProfiles$|^TestColdBurstAdmission$|^TestDenseBurstFinishShortReplies$' -count=10
 ```
+
+## Completing short replies between passes
+
+The [first-response profile](#prioritizing-the-first-response)
+starts one cold prompt ahead of the others. When the remaining
+prefixes need two passes, dividing the first pass evenly can
+leave every prompt unfinished. The second client then waits
+almost as long as the last one.
+
+### Screen the output length
+
+Use the [cold comparison protocol](#cold-comparison-protocol)
+with eight clients, the first-response profile and the same
+Qwen3.5-9B-4bit weights on M2 Pro. Run one sweep of 65, 66,
+72, 80, 96, 112 and 128 tokens per variant after a 64-token
+control. At eight output tokens, filling the first tile in
+order moved the median second response from 1871 to 1813 ms.
+Completing four entire prefixes and then the other three
+brought it down to 1371 ms. The last response moved from
+1872 to 2258 ms.
+
+Repeat the split with four and two outputs. The extra wait
+for the last client fell to 233 and 109 ms respectively.
+Keep the split for one or two outputs only. A 237-row second
+pass at 80 input tokens also produced a different continuation
+from the float32 reference. Require at least half a tile per
+pass. The same prompt can still differ on the ordinary path.
+
+### Selection and checks
+
+After a leader finishes, require 7–15 untouched independent
+prefixes of 64–127 rows before sampling. Keep the existing
+order, placing the extra request in the first half for an odd
+count. Each half must use 256–512 rows and the total must
+exceed 512. Respect output backpressure, prefix dependencies,
+checkpoint boundaries and the per-pass budget. Once the first
+group can sample, finish its short replies before processing
+the rest if small mixed steps would fragment the second pass.
+
+```sh
+go test -race ./nlp/gpu -run '^TestFirstResponseColdGroups$|^TestColdBurstAdmission$|^TestDenseBurstFinishShortReplies$' -count=10
+```
+
+### Client timing by rank
+
+Compare `12209a17d` with the revision on the first-response
+profile. Follow the [cold comparison](#cold-comparison-protocol)
+with the same token IDs, warmup and zero-cache assertions.
+For two outputs and eight slots, sweep lengths 72, 80, 96,
+112 and 128 twice per launch in parent, revision, revision,
+parent order. The first two lengths are controls. For 16
+slots use 65 tokens twice per launch in revision, parent,
+parent, revision order. For one output use eight slots and
+96, 112 and 128 tokens twice per launch, parent then revision.
+Accept a single text event for one output. Verify the count
+and compare its text to the first token of the independent
+float32 MLX-LM reference. For other lengths decode the
+corresponding number of reference tokens together.
+
+The individual median pools all eligible clients. For the
+other columns, sort the clients in each burst by time to
+first text from earliest submission and take the median
+of each rank across bursts. Times are ms, parent → revision.
+
+| Clients | Outputs | Bursts per build | First | Second | Individual median | Last |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 2 | 12 | 330 → 331 | 2330 → 1486 | 2330 → 1677 | 2330 → 2413 |
+| 16 | 2 | 4 | 208 → 216 | 2615 → 1530 | 2617 → 1534 | 2618 → 2699 |
+| 8 | 1 | 6 | 330 → 331 | 2300 → 1458 | 2299 → 1647 | 2301 → 2342 |
+
+For two outputs, mean individual wait fell from 2080 to
+1690 ms with eight clients and from 2407 to 1957 ms with
+16. The median time until everyone finished rose from 2376
+to 2455 ms and from 2686 to 2746 ms respectively. The
+first-response profile trades a later final reply for earlier
+responses to the middle of the group.
+
+Both builds reproduced all 208 eligible reference texts.
+At the unchanged 72- and 80-token controls both reproduced
+63 of 64, differing once on the same 80-token input. Both
+also reproduced all 24 eight-output controls at 96, 112 and
+128 tokens, one sweep per build in revision then parent order.

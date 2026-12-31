@@ -963,3 +963,92 @@ func TestColdBurstAdmission(t *testing.T) {
 		})
 	}
 }
+
+// A burst with two full passes should produce several complete prompts
+// before the second pass. The last row of each prompt still needs scoring.
+func TestFirstResponseColdGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		count, length, outputs, first int
+	}{
+		{"odd", 7, 96, 2, 4}, {"even", 8, 96, 2, 4}, {"full", 15, 65, 1, 8},
+		{"one tile", 8, 65, 2, 0}, {"small tail", 7, 80, 2, 0}, {"over", 15, 66, 2, 0},
+		{"long replies", 7, 96, 3, 0}, {"no leader", 7, 96, 2, 0},
+		{"cached", 7, 96, 2, 0}, {"blocked", 7, 96, 2, 0}, {"fork", 7, 96, 2, 0},
+		{"checkpoint", 7, 96, 2, 0}, {"mixed", 7, 96, 2, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{model: &Decoder{d: 4096, qwen35: &qwen35Decoder{}}, paged: &metalPagedKV{}, mlx4PromptPeers: true}
+			step := batchIteration{mixed: d, ready: []*scheduledBatchRequest{{burstLeader: tc.name != "no leader"}}}
+			running := make([]*scheduledBatchRequest, tc.count)
+			for i := range running {
+				n := tc.length
+				if tc.name == "mixed" {
+					n += i
+				}
+				running[i] = &scheduledBatchRequest{stream: &BatchStream{tokens: make(chan BatchToken, 1)}, history: make([]int, n), promptLen: n, end: n + tc.outputs}
+			}
+			last := running[tc.count-1]
+			switch tc.name {
+			case "cached":
+				last.pos = 1
+			case "blocked":
+				last.stream.tokens <- BatchToken{}
+			case "fork":
+				step.prefillWait = make([]bool, tc.count)
+				step.prefillWait[tc.count-1] = true
+			case "checkpoint":
+				step.checkpointSpacing = 512
+				last.reusePrompt = true
+				last.queuedPrefix = 32
+			}
+			build := func(group []*scheduledBatchRequest) {
+				step.build(group, 512, 512, 32, true, true, 2048)
+				rows := 0
+				for _, g := range step.groups[:len(step.seqs)] {
+					rows += len(g)
+				}
+				if rows > 512 {
+					t.Fatalf("issued %d rows", rows)
+				}
+			}
+			build(running)
+			if tc.first == 0 {
+				for _, r := range running {
+					if r.shortGroup {
+						t.Fatal("unexpected split")
+					}
+				}
+				return
+			}
+			if len(step.prefill) != tc.first {
+				t.Fatalf("prefilled %d, want %d", len(step.prefill), tc.first)
+			}
+			for i, r := range step.prefill {
+				if r != running[i] || !r.shortGroup || len(step.groups[i]) != r.promptLen-1 {
+					t.Fatalf("incomplete or reordered prefix %d", i)
+				}
+				r.pos = r.promptLen - 1
+			}
+			for range tc.outputs {
+				build(running)
+				if len(step.ready) != tc.first || len(step.prefill) != 0 {
+					t.Fatal("mixed the second group into scoring")
+				}
+				for _, r := range step.ready {
+					r.pos++
+					r.history = append(r.history, 1)
+				}
+			}
+			build(running[tc.first:])
+			if len(step.prefill) != tc.count-tc.first {
+				t.Fatal("lost waiting group")
+			}
+			for i, r := range step.prefill {
+				if r.shortGroup || len(step.groups[i]) != r.promptLen-1 {
+					t.Fatal("split remaining prefix")
+				}
+			}
+		})
+	}
+}

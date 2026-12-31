@@ -834,6 +834,40 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 	return !r.lastToken.IsZero() && r.pos+1 == len(r.history) && r.hasOutputSpace()
 }
 
+// coldGroup returns the number of complete prefixes to run after the
+// leader. If two passes are necessary, finish the older half first so
+// they can be sampled without waiting for the second pass.
+func (b *batchIteration) coldGroup(running []*scheduledBatchRequest, rows, ctxSize int) int {
+	if rows != metalBatchTile || len(running) < 7 || len(running) > 15 {
+		return 0
+	}
+	d, ok := b.mixed.(*batchedMetalDecoder)
+	if !ok || !d.mlx4PromptPeers {
+		return 0
+	}
+	half := (len(running) + 1) / 2
+	var used [2]int
+	for i, r := range running {
+		if r.end <= r.promptLen || r.end-r.promptLen > 2 || !r.hasOutputSpace() ||
+			!b.coldPrefix(r, i, ctxSize, d.densePromptLimit()) {
+			return 0
+		}
+		used[i/half] += r.promptLen - 1
+	}
+	// Keep both projections at least half full. Splitting a shorter
+	// tail changed a greedy continuation at 80 tokens.
+	if min(used[0], used[1]) < rows/2 || max(used[0], used[1]) > rows || used[0]+used[1] <= rows {
+		return 0
+	}
+	return half
+}
+
+func (b *batchIteration) coldPrefix(r *scheduledBatchRequest, i, ctxSize, limit int) bool {
+	return r.pos == 0 && r.batchPrompt() && r.promptLen > 2*metalKVPageTokens && r.promptLen <= limit &&
+		(len(b.prefillWait) == 0 || !b.prefillWait[i]) && (len(b.prefillEnd) == 0 || b.prefillEnd[i] == 0) &&
+		b.promptStop(r, 0, ctxSize) == r.promptLen-1
+}
+
 // A mixed step can split cold MLX4 prefixes across many small
 // projections. Finish short replies first if even the full mixed budget
 // cannot cover the prefixes before the last reply ends. Only older rows
@@ -841,14 +875,14 @@ func (r *scheduledBatchRequest) readyToDecode() bool {
 func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budget, chunk, ctxSize int) bool {
 	d, ok := b.mixed.(*batchedMetalDecoder)
 	active := len(b.ready)
-	if !ok || !d.mlx4PromptPeers || active > 4 || chunk < 1 || chunk > qwenMixedRows {
+	if !ok || !d.mlx4PromptPeers || active == 0 || chunk < 1 || chunk > qwenMixedRows {
 		return false
 	}
 	// Once the leader finishes, spread the remaining prefixes across
 	// at most two prompt passes. Each pass still has its own row limit.
 	if active == 1 && b.ready[0].burstLeader && len(running) >= 4 && len(running) <= 16 {
 		budget *= 2
-	} else if len(running)-active != 4 {
+	} else if (active > 4 || len(running)-active != 4) && !b.ready[0].shortGroup {
 		return false
 	}
 	steps, rows := 0, 0
@@ -860,9 +894,7 @@ func (b *batchIteration) drainShortBatch(running []*scheduledBatchRequest, budge
 			steps = max(steps, r.end-len(r.history))
 			continue
 		}
-		if r.pos != 0 || !r.batchPrompt() || r.promptLen <= 64 || r.promptLen > d.densePromptLimit() ||
-			len(b.prefillWait) > 0 && b.prefillWait[i] || len(b.prefillEnd) > 0 && b.prefillEnd[i] != 0 ||
-			b.promptStop(r, 0, ctxSize) != r.promptLen-1 {
+		if !b.coldPrefix(r, i, ctxSize, d.densePromptLimit()) {
 			return false
 		}
 		rows += r.promptLen - 1
@@ -874,6 +906,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	b.tokenBudget = budget
 	b.sampleBatch = false
 	hadPrompts := len(b.prefill) > 0
+	afterLeader := len(b.ready) == 1 && b.ready[0].burstLeader && b.ready[0].seq == nil
 	finishing := b.finishMTP
 	b.finishMTP = nil
 	b.mergeChunk = 0
@@ -941,6 +974,16 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		remaining = min(remaining, chunk)
 	} else {
 		remaining = min(remaining, prefillBatch)
+	}
+	if afterLeader && len(b.ready) == 0 && spreadPrefill {
+		if count := b.coldGroup(running, remaining, ctxSize); count > 0 {
+			for _, r := range running[:count] {
+				r.shortGroup = true
+				b.prefill = append(b.prefill, r)
+				add(r, r.promptLen-1)
+			}
+			return
+		}
 	}
 	if longestPrompt > 0 && b.canSampleTogether(running, remaining, ctxSize) {
 		b.sampleBatch = true
