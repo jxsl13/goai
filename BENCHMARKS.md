@@ -1287,6 +1287,15 @@ centers agreed to 1.1e-14. Two capped runs had different labels due to
 scikit-learn's final reassignment.
 [Timing logs, memory and capped-run inertia differences](internal/benchcompare/leadership/evidence/m2-lloyd-20261231/README.md).
 
+### DBSCAN neighborhood search
+
+On M2 Pro with 12 workers, dense 4096×8 Euclidean clustering took
+1.05 ms in GoAI and 31.57 ms in the fastest tested scikit-learn backend.
+On mixed-density data the same comparison was 11.19 ms versus 12.29 ms.
+With one worker scikit-learn led on mixed and noise inputs. All labels
+and core indices matched on ten fixtures.
+[Backend comparisons, allocation logs and reproduction](internal/benchcompare/leadership/evidence/m2-dbscan-20261231/README.md).
+
 ## 6. End-to-end training step — vs PyTorch
 
 *M2 Pro, identical GPT geometry (vocab 4096, ctx 256, dim 512, 8 heads, 6

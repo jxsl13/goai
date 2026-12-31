@@ -9,6 +9,7 @@ import (
 // so a query scans at most three spans of points with no hash lookups.
 type planeGrid struct {
 	width        int
+	l1           bool
 	cell, offset []int
 	points       []planePoint
 }
@@ -52,18 +53,21 @@ func newPlaneGrid(x [][]float64, eps float64) *planeGrid {
 	return g
 }
 
-func (p planePoint) within(q []float64, eps2 float64) bool {
+func (p planePoint) within(q []float64, limit float64, l1 bool) bool {
 	dx, dy := q[0]-p.x, q[1]-p.y
+	if l1 {
+		return math.Abs(dx)+math.Abs(dy) <= limit
+	}
 	sq := dx * dx
 	sq += dy * dy
-	return sq <= eps2
+	return sq <= limit
 }
 
-func (g *planeGrid) core(i int, q []float64, eps2 float64, left int) bool {
+func (g *planeGrid) core(i int, q []float64, limit float64, left int) bool {
 	c := g.cell[i]
 	for j := c - g.width; j <= c+g.width; j += g.width {
 		for _, p := range g.points[g.offset[j-1]:g.offset[j+2]] {
-			if p.within(q, eps2) {
+			if p.within(q, limit, g.l1) {
 				left--
 				if left == 0 {
 					return true
@@ -77,10 +81,14 @@ func (g *planeGrid) core(i int, q []float64, eps2 float64, left int) bool {
 // After counting, each cell only needs to retain points still available
 // to the flood fill. Swap claimed points to the end of their cell so even
 // dense regions require only linear storage.
-func (g *planeGrid) fit(x [][]float64, m *DBSCAN, labels []int, eps2 float64) {
+func (g *planeGrid) fit(x [][]float64, m *DBSCAN, labels []int, limit float64) {
+	g.l1 = m.cfg.metric == DBSCANManhattan
+	if g.l1 {
+		limit = m.cfg.eps
+	}
 	parallelBands(len(x), 64, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
-			m.core[i] = g.core(i, x[i], eps2, m.cfg.minSamples)
+			m.core[i] = g.core(i, x[i], limit, m.cfg.minSamples)
 		}
 	})
 	end := slices.Clone(g.offset[1:])
@@ -99,7 +107,7 @@ func (g *planeGrid) fit(x [][]float64, m *DBSCAN, labels []int, eps2 float64) {
 				for j := r - 1; j <= r+1; j++ {
 					for k := g.offset[j]; k < end[j]; {
 						p := g.points[k]
-						if !p.within(x[cur], eps2) {
+						if !p.within(x[cur], limit, g.l1) {
 							k++
 							continue
 						}

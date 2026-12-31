@@ -1,0 +1,96 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane         	      92	   1191084 ns/op	  445240 B/op	      21 allocs/op
+BenchmarkDBSCANWorkload/taxi          	       8	  13988141 ns/op	 2397070 B/op	    2137 allocs/op
+BenchmarkDBSCANWorkload/volume        	       3	  42521139 ns/op	12152952 B/op	    1419 allocs/op
+BenchmarkDBSCANWorkload/noise         	       4	  32095542 ns/op	  274812 B/op	    1038 allocs/op
+BenchmarkDBSCANWorkload/mixed         	       2	  86950646 ns/op	 1188760 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/dense         	       2	  68724354 ns/op	44507296 B/op	    2407 allocs/op
+BenchmarkDBSCANWorkload/city          	       2	  72985750 ns/op	42082592 B/op	    2335 allocs/op
+BenchmarkDBSCANWorkload/packed        	       7	  17067774 ns/op	 8698737 B/op	      30 allocs/op
+BenchmarkDBSCANWorkload/wide          	       1	 138386208 ns/op	38971328 B/op	    2238 allocs/op
+BenchmarkDBSCANWorkload/sparse        	      10	  10958975 ns/op	  368984 B/op	      21 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane         	      87	   1351947 ns/op	  445256 B/op	      21 allocs/op
+BenchmarkDBSCANWorkload/taxi          	      76	   1491780 ns/op	  445288 B/op	      23 allocs/op
+BenchmarkDBSCANWorkload/volume        	      21	   5694540 ns/op	  243313 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/noise         	       4	  32589750 ns/op	  274832 B/op	    1039 allocs/op
+BenchmarkDBSCANWorkload/mixed         	       2	  89203250 ns/op	 1188784 B/op	    1082 allocs/op
+BenchmarkDBSCANWorkload/dense         	      40	   2823181 ns/op	  263832 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/city          	      39	   2902177 ns/op	  263960 B/op	    1053 allocs/op
+BenchmarkDBSCANWorkload/packed        	       7	  16107589 ns/op	 8698739 B/op	      30 allocs/op
+BenchmarkDBSCANWorkload/wide          	      15	   7882744 ns/op	  265656 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/sparse        	      10	  10262383 ns/op	  369009 B/op	      22 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane         	      90	   1302953 ns/op	  445256 B/op	      21 allocs/op
+BenchmarkDBSCANWorkload/taxi          	      80	   1405205 ns/op	  445288 B/op	      23 allocs/op
+BenchmarkDBSCANWorkload/volume        	      21	   5506724 ns/op	  243312 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/noise         	       4	  31536979 ns/op	  274832 B/op	    1039 allocs/op
+BenchmarkDBSCANWorkload/mixed         	       2	  86151000 ns/op	 1188784 B/op	    1082 allocs/op
+BenchmarkDBSCANWorkload/dense         	      42	   2820462 ns/op	  263832 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/city          	      39	   2865390 ns/op	  263960 B/op	    1053 allocs/op
+BenchmarkDBSCANWorkload/packed        	       7	  16086780 ns/op	 8698739 B/op	      30 allocs/op
+BenchmarkDBSCANWorkload/wide          	      15	   7907572 ns/op	  265656 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/sparse        	      12	  10380271 ns/op	  369008 B/op	      22 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane         	      93	   1218726 ns/op	  445240 B/op	      21 allocs/op
+BenchmarkDBSCANWorkload/taxi          	       8	  14075614 ns/op	 2397070 B/op	    2137 allocs/op
+BenchmarkDBSCANWorkload/volume        	       3	  42828694 ns/op	12152952 B/op	    1419 allocs/op
+BenchmarkDBSCANWorkload/noise         	       3	  34211722 ns/op	  274816 B/op	    1038 allocs/op
+BenchmarkDBSCANWorkload/mixed         	       2	  88139584 ns/op	 1188760 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/dense         	       2	  71087479 ns/op	44507296 B/op	    2407 allocs/op
+BenchmarkDBSCANWorkload/city          	       2	  77175292 ns/op	42082592 B/op	    2335 allocs/op
+BenchmarkDBSCANWorkload/packed        	       6	  17474396 ns/op	 8698738 B/op	      30 allocs/op
+BenchmarkDBSCANWorkload/wide          	       1	 150569291 ns/op	38971328 B/op	    2238 allocs/op
+BenchmarkDBSCANWorkload/sparse        	      12	  10415868 ns/op	  368984 B/op	      21 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane         	      91	   1226162 ns/op	  445240 B/op	      21 allocs/op
+BenchmarkDBSCANWorkload/taxi          	       8	  14425880 ns/op	 2397068 B/op	    2137 allocs/op
+BenchmarkDBSCANWorkload/volume        	       3	  42455556 ns/op	12152952 B/op	    1419 allocs/op
+BenchmarkDBSCANWorkload/noise         	       4	  32017219 ns/op	  274808 B/op	    1038 allocs/op
+BenchmarkDBSCANWorkload/mixed         	       2	  86000062 ns/op	 1188760 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/dense         	       2	  72283104 ns/op	44507296 B/op	    2407 allocs/op
+BenchmarkDBSCANWorkload/city          	       2	  75436771 ns/op	42082592 B/op	    2335 allocs/op
+BenchmarkDBSCANWorkload/packed        	       6	  17484194 ns/op	 8698738 B/op	      30 allocs/op
+BenchmarkDBSCANWorkload/wide          	       1	 140380792 ns/op	38971328 B/op	    2238 allocs/op
+BenchmarkDBSCANWorkload/sparse        	      10	  10591317 ns/op	  368984 B/op	      21 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane         	      91	   1342010 ns/op	  445256 B/op	      21 allocs/op
+BenchmarkDBSCANWorkload/taxi          	      76	   1515743 ns/op	  445288 B/op	      23 allocs/op
+BenchmarkDBSCANWorkload/volume        	      20	   5702315 ns/op	  243312 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/noise         	       4	  31820156 ns/op	  274832 B/op	    1039 allocs/op
+BenchmarkDBSCANWorkload/mixed         	       2	  87168167 ns/op	 1188784 B/op	    1082 allocs/op
+BenchmarkDBSCANWorkload/dense         	      43	   2793747 ns/op	  263832 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/city          	      40	   2950144 ns/op	  263960 B/op	    1053 allocs/op
+BenchmarkDBSCANWorkload/packed        	       6	  17133035 ns/op	 8698738 B/op	      30 allocs/op
+BenchmarkDBSCANWorkload/wide          	      13	   8542452 ns/op	  265656 B/op	    1051 allocs/op
+BenchmarkDBSCANWorkload/sparse        	      10	  11276508 ns/op	  369008 B/op	      22 allocs/op
+PASS

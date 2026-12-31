@@ -42,7 +42,7 @@ func BenchmarkLloyd(b *testing.B) {
 
 // Compare both membership and discovery order with a direct graph traversal.
 func TestDBSCANOptimized(t *testing.T) {
-	for _, d := range []int{1, 2, 16, 19, 32, 128} {
+	for _, d := range []int{1, 2, 3, 8, 16, 19, 32, 128} {
 		x, _ := spatialData(353, d)
 		for i := range x {
 			if i%7 == 0 {

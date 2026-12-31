@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // DBSCANMetric selects the distance function DBSCAN uses to decide whether two
@@ -282,7 +283,7 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 			return
 		}
 	}
-	if n >= 256 && len(x[0]) == 2 && m.cfg.metric == DBSCANEuclidean {
+	if n >= 256 && len(x[0]) == 2 {
 		if grid := newPlaneGrid(x, m.cfg.eps); grid != nil {
 			grid.fit(x, m, labels, eps2)
 			return
@@ -292,6 +293,11 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 	if packed == nil {
 		tree = buildBallTree(x, ballMetricOfDBSCAN(m.cfg.metric))
 	}
+	if n >= 256 && (tree != nil || n > 8192) && m.denseSample(x, eps2) {
+		m.fitTree(tree, x, labels, eps2)
+		return
+	}
+	var overflow atomic.Bool
 	neighbors := make([][]int, n)
 	// The indexes are immutable. Each worker owns a band of output rows.
 	ng := runtime.GOMAXPROCS(0)
@@ -314,6 +320,9 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 		// Each list is cut with a three-index slice so its capacity stops at its own end; without
 		// that cap an append by a future reader would overwrite the next list in the block.
 		var slab []int
+		// A sample can miss a dense region. Bound retained indices per
+		// band and restart with the streaming tree before expansion.
+		budget := int64(hi-lo) * 256
 		//perfscan:ignore PS2004 one-time Fit; escaping neighbor slice, resource-only
 		for i := lo; i < hi; i++ {
 			if packed != nil {
@@ -337,6 +346,11 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 			// path will read, so it is skipped — which also means Fit holds only the core
 			// lists after it returns instead of all n.
 			if core {
+				budget -= int64(len(buf))
+				if budget < 0 {
+					overflow.Store(true)
+					return
+				}
 				if len(buf) > cap(slab)-len(slab) {
 					// A fresh block. Earlier lists keep pointing at the previous one, which stays
 					// alive exactly as long as they do.
@@ -370,6 +384,11 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 			}(lo, hi)
 		}
 		wg.Wait()
+	}
+
+	if overflow.Load() {
+		m.fitTree(tree, x, labels, eps2)
+		return
 	}
 
 	// Seed order alone determines border ownership. Mark on discovery so
