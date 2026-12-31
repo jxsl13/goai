@@ -483,6 +483,10 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 		}
 		return centers, labels, nil
 	}
+	if useLloydBounds(n, d, k, maxIter) {
+		lloydBounded(x, centers, labels, d, maxIter)
+		return centers, labels, nil
+	}
 	// Assignment through the CPU GEMM: the nearest centre is argmin_c ‖x−c‖² =
 	// argmin_c (‖c‖² − 2 x·c) since ‖x‖² is constant per row, and the inner
 	// products x·c for all (row, centre) are exactly the matmul X·Cᵀ. This is

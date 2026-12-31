@@ -1,0 +1,75 @@
+"""Measure k-means with identical initial centers and iteration limits."""
+import argparse
+import csv
+import os
+from pathlib import Path
+import re
+from statistics import median
+import subprocess
+import sys
+import tempfile
+from time import perf_counter_ns
+
+import numpy as np
+from sklearn.cluster import KMeans
+from threadpoolctl import threadpool_limits
+
+
+def measure(x, k, steps, algorithm, rounds):
+    samples = []
+    for _ in range(rounds + 1):
+        start = perf_counter_ns()
+        model = KMeans(n_clusters=k, init=x[:k], n_init=1, algorithm=algorithm,
+                       tol=0, max_iter=steps, random_state=0).fit(x)
+        samples.append(perf_counter_ns() - start)
+    return model, median(samples[1:])
+
+
+def compare(args, directory):
+    env = dict(os.environ, GOAI_LLOYD_DIR=str(directory), GOMAXPROCS=str(args.workers))
+    subprocess.run([args.binary, "-test.run=^TestExportLloyd$"],
+                   env=env, stdout=subprocess.DEVNULL, check=True)
+    raw = subprocess.check_output(
+        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkLloydWorkload$",
+         "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
+    times = {}
+    pattern = r"^BenchmarkLloydWorkload/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    for case, ns in re.findall(pattern, raw, re.M):
+        times.setdefault(case, []).append(float(ns))
+
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["case", "n", "d", "k", "limit", "workers", "go_ns", "lloyd_ns", "elkan_ns",
+                     "iterations", "max_center_error", "label_differences", "relative_inertia_error"])
+    for path in sorted(directory.glob("*.bin")):
+        name = path.stem
+        samples = times[name]
+        if len(samples) != args.rounds:
+            raise ValueError(f"missing samples for {name}")
+        data = np.fromfile(path, "<f8")
+        n, d, k, limit = map(int, data[:4])
+        x, centers, labels = np.split(data[4:], [n*d, (n+k)*d])
+        x, centers, labels = x.reshape(n, d), centers.reshape(k, d), labels.astype(int)
+        # Go returns the labels used to form the last means. sklearn
+        # reassigns labels to those means when it hits the iteration cap.
+        for c in range(k):
+            np.testing.assert_allclose(x[labels == c].mean(axis=0), centers[c], rtol=1e-12, atol=1e-12)
+        inertia = np.sum((x - centers[labels]) ** 2)
+        runs = [measure(x, k, limit, algo, args.rounds) for algo in ("lloyd", "elkan")]
+        for model, _ in runs:
+            np.testing.assert_allclose(centers, model.cluster_centers_, atol=1e-10, rtol=1e-10)
+            if model.n_iter_ < limit:
+                np.testing.assert_array_equal(labels, model.labels_)
+        writer.writerow([name, n, d, k, limit, args.workers, median(samples), runs[0][1], runs[1][1],
+                         runs[0][0].n_iter_, max(np.max(np.abs(centers - m.cluster_centers_)) for m, _ in runs),
+                         max(np.count_nonzero(labels != m.labels_) for m, _ in runs),
+                         max(abs(inertia / m.inertia_ - 1) for m, _ in runs)])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--workers", type=int, default=1)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
+        compare(args, Path(tmp))

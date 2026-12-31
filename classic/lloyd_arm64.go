@@ -2,6 +2,8 @@
 
 package classic
 
+const lloydPacked = true
+
 //go:noescape
 func lloydAssign4(labels *int, scores, norms *float64, blocks, k int) uint64
 
@@ -16,7 +18,7 @@ func lloydAssign(labels []int, scores, norms []float64) bool {
 }
 
 //go:noescape
-func lloydAddRows(x *float64, labels, counts *int, sums *float64, n, d int)
+func lloydAddRows(x *float64, rows *[]float64, labels, counts *int, sums *float64, n, d int)
 
 // The assignment loop only emits valid center indices. All rows in x
 // are contiguous in the GEMM input, even for separate input slices.
@@ -25,5 +27,16 @@ func lloydAccumulate(x []float64, labels, counts []int, sums []float64, d int) {
 		lloydAccumulateScalar(x, labels, counts, sums, d)
 		return
 	}
-	lloydAddRows(&x[0], &labels[0], &counts[0], &sums[0], len(labels), d)
+	lloydAddRows(&x[0], nil, &labels[0], &counts[0], &sums[0], len(labels), d)
+}
+
+func lloydAccumulateRows(x [][]float64, labels, counts []int, sums []float64, d int) {
+	lloydAddRows(nil, &x[0], &labels[0], &counts[0], &sums[0], len(labels), d)
+}
+
+//go:noescape
+func lloydDots4x8(out, a, b, c, d, packed *float64, features, groups int)
+
+func lloydScoreFour(scores []float64, x [][]float64, ids [4]int, packed []float64, centers [][]float64, width int) {
+	lloydDots4x8(&scores[0], &x[ids[0]][0], &x[ids[1]][0], &x[ids[2]][0], &x[ids[3]][0], &packed[0], len(centers[0]), width/8)
 }
