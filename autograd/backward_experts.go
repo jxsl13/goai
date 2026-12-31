@@ -2,10 +2,12 @@ package autograd
 
 import (
 	"runtime"
+	"sync"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -71,8 +73,9 @@ func (t *Tape) matchExpert(start, groupStart, gatherIndex int, output *tensor.Te
 // temporary gradients. Merge into the tape in the usual reverse order.
 func (t *Tape) backwardExperts(end int, outputs []*tensor.Tensor, uses gradientUses) (int, error) {
 	count := len(outputs)
-	if count < 4 || count > end/(expertOps+1) || runtime.GOMAXPROCS(0) == 1 ||
-		!hostmoe.SupportsPackedRouting(t.exec, outputs[0]) {
+	if count < 4 || count > end/(expertOps+1) ||
+		!hostmoe.SupportsPackedRouting(t.exec, outputs[0]) ||
+		(outputs[0].Dtype() != tensor.F32 && runtime.GOMAXPROCS(0) == 1) {
 		return 0, nil
 	}
 	first := end - count*expertOps
@@ -86,6 +89,13 @@ func (t *Tape) backwardExperts(end int, outputs []*tensor.Tensor, uses gradientU
 		}
 	}
 	parallel.Rows(count, func(lo, hi int) {
+		scratch := expertProducts.Get().(*[]float32)
+		defer func() {
+			// Avoid retaining more than 1 MiB per pooled buffer.
+			if cap(*scratch) <= 1<<18 {
+				expertProducts.Put(scratch)
+			}
+		}()
 		local := Tape{backend: t.backend, exec: t.exec, grads: make(map[*tensor.Tensor]*tensor.Tensor, 9)}
 		for i := lo; i < hi; i++ {
 			clear(local.grads)
@@ -93,6 +103,9 @@ func (t *Tape) backwardExperts(end int, outputs []*tensor.Tensor, uses gradientU
 			local.grads[outputs[i]] = t.grads[outputs[i]]
 			start := first + i*expertOps
 			for j := start + expertOps - 1; j >= start; j-- {
+				if t.nodes[j].op == backend.OpMul && local.expertProduct(t.nodes[j], uses, scratch) {
+					continue
+				}
 				if err := local.backwardNode(j, t.nodes[j], uses); err != nil {
 					branch.err = err
 					break
@@ -124,4 +137,45 @@ func (t *Tape) backwardExperts(end int, outputs []*tensor.Tensor, uses gradientU
 		}
 	}
 	return count * expertOps, nil
+}
+
+var expertProducts = sync.Pool{New: func() any { return new([]float32) }}
+
+// expertProduct consumes the private result of the down projection VJP.
+// matchExpert excludes requested intermediates and existing contributions,
+// and the concrete CPU matmul returns fresh storage. Save dAct before
+// replacing dHidden with dUp. Only SiLU backward reads the borrowed dAct,
+// and it completes before this worker can start the next branch.
+func (t *Tape) expertProduct(n node, uses gradientUses, scratch *[]float32) bool {
+	g := t.grads[n.outputs[0]]
+	if g == nil || g.Dtype() != tensor.F32 || g.Device() != tensor.CPU() || g.Offset() != 0 || !g.IsContiguous() {
+		return false
+	}
+	for _, x := range n.inputs {
+		if x.Dtype() != tensor.F32 || x.Device() != tensor.CPU() || !x.Shape().Equal(g.Shape()) || !x.IsContiguous() || x.Offset() != 0 {
+			return false
+		}
+	}
+	act, up := n.inputs[0], n.inputs[1]
+	size := g.Numel()
+	dh := g.Storage().F32()[:size]
+	needAct, needUp := uses[act].needed, uses[up].needed
+	if needAct && !needUp {
+		simd.MulF32(dh, dh, up.Storage().F32())
+		t.grads[act] = g
+		return true
+	}
+	if needAct {
+		if cap(*scratch) < size {
+			*scratch = make([]float32, size)
+		}
+		da := (*scratch)[:size]
+		simd.MulF32(da, dh, up.Storage().F32())
+		t.grads[act] = tensor.WrapFloat32(g.Shape(), da)
+	}
+	if needUp {
+		simd.MulF32(dh, dh, act.Storage().F32())
+		t.grads[up] = g
+	}
+	return true
 }

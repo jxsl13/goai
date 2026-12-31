@@ -15,6 +15,45 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Expert product gradients on Apple M2 Pro, 2026-12-31
+
+On consuming FP32 training tapes, a matched SwiGLU branch owns the
+gradient produced by the down projection. The product derivative now
+saves the activation gradient in a worker buffer before replacing the
+private gradient with the up projection gradient. SiLU backward finishes
+before that worker can reuse the buffer. When only one side is trainable,
+the requested product can use the private gradient directly. The same
+branch matching now runs on one worker. Requested intermediates, hooks,
+broadcasting and backend overrides retain their ordinary gradient rules.
+
+Median milliseconds and decimal MB allocated per FP32 forward and backward
+step on eight workers. These include the router and every active gradient.
+
+| Tokens | Width | Experts | Top k | Before ms | After ms | Before MB | After MB | PyTorch ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 128 | 8 | 2 | 2.344 | 2.360 | 11.86 | 10.90 | 1.857 |
+| 512 | 128 | 64 | 2 | 5.967 | 5.989 | 43.16 | 41.29 | 7.801 |
+| 1024 | 64 | 128 | 2 | 6.158 | 6.054 | 36.25 | 34.26 | 9.090 |
+| 128 | 64 | 8 | 8 | 1.357 | 1.341 | 7.55 | 6.62 | 1.539 |
+| 256 | 64 | 8 | 6 | 2.259 | 2.145 | 12.35 | 11.04 | 1.857 |
+| 128 | 128 | 16 | 16 | 5.043 | 4.841 | 31.94 | 27.82 | 4.620 |
+
+Allocated bytes fell across all twelve worker and shape combinations.
+On one worker, four medians rose by 0.4–6.4%, with the largest slowdown
+at 256 tokens and top-2 of eight. Dense top-16 fell from 14.90 to
+13.28 ms there. Eager PyTorch 2.12.1 led all six one-worker cases and
+three on eight workers. Small timing differences on this shared machine
+are inconclusive. The archived run followed completion of concurrent
+builds and tests that overlapped the initial pilot.
+
+All 720 outputs and gradients matched the previous GoAI build bitwise,
+with maximum absolute error below 9.7e-8 against PyTorch. Tests also
+compare training only gate, up or down weights against the component
+graph. Repeat the [routed combination procedure](#routed-expert-combination-on-apple-m2-pro-2026-12-31)
+with baseline `2ef275d4e` and this revision. Eight alternating rounds
+time five steps per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-expert-gradients-20261231/timings.csv)
+
 ## Expert matrix packing on Apple M2 Pro, 2026-12-31
 
 A 64-step allocation profile of the 16-expert dense training case attributed

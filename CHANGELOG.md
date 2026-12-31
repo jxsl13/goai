@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reused private SwiGLU gradients in packed CPU expert training and skipped frozen product derivatives. Dense top-16 training on eight M2 Pro workers fell from 31.94 to 27.82 MB allocated and from 5.04 to 4.84 ms per step. [Expert gradient measurements](docs/benchmarking.md#expert-product-gradients-on-apple-m2-pro-2026-12-31)
+
 - Reused matrix packing buffers across concurrent FP32 expert products on Apple M2. A dense 16-expert training step on eight M2 Pro workers fell from 40.62 to 31.79 MB allocated and from 5.84 to 5.35 ms. [Expert packing measurements](docs/benchmarking.md#expert-matrix-packing-on-apple-m2-pro-2026-12-31)
 
 - Fused routed expert combination on CPU training tapes and extended packed execution to larger dense MoE batches. At 256 tokens and six of eight experts, forward and backward fell from 6.10 to 2.46 ms on eight M2 Pro workers. [Routed combination measurements](docs/benchmarking.md#routed-expert-combination-on-apple-m2-pro-2026-12-31)
