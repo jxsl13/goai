@@ -693,3 +693,64 @@ trial took 840 ms on a 512-row prefill versus 753 ms on the parent.
 Four register layouts and two larger threadgroups produced no
 comparable improvement in the Q8 projection benchmark. Those
 experimental Metal changes were discarded.
+
+## Nano Q5 projections
+
+The Nano 4B Q4_K_M file includes Q5_0 projections. A Go CPU profile
+of one input token and 24 generated tokens attributed 45.3% of samples
+to scalar Q5 unpacking and 25.7% to the surrounding dot loop. With
+128 input tokens and one generated token, unpacking accounted for
+13.0%. The same kernel change therefore has different limits in the
+two workloads.
+
+On arm64, expand the four high-bit bytes with NEON table lookups.
+Each clear bit contributes a signed upper nibble of 0xf. This lets
+Q5_0 reuse the Q8 signed-byte conversion. Single-row projections
+with eight aligned outputs at a time also share activation loads.
+Each SIMD lane accumulates a separate column in ascending feature
+order with float64 arithmetic. The largest tile uses 256 KiB of
+pooled scratch per worker.
+
+Run the checkpoint check above with the CPU backend and compare the
+following benchmark on both revisions with the same test file.
+
+```sh
+CGO_ENABLED=0 go test ./format/gguf -run 'Q50|LegacyQ5' \
+  -bench '^BenchmarkQ50Projection$' -benchtime=300ms -count=5
+```
+
+The synthetic projection had 2,048 outputs and 2,688 features.
+Median times over five runs on M2 Pro with Go 1.27.5, 12 logical
+CPUs and cgo disabled are in microseconds.
+
+| Input rows | Parent | Revised | Speedup |
+| --- | --- | --- | --- |
+| 1 | 954.5 | 353.1 | 2.70× |
+| 16 | 1759.6 | 1454.6 | 1.21× |
+| 128 | 3840.1 | 3440.7 | 1.12× |
+
+For the end-to-end comparison on the same host, each process
+loaded the checkpoint once and warmed up with three
+input tokens. Use the same repeated prompt as the CPU test above.
+Time greedy generation in the order shown, with the parent
+(`9aabc49de`) first and last and the candidate twice in between.
+The one-output rows include sampling and the final decode step.
+
+| Input | Output | Parent ms (two runs) | Revised ms (two runs) | Ratio of means |
+| --- | --- | --- | --- | --- |
+| 1 | 24 | 9514, 7593 | 3538, 3363 | 2.48× |
+| 8 | 1 | 1906, 1523 | 1268, 1270 | 1.35× |
+| 16 | 1 | 2569, 1974 | 1731, 1715 | 1.32× |
+| 32 | 1 | 1693, 1547 | 1197, 1091 | 1.42× |
+| 64 | 1 | 2204, 2098 | 1828, 1776 | 1.19× |
+| 128 | 1 | 2935, 2903 | 2567, 2555 | 1.14× |
+
+All greedy token IDs matched. The CPU checkpoint test measured
+maximum softmax total variation below 0.00000065 against serial
+decoding at 16, 32, 64 and 130 tokens. The unpacker matched the
+scalar decoder bit for bit over every half scale pattern.
+
+Two earlier sweeps overlapped other tests. One showed a 14% increase
+in mean latency at 16 input tokens. We repeated the complete sequence
+above while sampling for competing test processes every second.
+The small sample and variation in parent timings limit precision.
