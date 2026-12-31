@@ -267,6 +267,12 @@ func (m *QuantMamba2) Forward(ctx *backend.Context, tokens []int) (*tensor.Tenso
 // verbatim on the f32 activations. The result is stored f32 and down-projected
 // through the quantized out_proj.
 func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*tensor.Tensor, error) {
+	return b.scan(ctx, nil, u)
+}
+
+// scan continues a chunk from the supplied layer state. A nil state
+// runs an independent forward pass without keeping the final state.
+func (b *QuantMamba2Mixer) scan(ctx *backend.Context, state *Mamba2LayerState, u *tensor.Tensor) (*tensor.Tensor, error) {
 	seq := u.Shape()[0]
 	if u.Shape()[1] != b.DModel {
 		return nil, fmt.Errorf("nlp: Mamba2 mixer got width %d, want d_model %d", u.Shape()[1], b.DModel)
@@ -315,6 +321,8 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 					//perfscan:ignore PS6005 conv kernel DConv~4 low-trip branch, negligible share
 					if src >= 0 {
 						acc += cwrow[k] * xBC[src][c]
+					} else if state != nil {
+						acc += cwrow[k] * state.ConvBuf[(src+b.DConv-1)*b.ConvDim+c]
 					}
 				}
 				//perfscan:ignore PS3016 conv acc store, generic non-hot
@@ -322,6 +330,15 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 			}
 		}
 	})
+	if state != nil {
+		// Preserve old rows when the chunk is shorter than the filter history.
+		n := min(seq, b.DConv-1)
+		dst := state.ConvBuf
+		kept := copy(dst, dst[n*b.ConvDim:])
+		for _, row := range xBC[seq-n:] {
+			kept += copy(dst[kept:], row)
+		}
+	}
 	// silu(acc)=acc·σ(acc): vectorize σ (the exp) per TOKEN ROW ([conv_dim]-length) — the
 	// same grouping the single-token step uses, so forward's rows bit-match it (the quant
 	// decode-vs-forward test is bit-exact).
@@ -359,7 +376,10 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 	// Gated on total work so single-token decode (seq=1) stays serial and pays no goroutine cost.
 	parallelChunks(b.NumHeads, seq*b.N*b.HeadDim, func(hlo, hhi int) {
 		//perfscan:ignore PS6008 gated-norm sigmoid already vectorized, micro
-		hst := make([]float64, b.N*b.HeadDim) // per-head [N, head_dim] state, reused across this worker's heads
+		var hst []float64
+		if state == nil {
+			hst = make([]float64, b.N*b.HeadDim)
+		}
 		//perfscan:ignore PS6008 gated-norm loop already hoisted, micro
 		xrow := make([]float64, b.HeadDim) // Δ-scaled value row, hoisted out of the i loop
 		for h := hlo; h < hhi; h++ {
@@ -370,8 +390,10 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 			hOff := h * b.HeadDim
 			bOff := b.Intermediate + g*b.N
 			cOff := b.Intermediate + gN + g*b.N
-			for i := range hst {
-				hst[i] = 0
+			if state == nil {
+				clear(hst)
+			} else {
+				hst = state.H[h*b.N*b.HeadDim:][:b.N*b.HeadDim]
 			}
 			for t := range seq {
 				//perfscan:ignore PS3016 OutProj return/store, generic non-hot
@@ -380,23 +402,20 @@ func (b *QuantMamba2Mixer) forward(ctx *backend.Context, u *tensor.Tensor) (*ten
 				for j := range b.HeadDim {
 					xrow[j] = xc[t][hOff+j] * delta
 				}
+				// Accumulate the readout while the updated state row is hot.
+				// Each channel still visits state indices in ascending order.
+				result := y[t][hOff:][:b.HeadDim]
 				for i := range b.N {
-					bi := xc[t][bOff+i]
-					hb := hst[i*b.HeadDim:]
-					for j := range b.HeadDim {
-						//perfscan:ignore PS3084 NewDecodeState one-time init, cold path
-						hb[j] = at*hb[j] + bi*xrow[j]
+					bi, ci := xc[t][bOff+i], xc[t][cOff+i]
+					hb := hst[i*b.HeadDim:][:b.HeadDim]
+					for j, v := range hb {
+						next := at*v + bi*xrow[j]
+						hb[j] = next
+						result[j] += ci * next
 					}
 				}
-				//perfscan:ignore PS6010 same SSD-reduce site covered by PS1006 flag, micro
-				for j := range b.HeadDim {
-					var s float64
-					//perfscan:ignore PS3010 decode-state struct store, generic non-hot
-					for i := range b.N {
-						//perfscan:ignore PS6011 slice-of-slices store, PS6011 false-positive (no strided arith)
-						s += xc[t][cOff+i] * hst[i*b.HeadDim+j]
-					}
-					y[t][hOff+j] = s + Dh*xc[t][hOff+j]
+				for j := range result {
+					result[j] += Dh * xc[t][hOff+j]
 				}
 			}
 		}

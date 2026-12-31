@@ -401,7 +401,6 @@ func (m *nemotronHMoE) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.
 	if err != nil {
 		return nil, err
 	}
-	ids, weights := routeWithSelectionBias(rowLogits(logits), m.bias, m.topK, true, m.normalize, m.scale)
 	input := x
 	if m.latentDown != nil {
 		if input, err = m.latentDown.Forward(ctx, x); err != nil {
@@ -409,16 +408,21 @@ func (m *nemotronHMoE) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.
 		}
 	}
 	out := tensor.New(tensor.F32, input.Shape())
-	sum := out.Storage().F32()
-	for i, id := range ids {
-		y, err := m.experts[id].forward(ctx, input)
-		if err != nil {
-			return nil, err
+	if x.Shape()[0] == 1 {
+		ids, weights := routeWithSelectionBias(rowLogits(logits), m.bias, m.topK, true, m.normalize, m.scale)
+		sum := out.Storage().F32()
+		for i, id := range ids {
+			y, err := m.experts[id].forward(ctx, input)
+			if err != nil {
+				return nil, err
+			}
+			y = y.Contiguous()
+			for j, v := range y.Storage().F32()[:y.Numel()] {
+				sum[j] += float32(weights[i]) * v
+			}
 		}
-		y = y.Contiguous()
-		for j, v := range y.Storage().F32()[y.Offset():][:y.Numel()] {
-			sum[j] += float32(weights[i]) * v
-		}
+	} else if err := m.prefill(ctx, input, logits, out); err != nil {
+		return nil, err
 	}
 	if m.latentUp != nil {
 		if out, err = m.latentUp.Forward(ctx, out); err != nil {
@@ -433,6 +437,51 @@ func (m *nemotronHMoE) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.
 		return nil, err
 	}
 	return exec2(ctx, backend.OpAdd, nil, out, shared)
+}
+
+// Group the two projections by expert, then accumulate in each token's
+// original top-k order. Each slot references a row of its expert output.
+func (m *nemotronHMoE) prefill(ctx *backend.Context, input, logits, out *tensor.Tensor) error {
+	rows, width := input.Shape()[0], input.Shape()[1]
+	routes := make([][]int, len(m.experts))
+	weights := make([]float32, rows*m.topK)
+	for row, score := range rows2D(logits) {
+		ids, w := routeWithSelectionBias(score, m.bias, m.topK, true, m.normalize, m.scale)
+		for rank, id := range ids {
+			slot := row*m.topK + rank
+			routes[id] = append(routes[id], slot)
+			weights[slot] = float32(w[rank])
+		}
+	}
+	src := input.Contiguous().Storage().F32()
+	packed := make([]float32, rows*width)
+	results := make([][]float32, len(weights))
+	for id, slots := range routes {
+		if len(slots) == 0 {
+			continue
+		}
+		for i, slot := range slots {
+			start := slot / m.topK * width
+			copy(packed[i*width:], src[start:start+width])
+		}
+		batch := tensor.WrapFloat32(tensor.Shape{len(slots), width}, packed[:len(slots)*width])
+		y, err := m.experts[id].forward(ctx, batch)
+		if err != nil {
+			return err
+		}
+		values := y.Contiguous().Storage().F32()
+		for i, slot := range slots {
+			results[slot] = values[i*width:][:width]
+		}
+	}
+	dst := out.Storage().F32()
+	for slot, values := range results {
+		sum := dst[slot/m.topK*width:][:width]
+		for j, v := range values {
+			sum[j] += weights[slot] * v
+		}
+	}
+	return nil
 }
 
 func (l *nemotronHAttention) project(ctx *backend.Context, x *tensor.Tensor, width int, work *nn.QuantProjectionWorkspace) (q, k, v *tensor.Tensor, err error) {
@@ -475,8 +524,12 @@ func (m *quantNemotronH) newState() *nemotronHState {
 }
 
 func (m *quantNemotronH) decode(ctx *backend.Context, st *nemotronHState, token int, logits bool) (*tensor.Tensor, error) {
-	x := tensor.New(tensor.F32, tensor.Shape{1, m.dim})
-	if err := m.embedding.GatherRowsF32(x.Storage().F32(), []int{token}); err != nil {
+	return m.run(ctx, st, []int{token}, logits)
+}
+
+func (m *quantNemotronH) run(ctx *backend.Context, st *nemotronHState, tokens []int, logits bool) (*tensor.Tensor, error) {
+	x := tensor.New(tensor.F32, tensor.Shape{len(tokens), m.dim})
+	if err := m.embedding.GatherRowsF32(x.Storage().F32(), tokens); err != nil {
 		return nil, err
 	}
 	reuse := canReuseQuantBuffers(ctx)
@@ -489,7 +542,11 @@ func (m *quantNemotronH) decode(ctx *backend.Context, st *nemotronHState, token 
 		var y *tensor.Tensor
 		switch {
 		case l.mixer != nil:
-			y, err = l.mixer.step(ctx, &st.mix[i], in)
+			if len(tokens) == 1 {
+				y, err = l.mixer.step(ctx, &st.mix[i], in)
+			} else {
+				y, err = l.mixer.scan(ctx, &st.mix[i], in)
+			}
 		case l.attention != nil:
 			a := l.attention
 			q, k, v, projErr := a.project(ctx, in, m.headDim, &st.work)
@@ -499,7 +556,7 @@ func (m *quantNemotronH) decode(ctx *backend.Context, st *nemotronHState, token 
 			keys, vals := st.kv.bufs.appendKV(st.kv.K, st.kv.V, i, k, v)
 			st.kv.K[i], st.kv.V[i] = keys, vals
 			// Nemotron-H deliberately has no positional rotation in its attention blocks.
-			y, err = exec3(ctx, backend.OpMHA, backend.AttnAttrs{Heads: a.heads, KVHeads: a.kvHeads}, q, keys, vals)
+			y, err = exec3(ctx, backend.OpMHA, backend.AttnAttrs{Heads: a.heads, KVHeads: a.kvHeads, Causal: len(tokens) > 1}, q, keys, vals)
 			if err == nil {
 				y, err = a.qkv.Wo.Forward(ctx, y)
 			}
@@ -548,8 +605,15 @@ func (m *quantNemotronH) Generate(prompt []int, maxNew int, sampler TokenSampler
 		ctx = ctx.WithBackend(options.Backend)
 	}
 	state := m.newState()
-	for _, tok := range prompt[:len(prompt)-1] {
-		if _, err := m.decode(ctx, state, tok, false); err != nil {
+	// Bound mixer scratch and routed activations independently of context.
+	// Keep the sampling row on the normal single-token decode path.
+	chunk := 1
+	switch ctx.Backend.Name() {
+	case backend.CPU, backend.CPUQ8K:
+		chunk = 128
+	}
+	for part := range slices.Chunk(prompt[:len(prompt)-1], chunk) {
+		if _, err := m.run(ctx, state, part, false); err != nil {
 			return nil, err
 		}
 	}
