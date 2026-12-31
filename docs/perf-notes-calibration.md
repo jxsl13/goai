@@ -13013,3 +13013,99 @@ These timings depend on requests being ready together.
 Simultaneous sends to an idle server may instead start
 with one request followed by a mixed decode and prefill
 step. The optimization adds no wait to assemble a batch.
+
+## Scoring beside a live stream
+
+At `2cb6863d6`, a mixed step could process the next token
+of a live stream and all but the last token of a short
+incoming prompt. The new request then waited for the next
+decode pass. Select both output rows in the first mixed
+step when the live row and the complete suffix fit one
+eight-row tile on the [measured dense layouts](#scoring-short-mapped-dense-prompts).
+Keep the decode row first, regardless of admission order.
+Count only the preceding prompt rows as prefill. Either
+client can require logits.
+
+First try one to three live streams with one fresh prompt
+of length 3 through 12. On Phi-4 Mini, median time to first
+text for the new request fell from 72.5 to 51.2 ms across
+the 30 cases. But the median largest overlapping pause
+rose from 27.4 to 31.3 ms. One Phi response differed with
+two live streams. On Qwen2.5-Coder-7B the pause rose from
+42.2 to 52.8 ms. Restrict the change to one live stream
+and one complete prompt with 3–7 uncached tokens.
+
+### Fixed-capacity comparison
+
+Use Go 1.27.5 on a 19-core M2 Pro, 16 slots, 16384 unified
+KV tokens and 2048 per slot. Disable speculation and
+calibration. Stream greedy completions with EOS ignored
+and repetition penalty one. Prime with 32 input and four
+output tokens. For each trial send an eight-token prompt
+requesting ten outputs. Immediately after its first text
+arrives, send the second prompt requesting four outputs.
+
+Sweep lengths 3 through 8 twice without prompt caching,
+then twice with caching and 128 prefix tokens for the new
+request. Prime that prefix with ID 13 appended. Use the
+[cycled sequence](#short-qwen3-suffixes-after-a-shared-prefix)
+for the prefix and the interiors of both prompts. Trial
+r starts at one and increments across all sweeps. Start
+the active prompt with ID `1000 + 100*r` and the incoming
+suffix with the next ID. End both with ID 13.
+
+Run parent, revision, revision, parent. For each trial
+measure the largest interval between active text events
+overlapping the incoming wait. Report median milliseconds
+over 20 trials per cell, excluding the eight-row control.
+
+| Model | Hit | Parent first text | Revised first text | Parent gap | Revised gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phi-4 Mini | 0 | 65.04 | 41.22 | 24.09 | 23.82 |
+| Phi-4 Mini | 128 | 65.98 | 41.36 | 24.39 | 24.36 |
+| Granite-4.2-3B | 0 | 61.72 | 39.22 | 22.56 | 22.64 |
+| Granite-4.2-3B | 128 | 62.60 | 39.64 | 22.96 | 23.12 |
+| Qwen2.5-Coder-7B | 0 | 104.97 | 66.67 | 38.93 | 38.87 |
+| Qwen2.5-Coder-7B | 128 | 105.43 | 68.17 | 39.06 | 39.56 |
+
+Median time from arrival until both clients finished fell
+in all six cells. All 288 paired response texts matched
+including controls and both run orders.
+
+### Automatic calibration and parity
+
+Run revision then parent with fresh automatic calibration
+and the same trial order. Both Phi processes chose 256
+prompt rows, and both Granite and Coder pairs chose 512.
+Granite selected 36 slots on the revision and 16 on the
+parent. All other launches selected 16. Both clients fit
+each configuration. Median milliseconds over ten trials
+per cell follow.
+
+| Model | Hit | Parent first text | Revised first text | Parent gap | Revised gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phi-4 Mini | 0 | 65.19 | 41.86 | 24.02 | 24.27 |
+| Phi-4 Mini | 128 | 66.06 | 42.51 | 24.46 | 24.68 |
+| Granite-4.2-3B | 0 | 64.97 | 41.78 | 23.97 | 23.72 |
+| Granite-4.2-3B | 128 | 65.59 | 40.54 | 24.21 | 23.46 |
+| Qwen2.5-Coder-7B | 0 | 105.10 | 66.48 | 39.08 | 39.01 |
+| Qwen2.5-Coder-7B | 128 | 105.67 | 67.05 | 39.46 | 39.55 |
+
+All 144 paired texts matched, including the control.
+These timings cover one incoming request during one
+active stream. More active streams and wider prompts
+retain the previous schedule.
+
+Compare both emitted tokens to the previous mixed step
+and its following grouped decode. Feed the same next token
+to the live stream, then restore the incoming prompt to
+its penultimate position and score its last token again.
+Include a greedy incoming client alongside a live sampler
+that requires logits. All 129 distribution comparisons
+agreed on the best token. Maximum total variation was
+0.001393.
+
+```sh
+go test -race ./nlp/gpu -run '^TestLiveDensePromptPlan$' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestLiveDensePromptScores$' -count=1 -v
+```

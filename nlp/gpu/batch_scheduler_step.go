@@ -899,9 +899,12 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	} else {
 		remaining = min(remaining, prefillBatch)
 	}
-	if len(b.ready) == 0 && b.canSampleTogether(running, remaining, ctxSize) {
+	if longestPrompt > 0 && b.canSampleTogether(running, remaining, ctxSize) {
 		b.sampleBatch = true
 		for _, r := range running {
+			if len(b.ready) > 0 && r == b.ready[0] {
+				continue // Its decode row is already first in the batch.
+			}
 			b.prefill = append(b.prefill, r)
 			add(r, len(r.history)-r.pos)
 		}
@@ -1164,8 +1167,21 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		return false
 	}
 	reuse := running[0].reusePrompt
-	qwen3 := d.qwen3PromptPeers()
 	limit := budget
+	if len(b.ready) > 0 {
+		// Keep one live stream and one complete prompt in the same
+		// eight-row tile. Wider batches can delay the next live token.
+		if d.denseSampleRows == 0 || len(b.ready) != 1 || len(running) != 2 {
+			return false
+		}
+		active := b.ready[0]
+		if !active.readyToDecode() || active.resident != nil || active.drafts || active.mtp ||
+			active.background || active.preempted || active.reusePrompt != reuse || reuse && !active.promptRemembered {
+			return false
+		}
+		limit = min(limit, 7)
+	}
+	qwen3 := d.qwen3PromptPeers()
 	if qwen3 {
 		// Keep the sampling row separate on 8B. Joint scoring
 		// changed a greedy continuation on a six-token prompt.
@@ -1200,6 +1216,9 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 		if len(b.prefillWait) != 0 && b.prefillWait[i] || len(b.prefillEnd) != 0 && b.prefillEnd[i] != 0 || r.queuedPrefix > 0 {
 			return false
 		}
+		if len(b.ready) > 0 && r == b.ready[0] {
+			continue
+		}
 		// Keep short remainders from earlier prefill chunks on the
 		// regular path. Only the admission position qualifies.
 		if qwen3 && (r.promptLen-r.pos > qwen3PromptLimit(r.pos) || r.pos != r.stream.CachedPromptTokens()) {
@@ -1230,6 +1249,9 @@ func (b *batchIteration) canSampleTogether(running []*scheduledBatchRequest, bud
 // Only the preceding rows count toward the prefill metric.
 func (b *batchIteration) sampleTogether() error {
 	greedy := true
+	for _, r := range b.ready {
+		greedy = greedy && r.greedy()
+	}
 	for _, r := range b.prefill {
 		greedy = greedy && r.greedy()
 	}

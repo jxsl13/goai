@@ -769,3 +769,64 @@ func TestMappedDensePromptPeersPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveDensePromptPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rows, chunk int
+		want        bool
+	}{
+		{"small", 3, 32, true}, {"full", 7, 7, true}, {"reversed", 6, 32, true},
+		{"over", 8, 32, false}, {"short", 2, 32, false}, {"budget", 7, 6, false},
+		{"draft", 5, 32, false}, {"unpublished", 5, 32, false}, {"resident", 5, 32, false},
+		{"second stream", 5, 32, false}, {"second prompt", 5, 32, false},
+		{"split", 5, 32, false}, {"pending", 5, 32, false}, {"other model", 5, 32, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &batchedMetalDecoder{model: &Decoder{}, denseSampleRows: 64, paged: &metalPagedKV{}}
+			step := batchIteration{mixed: d}
+			request := func(n int) *scheduledBatchRequest {
+				return &scheduledBatchRequest{
+					history: make([]int, n), promptLen: n, end: n + 4, reusePrompt: true, logprobs: -1,
+					stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+				}
+			}
+			active := request(9)
+			active.promptLen, active.pos, active.lastToken, active.promptRemembered = 8, 8, time.Now(), true
+			active.history[8] = 42
+			prompt := request(32 + tc.rows)
+			prompt.pos = 32
+			prompt.stream.cached.Store(32)
+			running := []*scheduledBatchRequest{active, prompt}
+			switch tc.name {
+			case "reversed":
+				running[0], running[1] = prompt, active
+			case "draft":
+				active.drafts = true
+			case "unpublished":
+				active.promptRemembered = false
+			case "resident":
+				active.resident = &metalBatchLogits{}
+			case "second stream":
+				extra := *active
+				running = append(running, &extra)
+			case "second prompt":
+				running = append(running, request(5))
+			case "split":
+				prompt.stream.cached.Store(0)
+			case "pending":
+				active.lastToken = time.Time{}
+			case "other model":
+				d.denseSampleRows = 0
+			}
+			step.build(running, 128, 128, tc.chunk, true, true, 512)
+			if step.sampleBatch != tc.want {
+				t.Fatalf("joint scoring %t, want %t", step.sampleBatch, tc.want)
+			}
+			if tc.want && (len(step.seqs) != 2 || step.ready[0] != active || step.prefill[0] != prompt ||
+				len(step.groups[0]) != 1 || step.groups[0][0] != 42 || len(step.groups[1]) != tc.rows) {
+				t.Fatalf("unexpected live and prompt groups %v", step.groups)
+			}
+		})
+	}
+}
