@@ -1,0 +1,204 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCShort/small/q1         	  182607	       656.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q4         	   17005	      7163 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q16        	   10000	     10446 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q128       	    1462	     85417 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q1    	   10000	     10548 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q4    	    1972	     64066 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q16   	     939	    128424 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q128  	     100	   1101518 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q1        	    5298	     27009 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q4        	    1046	    109793 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q16       	     327	    368156 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q128      	      40	   3087593 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q1          	    6769	     19129 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q4          	    1304	     88231 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q16         	     412	    308863 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q128        	      49	   2386848 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q1        	    1460	     83449 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q4        	     321	    363511 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q16       	      96	   1242333 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q128      	      12	  10494007 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q1         	     846	    135793 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q4         	     222	    552153 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q16        	      58	   2105109 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q128       	       7	  16683369 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q1          	     333	    352668 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q4          	      91	   1395945 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q16         	      19	   5532708 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q128        	       3	  43507680 ns/op	    1024 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCShort/small/q1         	  154945	       733.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q4         	   15706	      7549 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q16        	    9848	     11062 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q128       	    1561	     84888 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q1    	   12375	      9566 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q4    	    1971	     59852 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q16   	     846	    134923 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q128  	     106	   1091996 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q1        	    5242	     24573 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q4        	    1069	    108706 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q16       	     307	    395414 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q128      	      39	   3109118 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q1          	    6615	     20304 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q4          	    1261	     85567 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q16         	     388	    301456 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q128        	      54	   2235258 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q1        	    1579	     75888 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q4        	     352	    339437 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q16       	     100	   1172656 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q128      	      12	   9381757 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q1         	    1002	    119289 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q4         	     242	    494485 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q16        	      62	   1887827 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q128       	       7	  15220899 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q1          	     384	    311425 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q4          	      93	   1285821 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q16         	      24	   5055295 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q128        	       3	  40708875 ns/op	    1024 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCShort/small/q1         	  187440	       645.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q4         	   17581	      6785 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q16        	   12063	      9986 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q128       	    1590	     74140 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q1    	   14150	      8479 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q4    	    2223	     53915 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q16   	     980	    122275 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q128  	     124	    959352 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q1        	    5124	     24145 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q4        	    1173	    100137 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q16       	     336	    356297 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q128      	      42	   2822401 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q1          	    6786	     17663 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q4          	    1501	     80011 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q16         	     430	    278428 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q128        	      54	   2153815 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q1        	    1581	     75528 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q4        	     352	    339191 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q16       	     100	   1172746 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q128      	      12	   9429080 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q1         	     984	    120989 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q4         	     238	    501202 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q16        	      61	   1910367 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q128       	       7	  15410798 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q1          	     385	    311262 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q4          	      93	   1274578 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q16         	      24	   4945010 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q128        	       3	  39777694 ns/op	    1024 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCShort/small/q1         	  190016	       632.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q4         	   17581	      6779 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q16        	   12133	      9890 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q128       	    1617	     74177 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q1    	   14139	      8484 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q4    	    2229	     53866 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q16   	     980	    122491 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q128  	     124	    959582 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q1        	    5330	     22733 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q4        	    1230	     97660 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q16       	     340	    351123 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q128      	      42	   2785398 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q1          	    6901	     17350 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q4          	    1521	     78843 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q16         	     439	    273527 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q128        	      55	   2153650 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q1        	    1579	     75843 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q4        	     352	    339353 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q16       	     100	   1175876 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q128      	      12	   9377392 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q1         	    1002	    119216 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q4         	     242	    494349 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q16        	      62	   1888583 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q128       	       7	  15223470 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q1          	     382	    311953 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q4          	      93	   1276608 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q16         	      24	   4955269 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q128        	       3	  39548097 ns/op	    1024 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCShort/small/q1         	  189361	       633.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q4         	   17566	      6781 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q16        	   12130	      9899 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q128       	    1612	     74180 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q1    	   14170	      8467 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q4    	    2224	     53897 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q16   	     980	    122452 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q128  	     124	    959877 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q1        	    5305	     22488 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q4        	    1228	     97889 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q16       	     340	    351348 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q128      	      42	   2785546 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q1          	    6862	     17355 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q4          	    1524	     78916 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q16         	     432	    274461 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q128        	      55	   2180723 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q1        	    1590	     75656 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q4        	     351	    339677 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q16       	     100	   1171900 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q128      	      12	   9378299 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q1         	    1004	    119143 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q4         	     242	    494457 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q16        	      62	   1885310 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q128       	       7	  15192446 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q1          	     384	    311685 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q4          	      93	   1276243 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q16         	      24	   4951186 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q128        	       3	  39562167 ns/op	    1024 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCShort/small/q1         	  186379	       661.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q4         	   16579	      7196 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q16        	   10000	     10077 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/small/q128       	    1567	     75590 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q1    	   13758	      9022 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q4    	    2196	     54873 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q16   	     964	    124391 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/continuous/q128  	     122	    976734 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q1        	    5222	     23665 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q4        	    1172	    113383 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q16       	     224	    531330 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/linear/q128      	      30	   3759501 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q1          	    6520	     18744 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q4          	    1456	     83207 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q16         	     421	    284991 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/poly/q128        	      54	   2236938 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q1        	    1522	     77962 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q4        	     348	    345858 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q16       	      97	   1195756 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/medium/q128      	      12	   9699809 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q1         	     973	    123289 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q4         	     226	    528156 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q16        	      61	   1920635 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/image/q128       	       7	  15503113 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q1          	     375	    317845 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q4          	      92	   1298446 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q16         	      22	   5023044 ns/op	     128 B/op	       1 allocs/op
+BenchmarkSVCShort/wide/q128        	       3	  47011333 ns/op	    1024 B/op	       1 allocs/op
+PASS
