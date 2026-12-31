@@ -83,13 +83,30 @@ func (w *mappedDecodeWeight) FirstPageForkRows() (minShared, shortLimit, copyLim
 		// Full copies changed greedy decisions on the 16- and 27-row
 		// probes. Keep the independently verified splits for both.
 		return 8, 13, 17
-	case arch == "qwen3" && w.n == 2560 && w.k == 9728,
-		arch == "granite" && w.n == 2560 && w.k == 8192,
-		arch == "qwen2" && w.n == 3584 && w.k == 18944,
-		arch == "phi3" && w.n == 3072 && w.k == 8192:
+	case arch == "qwen3" && w.n == 2560 && w.k == 9728, w.shortDenseDown(arch):
 		return 8, 0, 31
 	}
 	return 0, 0, 0
+}
+
+// Identify the measured dense models from the intact down projection.
+// Phi stores gate and up together.
+func (w *mappedDecodeWeight) shortDenseDown(arch string) bool {
+	return arch == "granite" && w.n == 2560 && w.k == 8192 ||
+		arch == "qwen2" && w.n == 3584 && w.k == 18944 ||
+		arch == "phi3" && w.n == 3072 && w.k == 8192
+}
+
+// DensePromptSampleRows caps joint scoring at the last single-grid
+// projection. Row 65 can cost more than a separate decode.
+func (w *mappedDecodeWeight) DensePromptSampleRows() int {
+	if w.qt == qtQ6_K && DeviceName() == "Apple M2 Pro" {
+		arch, _ := w.model.Metadata["general.architecture"].(string)
+		if w.shortDenseDown(arch) {
+			return 64
+		}
+	}
+	return 0
 }
 
 // ShortPrefillTile reports the row count that can project this mapped

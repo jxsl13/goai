@@ -1124,6 +1124,11 @@ func (b *batchIteration) canSamplePrefill(r *scheduledBatchRequest, ctxSize int)
 	if !ok || !d.predictPrompt(rows, r.pos, r.drafts) {
 		return false
 	}
+	// Only score complete text suffixes. A remainder from a previous
+	// scheduler step may have used a different projection width.
+	if d.denseSampleRows > 0 && (len(r.media) > 0 || r.pos != r.stream.CachedPromptTokens()) {
+		return false
+	}
 	if len(r.media) > 0 && (d.llamaSampleMin > 0 || d.sampleRowLimit > 0 && (d.model.denseQwen35() || d.model.qwen35.mlx4Experts)) {
 		return false
 	}
