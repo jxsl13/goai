@@ -27,7 +27,12 @@ import (
 // q, k are [seq, d_k]; v is [seq, d_v]; beta is [seq, 1] (∈ (0,1), caller-computed
 // e.g. σ(x·w_β) — projection-agnostic like the other attention cores). The result
 // is [seq, d_v], differentiable w.r.t. q, k, v and beta.
+// On ordinary CPU and BLAS tapes the normalized memory recurrence is
+// recorded as a single operation for sequences of two or more tokens.
 func DeltaNet(ctx *backend.Context, q, k, v, beta *tensor.Tensor) (*tensor.Tensor, error) {
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
 	for _, t := range []*tensor.Tensor{q, k, v, beta} {
 		if t.Ndim() != 2 {
 			return nil, fmt.Errorf("nn: DeltaNet wants rank-2 inputs, got %v", t.Shape())
@@ -60,11 +65,16 @@ func DeltaNet(ctx *backend.Context, q, k, v, beta *tensor.Tensor) (*tensor.Tenso
 		return nil, err
 	}
 	dv := v.Shape()[1]
+	if ctx.Recorder != nil && seq > 1 && dk > 0 && dv > 0 &&
+		q.Dtype() == k.Dtype() && q.Dtype() == v.Dtype() && q.Dtype() == beta.Dtype() &&
+		canFuseHost(ctx, backend.OpDeltaRule, q.Dtype()) {
+		return ex(backend.OpDeltaRule, nil, qn, kn, v, beta)
+	}
 	// Fused typed-F64 fast path (see gated_deltanet.go): eliminates ~14 backend-op
 	// dispatches + tiny-tensor allocs per timestep by running the delta-rule recurrence
 	// on raw []float64 with the state S reused in place. Bit-identical (ascending-order
 	// dots, no reorder, no FMA); non-F64 falls to the dispatch loop below.
-	if ctx.Recorder == nil { // fused inference path (no autograd taping); training keeps the dispatch loop for backprop
+	if ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
 		if qs, ks, vs, bs := flatF64(qn), flatF64(kn), flatF64(v), flatF64(beta); qs != nil && ks != nil && vs != nil && bs != nil {
 			out := tensor.NewOn(ctx.Device(), q.Dtype(), tensor.Shape{seq, dv})
 			os := flatF64(out)

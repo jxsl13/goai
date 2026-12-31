@@ -15,6 +15,62 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## DeltaNet training on Apple M2 Pro, 2026-12-31
+
+With eight workers, Gated DeltaNet forward and all five gradients at
+512 tokens and width 8 fell from **24.43 to 0.57 ms** in FP64. Allocations
+fell from 124.29 to 0.76 MB. The fastest of four eager PyTorch CPU
+comparisons took 1.62 ms. At 256 tokens and width 64, FP32 GoAI fell
+from 30.53 to 4.14 ms and PyTorch was faster at 0.91 ms.
+
+The previous 256-token FP32 gated pilot counted over 74000 allocations.
+Ordinary CPU and BLAS tapes now record one delta-rule operation after
+normalizing queries and keys. Plain DeltaNet and Gated DeltaNet share the
+same recurrence. Each value channel has an independent row of memory.
+The gradient of that row can propagate backward using only the normalized
+inputs, gates and output cotangent. It does not need the forward memory.
+
+The kernel saves forward and backward states at up to seven boundaries
+and replays each time block independently. The boundary count also caps
+checkpoint storage at twice the size of the key matrix. Workers visit
+value channels in order and round the write and prediction contributions
+to the key gradient separately. This avoids dividing by a decay gate.
+Single-token training, explicit routing, custom recorders and anomaly
+detection retain the original graph.
+
+| Variant | Tokens × key × value | Type | Prior GoAI ms | Updated GoAI ms | Best PyTorch ms |
+|---|---|---|---:|---:|---:|
+| Gated | 8 × 8 × 8 | FP32 | 0.128 | 0.024 | 0.510 |
+| Plain | 64 × 32 × 32 | FP32 | 2.125 | 0.449 | 0.481 |
+| Gated | 64 × 32 × 32 | FP32 | 2.853 | 0.490 | 0.540 |
+| Gated | 128 × 32 × 64 | FP32 | 10.134 | 1.352 | 0.601 |
+| Plain | 256 × 64 × 64 | FP32 | 23.157 | 3.412 | 0.802 |
+| Gated | 256 × 64 × 64 | FP32 | 30.527 | 4.144 | 0.914 |
+| Gated | 256 × 64 × 64 | FP64 | 35.714 | 4.455 | 1.309 |
+| Plain | 512 × 8 × 8 | FP64 | 22.254 | 0.583 | 1.491 |
+| Gated | 512 × 8 × 8 | FP64 | 24.427 | 0.571 | 1.617 |
+
+Darwin arm64, Go 1.27.5 without CGO and PyTorch 2.12.1 eager CPU. The
+table shows eight-worker medians. [All rounds](../internal/benchcompare/leadership/evidence/m2-delta-training-20261231/timings.csv)
+cover one and eight workers, default and experimental SIMD GoAI, and
+eight alternating rounds. Each sample uses two calls for the baseline
+and eight for updated GoAI and PyTorch. PyTorch uses triangular solves
+over the full sequence or blocks of 32, 64 or 128 tokens, capped at
+the sequence length. The fixtures have bounded positive decay products.
+Both libraries normalize the same inputs and propagate the same nonuniform
+cotangents. The results exclude projection layers, optimizers and GPU
+kernels. Python dispatch contributes to the short-case gap.
+
+Outputs and all gradients matched the composite path bit for bit on
+the 20 default CPU fixtures. Tests also cover reset gates, padding,
+uneven block boundaries and both consuming and reusable tapes.
+
+Copy `nn/delta_training_bench_test.go` to a checkout of `6b52ae042`.
+Build both revisions with `CGO_ENABLED=0 go test -c ./nn` and repeat with
+`GOEXPERIMENT=simd`. Run the [comparison driver](../internal/benchcompare/delta_training_compare.py)
+from the updated repository root with absolute binary paths in default
+before, default after, SIMD before, SIMD after order.
+
 ## Gated linear attention training on Apple M2 Pro, 2026-12-31
 
 With eight workers, one FP32 gated linear attention head at 1024 tokens

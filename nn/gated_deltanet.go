@@ -26,7 +26,12 @@ import (
 //
 // q, k are [seq, d_k]; v is [seq, d_v]; alpha, beta are [seq, 1]. The result is
 // [seq, d_v], differentiable w.r.t. q, k, v, alpha and beta.
+// On ordinary CPU and BLAS tapes the normalized memory recurrence is
+// recorded as a single operation for sequences of two or more tokens.
 func GatedDeltaNet(ctx *backend.Context, q, k, v, alpha, beta *tensor.Tensor) (*tensor.Tensor, error) {
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
 	for _, t := range []*tensor.Tensor{q, k, v, alpha, beta} {
 		if t.Ndim() != 2 {
 			return nil, fmt.Errorf("nn: GatedDeltaNet wants rank-2 inputs, got %v", t.Shape())
@@ -67,6 +72,11 @@ func GatedDeltaNet(ctx *backend.Context, q, k, v, alpha, beta *tensor.Tensor) (*
 	if err != nil {
 		return nil, err
 	}
+	if ctx.Recorder != nil && seq > 1 && dk > 0 && dv > 0 &&
+		q.Dtype() == k.Dtype() && q.Dtype() == v.Dtype() && q.Dtype() == beta.Dtype() &&
+		q.Dtype() == alpha.Dtype() && canFuseHost(ctx, backend.OpDeltaRule, q.Dtype()) {
+		return ex(backend.OpDeltaRule, nil, qn, kn, v, beta, alpha)
+	}
 	// Fused typed-F64 fast path: the per-step recurrence otherwise dispatches ~16 backend
 	// ops AND heap-allocates ~16 tiny tensors per timestep — O(seq) dispatch/alloc overhead
 	// on microscopic [d_v,d_k] work. Run the whole recurrence on raw []float64 with the
@@ -75,7 +85,7 @@ func GatedDeltaNet(ctx *backend.Context, q, k, v, alpha, beta *tensor.Tensor) (*
 	// loops, reproduced op-for-op here (no reduction reorder, no FMA); the kept
 	// qkL2NormalizeLastAxis makes normalization exact. Non-F64 / non-contiguous falls to
 	// the dispatch loop below.
-	if ctx.Recorder == nil { // fused inference path (no autograd taping); training keeps the dispatch loop for backprop
+	if ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
 		if qs, ks, vs, als, bs := flatF64(qn), flatF64(kn), flatF64(v), flatF64(alpha), flatF64(beta); qs != nil && ks != nil && vs != nil && als != nil && bs != nil {
 			out := tensor.NewOn(ctx.Device(), q.Dtype(), tensor.Shape{seq, dv})
 			os := flatF64(out)
