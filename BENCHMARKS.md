@@ -1206,6 +1206,13 @@ features, scikit-learn led prediction at one worker. All 28 fixtures
 matched both SciPy and scikit-learn labels.
 [Packed search bounds, memory and fit comparisons](internal/benchcompare/leadership/evidence/m2-knn-blocks-20261231/README.md).
 
+With batched scans on M2 Pro, the one-worker 128-feature benchmark
+took 2.79 ms for 512 predictions against 5.19 ms in scikit-learn.
+The packed index now supports up to 1024 features. For 128 queries
+with 784 features, scikit-learn led at one worker (2.47 versus 2.59 ms)
+and GoAI led at 12 workers (0.59 versus 2.24 ms).
+[Batch timings, scratch memory and wider feature sets](internal/benchcompare/leadership/evidence/m2-knn-triples-20261231/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

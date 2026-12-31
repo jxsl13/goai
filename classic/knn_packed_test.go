@@ -13,7 +13,7 @@ func TestPackedKNNMatchesExhaustive(t *testing.T) {
 		t.Skip("requires packed k-NN scoring")
 	}
 	rng := rand.New(rand.NewPCG(80, 31))
-	for _, d := range []int{knnMinPackedFeatures(513), 9, 15, 16, 17, 32, 127, 128} {
+	for _, d := range []int{knnMinPackedFeatures(513), 9, 15, 16, 17, 32, 127, 128, 129, 257, 784, 1024} {
 		for _, exp := range []int{-479, 0, 479} {
 			const n = 513
 			x := make([][]float64, n)
@@ -40,7 +40,7 @@ func TestPackedKNNMatchesExhaustive(t *testing.T) {
 							q[j] = (q[j] + x[n-1-i][j]) / 2
 						}
 					}
-					got := search(q, &scratch)
+					got := search.nearest(q, &scratch)
 					want := nearest(x, q, cfg)
 					if !slices.Equal(got, want) {
 						t.Fatalf("d=%d exp=%d k=%d q=%d: got %v, want %v", d, exp, k, i, got, want)
@@ -65,7 +65,7 @@ func TestPackedKNNTiesAndFallback(t *testing.T) {
 		t.Fatal("expected packed search")
 	}
 	var s knnScratch
-	if got := search(q, &s)[0]; got != (neighbour{1, 0}) {
+	if got := search.nearest(q, &s)[0]; got != (neighbour{1, 0}) {
 		t.Fatalf("rounded tie: got %v", got)
 	}
 	// Call the cold fallback concurrently, keeping query scratch private.
@@ -75,7 +75,7 @@ func TestPackedKNNTiesAndFallback(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			var scratch knnScratch
-			g := search(q, &scratch)[0]
+			g := search.nearest(q, &scratch)[0]
 			if g.idx != want.idx || math.Float64bits(g.dist) != math.Float64bits(want.dist) {
 				t.Errorf("NaN query: got %+v, want %+v", g, want)
 			}
@@ -84,7 +84,7 @@ func TestPackedKNNTiesAndFallback(t *testing.T) {
 	wg.Wait()
 	for _, v := range []float64{math.Inf(1), math.Inf(-1), math.MaxFloat64, 1000} {
 		q[0] = v
-		if got, want := search(q, &s), nearest(x, q, cfg); !slices.Equal(got, want) {
+		if got, want := search.nearest(q, &s), nearest(x, q, cfg); !slices.Equal(got, want) {
 			t.Fatalf("query %g: got %v, want %v", v, got, want)
 		}
 	}
@@ -109,7 +109,7 @@ func TestPackedKNNChoosesGeometry(t *testing.T) {
 		{512, 5, 5, "uniform", false}, {512, 8, 5, "uniform", true},
 		{512, 15, 5, "uniform", true},
 		{4097, 8, 5, "uniform", false}, {4097, 12, 5, "uniform", true},
-		{65536, 8, 5, "grid", false}, {65537, 15, 5, "uniform", false}, {4096, 8, 5, "line", false}, {512, 129, 5, "uniform", false},
+		{65536, 8, 5, "grid", false}, {65537, 15, 5, "uniform", false}, {4096, 8, 5, "line", false}, {512, 129, 5, "uniform", true}, {512, 1024, 5, "uniform", true}, {512, 1025, 5, "uniform", false},
 		{512, 20, 17, "uniform", false}, {4000, 20, 5, "line", false},
 		{4000, 64, 5, "line", false}, {4000, 64, 5, "grid", true},
 	} {
@@ -249,7 +249,7 @@ func TestPackedKNNProjectionBoundaries(t *testing.T) {
 			for j := range q {
 				q[j] += shift * float64(1+j%3)
 			}
-			if got, want := search(q, &scratch), nearest(x, q, cfg); !slices.Equal(got, want) {
+			if got, want := search.nearest(q, &scratch), nearest(x, q, cfg); !slices.Equal(got, want) {
 				t.Fatalf("shift %g row %d: got %v, want %v", shift, i, got, want)
 			}
 		}
@@ -275,7 +275,7 @@ func TestKNNSeedBlockRanks(t *testing.T) {
 					t.Fatalf("no index n=%d shape=%s", n, shape)
 				}
 				for i, q := range x[n-1:] {
-					got, want := search(q, &scratch), nearest(x[:n], q, cfg)
+					got, want := search.nearest(q, &scratch), nearest(x[:n], q, cfg)
 					if !slices.Equal(got, want) {
 						t.Fatalf("shape=%s n=%d k=%d q=%d got %v want %v", shape, n, k, i, got, want)
 					}
@@ -295,7 +295,7 @@ func TestKNNSeedBlockRoundedTie(t *testing.T) {
 	x[0][0], x[1][0], x[0][1] = 1, 1, math.Ldexp(1, -26)
 	var s knnScratch
 	search := newPackedKNNSearch(x, knnConfig{k: 1, metric: KNNEuclidean})
-	if got := search(q, &s)[0]; got != (neighbour{1, 0}) {
+	if got := search.nearest(q, &s)[0]; got != (neighbour{1, 0}) {
 		t.Fatalf("rounded tie %v", got)
 	}
 	if len(s.packedScores) == 0 {
@@ -318,7 +318,7 @@ func TestKNNTrainingCodes(t *testing.T) {
 			}
 		}
 	}
-	for _, d := range []int{4, 7, 8, 13, 15, 16, 17, 20, 31, 32, 63, 64, 65, 127, 128} {
+	for _, d := range []int{4, 7, 8, 13, 15, 16, 17, 20, 31, 32, 63, 64, 65, 127, 128, 129, 255, 512, 784, 1024} {
 		x, _ := knnGeometryData(515, d, "uniform")
 		for i, row := range x {
 			for j := range row {
@@ -381,5 +381,70 @@ func TestKNNRangeNonfinite(t *testing.T) {
 			}
 			x[18][j] = saved
 		}
+	}
+}
+
+func TestKNNWideBatchOutputs(t *testing.T) {
+	const n = 1043
+	x, y := knnGeometryData(n+71, 129, "uniform")
+	train, queries := x[:n], x[n:]
+	// Include exact ties and an outlier that rejects a shared scan.
+	train[1], train[16], train[n-1] = queries[0], queries[0], queries[0]
+	queries[13][0] = 1e6
+	target := make([]float64, n)
+	for i := range target {
+		target[i] = float64(i%29) - 13.5
+	}
+	opts := []KNNOption{WithKNNWeights(KNNDistance), WithKNNK(7)}
+	c, r := NewKNNClassifier(opts...), NewKNNRegressor(opts...)
+	if err := c.Fit(train, y[:n]); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Fit(train, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range []int{1, 2, 3, 4, 5, 71} {
+		q := queries[:count]
+		labels, err := c.Predict(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probs, err := c.PredictProba(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, err := r.Predict(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, row := range q {
+			nb := nearest(train, row, c.cfg)
+			weights := knnWeightsInto(nb, KNNDistance, &knnScratch{})
+			scores := make([]float64, len(c.classes))
+			var sum, total float64
+			for j, pt := range nb {
+				scores[c.yi[pt.idx]] += weights[j]
+				sum += weights[j] * target[pt.idx]
+				total += weights[j]
+			}
+			best := slices.Index(scores, slices.Max(scores))
+			var norm float64
+			for _, v := range scores {
+				norm += v
+			}
+			for j := range scores {
+				scores[j] /= norm
+			}
+			if labels[i] != c.classes[best] || values[i] != sum/total || !slices.Equal(probs[i], scores) {
+				t.Fatalf("count=%d row=%d", count, i)
+			}
+		}
+	}
+	// Re-fitting onto a different geometry must release the packed index.
+	if err := c.Fit(train[:20], y[:20]); err != nil || c.packed != nil {
+		t.Fatalf("refit: %v", err)
+	}
+	if newPackedIndex(train) != nil {
+		t.Fatal("DBSCAN must retain its radius buffer limit")
 	}
 }
