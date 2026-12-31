@@ -262,9 +262,13 @@ func (b *batchIteration) nestedPrompts(running []*scheduledBatchRequest, first, 
 	longest := running[leader]
 	end := len(longest.history) - 1
 	short := len(running[order[0]].history) - 1
-	// Avoid reshaping first-page forks or delaying a short prompt
-	// for a much longer peer. Full pages are already shared.
-	if short-header < sharedPromptBlock || short%sharedPromptBlock < 8 || end == short || end-short >= sharedPromptBlock {
+	// Keep first-page forks unchanged. Beyond a shared header,
+	// a single projection tile can pay for a private tail copy.
+	if short < sharedPromptBlock || short-header < 8 || short%sharedPromptBlock < 8 {
+		return false
+	}
+	// Avoid delaying a short prompt for a much longer peer.
+	if end == short || end-short >= sharedPromptBlock {
 		return false
 	}
 	for i, index := range order {

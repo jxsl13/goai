@@ -772,7 +772,7 @@ func TestShortFirstPageForkLimit(t *testing.T) {
 func TestNestedPromptHeaderChains(t *testing.T) {
 	for _, tc := range []string{
 		"follower source", "leader source", "partial", "blocked", "advanced",
-		"singleton", "divergent", "draft", "short", "unaligned", "missing",
+		"singleton", "divergent", "draft", "short", "unaligned", "missing", "tile", "below tile",
 	} {
 		t.Run(tc, func(t *testing.T) {
 			var running []*scheduledBatchRequest
@@ -802,6 +802,10 @@ func TestNestedPromptHeaderChains(t *testing.T) {
 				running[3].drafts = true
 			case "short":
 				step.prefixShared[2] = 96
+			case "tile":
+				step.prefixShared[2] = 112
+			case "below tile":
+				step.prefixShared[2] = 113
 			case "unaligned":
 				step.prefixShared[2] = 76
 			}
@@ -809,7 +813,11 @@ func TestNestedPromptHeaderChains(t *testing.T) {
 				running[source].pos = step.prefixShared[2]
 			}
 			ok := step.planHeaderChains(running, 0, 4)
-			want := tc == "follower source" || tc == "leader source" || tc == "partial" || tc == "unaligned"
+			want := false
+			switch tc {
+			case "follower source", "leader source", "partial", "unaligned", "tile", "short":
+				want = true
+			}
 			if ok != want {
 				t.Fatalf("planned %t, want %t", ok, want)
 			}

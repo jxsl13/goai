@@ -12694,3 +12694,83 @@ the parent selected 512. In reverse order both selected
 512, and last first text fell from 904.1 to 844.3 ms.
 These results cover related requests in a burst. Unrelated
 requests still use the ordinary scheduler.
+
+## Short nested suffixes
+
+At `28b8f9dc4`, the scheduler could copy a partial
+[shared header](#nested-prompts-with-partial-header-pages)
+but required another 32 tokens before planning nested
+prompts within each group. This repeated most of the work
+for short extensions. Allow sharing once a group has eight
+common rows beyond the header. Keep the existing minimum
+of eight rows in the last partial page, the first-page
+policy and the limit on the gap between prompt lengths.
+
+On a 19-core M2 Pro with Go 1.27.5, prequeue eight clients
+in two interleaved chains after a fresh 64-token header.
+Use shortest suffix length L with extensions of zero to
+three tokens in each chain. The minimum prefill work is
+`64 + 2*(L+3)` rows before sampling. Run the new benchmark
+with both versions of `batch_prefix.go` in parent, revision,
+revision, parent order. Times are the means of two runs
+of five iterations each on Qwen3-4B-Instruct-2507 Q4_K_M.
+
+| L | Parent rows | Revised rows | Parent ms | Revised ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 140 | 86 | 274.3 | 187.9 |
+| 16 | 204 | 102 | 399.4 | 203.6 |
+| 31 | 196 | 132 | 373.1 | 259.4 |
+
+```sh
+go test -race ./nlp/gpu -run '^TestNestedPrompt' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseNested(Cold|Partial)Header$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDenseNestedColdHeader$/^(eight|sixteen|tail)$' -benchtime=5x
+```
+
+For HTTP, follow the [cold header protocol](#nested-groups-behind-a-cold-header)
+with L of 8, 9, 12, 15, 16, 17, 20, 23, 24, 27, 28 and
+31, one sweep per process. Use 16 slots and 8192 unified
+KV tokens, parent first and last. Across 24 bursts per
+build and model, median time until every client saw text
+fell from 406.1 to 217.8 ms on 4B and from 650.0 to
+378.0 ms on 8B. Completion fell from 479.0 to 290.8 ms
+and 781.7 to 511.7 ms respectively. All 384 paired
+four-token texts matched.
+
+Across the aligned and partial cold-header model tests,
+all 760 cache counts and greedy decisions agreed with
+expected reuse and independent inference on Qwen3 4B and
+8B, Phi-4-mini, Granite-4.2-3B and Qwen2.5-Coder-7B Q4_K_M.
+Maximum total variation was 0.001555. The scheduler test
+covers the seven- and eight-row boundary separately.
+
+Repeat with automatic calibration, revision first. Use
+64 header tokens for the first sweep and 76 for the
+second, keeping the suffix lengths fixed. All processes
+selected 16 slots and F16 KV, with 256 prompt rows on 4B
+and 512 on 8B. All 384 paired texts matched. The medians
+below measure milliseconds until every client saw text.
+
+| Header | 4B parent | 4B revised | 8B parent | 8B revised |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 408.2 | 217.0 | 655.4 | 357.8 |
+| 76 | 315.1 | 266.5 | 515.4 | 448.0 |
+
+The second sweep includes lengths where the last partial
+page has fewer than eight rows and the planner stays on
+the ordinary path. These results apply to nested requests
+sharing a new header. A lone request follows its usual path.
+
+### Check the independent client
+
+In a separate experiment, allow the last client to share
+only the 64-token header while the other seven form two
+chains. Use the fixed settings and lengths from
+[partial header pages](#nested-prompts-with-partial-header-pages).
+Running that client beside both leaders reduced median
+last first text from 542.1 to 516.4 ms on 4B, but delayed
+its own first text from 371.7 to 508.9 ms. On 8B its wait
+rose from 628.2 to 797.4 ms. One chain of seven requests
+with an independent eighth client also increased the
+independent client's median wait on both models. Reject
+both changes and retain the independent-client fallback.
