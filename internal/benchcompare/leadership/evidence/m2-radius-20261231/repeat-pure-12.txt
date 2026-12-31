@@ -1,0 +1,162 @@
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane-12         	     177	    670602 ns/op	  447080 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/taxi-12          	     159	    752904 ns/op	  446130 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/volume-12        	      50	   2023669 ns/op	  244422 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/four-12          	     132	    919138 ns/op	  671047 B/op	     137 allocs/op
+BenchmarkDBSCANWorkload/five-12          	     100	   1197541 ns/op	  705239 B/op	     137 allocs/op
+BenchmarkDBSCANWorkload/street-12        	      24	   5731106 ns/op	 1639902 B/op	     181 allocs/op
+BenchmarkDBSCANWorkload/blocks-12        	      34	   3708577 ns/op	  818985 B/op	     119 allocs/op
+BenchmarkDBSCANWorkload/avenue-12        	      14	   8413905 ns/op	  588072 B/op	      74 allocs/op
+BenchmarkDBSCANWorkload/six-12           	      74	   1662407 ns/op	  850523 B/op	     145 allocs/op
+BenchmarkDBSCANWorkload/seven-12         	     136	    868451 ns/op	  294555 B/op	      99 allocs/op
+BenchmarkDBSCANWorkload/nine-12          	      57	   2429175 ns/op	 1152987 B/op	     170 allocs/op
+BenchmarkDBSCANWorkload/ten-12           	      22	   5477034 ns/op	 1063868 B/op	     142 allocs/op
+BenchmarkDBSCANWorkload/twelve-12        	      51	   2794045 ns/op	 1165216 B/op	     168 allocs/op
+BenchmarkDBSCANWorkload/fifteen-12       	      44	   3056838 ns/op	 1018208 B/op	     154 allocs/op
+BenchmarkDBSCANWorkload/noise-12         	     158	    758364 ns/op	  293784 B/op	      79 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      50	   2836732 ns/op	 1536558 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      92	   1284782 ns/op	  266750 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/city-12          	      93	   1397145 ns/op	  266921 B/op	    1113 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      25	   4944743 ns/op	 8699787 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      24	   4885686 ns/op	  271916 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	      51	   2012998 ns/op	  392504 B/op	      73 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane-12         	     178	    670854 ns/op	  447102 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/taxi-12          	     162	    742648 ns/op	  446123 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/volume-12        	      54	   2022033 ns/op	  244407 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/four-12          	      24	   4965141 ns/op	  669809 B/op	    1164 allocs/op
+BenchmarkDBSCANWorkload/five-12          	      16	   6853365 ns/op	  680211 B/op	    1177 allocs/op
+BenchmarkDBSCANWorkload/street-12        	       9	  12830037 ns/op	 1531143 B/op	    1233 allocs/op
+BenchmarkDBSCANWorkload/blocks-12        	       6	  20894153 ns/op	  676389 B/op	    1186 allocs/op
+BenchmarkDBSCANWorkload/avenue-12        	       4	  28342510 ns/op	  382396 B/op	    1136 allocs/op
+BenchmarkDBSCANWorkload/six-12           	      13	   9063430 ns/op	  825711 B/op	    1191 allocs/op
+BenchmarkDBSCANWorkload/seven-12         	      18	   6592215 ns/op	  277382 B/op	    1117 allocs/op
+BenchmarkDBSCANWorkload/nine-12          	       8	  16514661 ns/op	 1112046 B/op	    1225 allocs/op
+BenchmarkDBSCANWorkload/ten-12           	       3	  44423000 ns/op	  991645 B/op	    2247 allocs/op
+BenchmarkDBSCANWorkload/twelve-12        	       6	  18830618 ns/op	 1134832 B/op	    1232 allocs/op
+BenchmarkDBSCANWorkload/fifteen-12       	       5	  22071408 ns/op	  970868 B/op	    1222 allocs/op
+BenchmarkDBSCANWorkload/noise-12         	      20	   5545285 ns/op	  277924 B/op	    1115 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	       9	  13768120 ns/op	 1531622 B/op	    1250 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      96	   1194570 ns/op	  266749 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/city-12          	      92	   1275353 ns/op	  266895 B/op	    1113 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      27	   3844708 ns/op	 8699588 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      28	   4204429 ns/op	  271896 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	      63	   2015390 ns/op	  392474 B/op	      73 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane-12         	     174	    680189 ns/op	  447208 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/taxi-12          	     158	    761894 ns/op	  446145 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/volume-12        	      58	   2020831 ns/op	  244253 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/four-12          	      24	   5017203 ns/op	  669834 B/op	    1164 allocs/op
+BenchmarkDBSCANWorkload/five-12          	      16	   6799984 ns/op	  680580 B/op	    1178 allocs/op
+BenchmarkDBSCANWorkload/street-12        	       8	  14373359 ns/op	 1530498 B/op	    1232 allocs/op
+BenchmarkDBSCANWorkload/blocks-12        	       5	  22378733 ns/op	  676382 B/op	    1186 allocs/op
+BenchmarkDBSCANWorkload/avenue-12        	       4	  29100552 ns/op	  382516 B/op	    1137 allocs/op
+BenchmarkDBSCANWorkload/six-12           	      12	   9755944 ns/op	  825744 B/op	    1191 allocs/op
+BenchmarkDBSCANWorkload/seven-12         	      16	   6896896 ns/op	  277378 B/op	    1117 allocs/op
+BenchmarkDBSCANWorkload/nine-12          	       7	  16588887 ns/op	 1112042 B/op	    1225 allocs/op
+BenchmarkDBSCANWorkload/ten-12           	       3	  45322778 ns/op	  991656 B/op	    2247 allocs/op
+BenchmarkDBSCANWorkload/twelve-12        	       6	  19589062 ns/op	 1134800 B/op	    1232 allocs/op
+BenchmarkDBSCANWorkload/fifteen-12       	       5	  23761500 ns/op	  970846 B/op	    1222 allocs/op
+BenchmarkDBSCANWorkload/noise-12         	      20	   5663196 ns/op	  277934 B/op	    1115 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	       7	  16686911 ns/op	 1531626 B/op	    1250 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      87	   1280401 ns/op	  266736 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/city-12          	      91	   1277807 ns/op	  266858 B/op	    1113 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      26	   4244056 ns/op	 8699576 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      26	   4197470 ns/op	  271911 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	      43	   2631517 ns/op	  392471 B/op	      73 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane-12         	     147	    828009 ns/op	  447266 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/taxi-12          	     166	    706180 ns/op	  446294 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/volume-12        	      57	   1888768 ns/op	  244731 B/op	    1082 allocs/op
+BenchmarkDBSCANWorkload/four-12          	     124	    934327 ns/op	  671046 B/op	     137 allocs/op
+BenchmarkDBSCANWorkload/five-12          	     100	   1139556 ns/op	  705116 B/op	     137 allocs/op
+BenchmarkDBSCANWorkload/street-12        	      24	   5556089 ns/op	 1639770 B/op	     181 allocs/op
+BenchmarkDBSCANWorkload/blocks-12        	      36	   3596247 ns/op	  819137 B/op	     119 allocs/op
+BenchmarkDBSCANWorkload/avenue-12        	      14	   8201238 ns/op	  588070 B/op	      74 allocs/op
+BenchmarkDBSCANWorkload/six-12           	      81	   1707282 ns/op	  850529 B/op	     145 allocs/op
+BenchmarkDBSCANWorkload/seven-12         	     151	    796720 ns/op	  294639 B/op	      99 allocs/op
+BenchmarkDBSCANWorkload/nine-12          	      57	   2444694 ns/op	 1152960 B/op	     170 allocs/op
+BenchmarkDBSCANWorkload/ten-12           	      20	   5464298 ns/op	 1063856 B/op	     142 allocs/op
+BenchmarkDBSCANWorkload/twelve-12        	      52	   2648400 ns/op	 1165220 B/op	     168 allocs/op
+BenchmarkDBSCANWorkload/fifteen-12       	      45	   2907367 ns/op	 1018214 B/op	     154 allocs/op
+BenchmarkDBSCANWorkload/noise-12         	     169	    706077 ns/op	  293792 B/op	      79 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      50	   2710699 ns/op	 1536545 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	      90	   1196942 ns/op	  266756 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/city-12          	      86	   1274834 ns/op	  266843 B/op	    1113 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      28	   3925394 ns/op	 8699576 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      28	   4158295 ns/op	  271905 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	      62	   2002219 ns/op	  392483 B/op	      73 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane-12         	     181	    659677 ns/op	  447214 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/taxi-12          	     163	    955532 ns/op	  446101 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/volume-12        	      57	   5436262 ns/op	  244318 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/four-12          	      79	   3372325 ns/op	  671093 B/op	     137 allocs/op
+BenchmarkDBSCANWorkload/five-12          	      43	   3597189 ns/op	  705125 B/op	     137 allocs/op
+BenchmarkDBSCANWorkload/street-12        	       6	  20976243 ns/op	 1639760 B/op	     181 allocs/op
+BenchmarkDBSCANWorkload/blocks-12        	       3	  36322528 ns/op	  818978 B/op	     119 allocs/op
+BenchmarkDBSCANWorkload/avenue-12        	       4	  28170916 ns/op	  588256 B/op	      75 allocs/op
+BenchmarkDBSCANWorkload/six-12           	      31	   5339473 ns/op	  850569 B/op	     145 allocs/op
+BenchmarkDBSCANWorkload/seven-12         	     100	   5088271 ns/op	  294537 B/op	      99 allocs/op
+BenchmarkDBSCANWorkload/nine-12          	      13	   8527731 ns/op	 1153046 B/op	     170 allocs/op
+BenchmarkDBSCANWorkload/ten-12           	       9	  23372301 ns/op	 1063835 B/op	     142 allocs/op
+BenchmarkDBSCANWorkload/twelve-12        	      21	   5047101 ns/op	 1165229 B/op	     168 allocs/op
+BenchmarkDBSCANWorkload/fifteen-12       	      44	   5435118 ns/op	 1018213 B/op	     154 allocs/op
+BenchmarkDBSCANWorkload/noise-12         	      76	   1444926 ns/op	  293901 B/op	      79 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	      48	   4310543 ns/op	 1536582 B/op	     177 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	     100	   1133200 ns/op	  266721 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/city-12          	      98	   1192348 ns/op	  266851 B/op	    1113 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      28	   3835366 ns/op	 8699576 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      28	   4040004 ns/op	  271968 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	      66	   1882176 ns/op	  392479 B/op	      73 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANWorkload/plane-12         	     192	    628066 ns/op	  447149 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/taxi-12          	     165	    757072 ns/op	  446018 B/op	      48 allocs/op
+BenchmarkDBSCANWorkload/volume-12        	      61	   1943499 ns/op	  244244 B/op	    1081 allocs/op
+BenchmarkDBSCANWorkload/four-12          	      24	   4769043 ns/op	  669822 B/op	    1164 allocs/op
+BenchmarkDBSCANWorkload/five-12          	      18	   6531988 ns/op	  680198 B/op	    1177 allocs/op
+BenchmarkDBSCANWorkload/street-12        	       9	  12064630 ns/op	 1531125 B/op	    1233 allocs/op
+BenchmarkDBSCANWorkload/blocks-12        	       6	  20136750 ns/op	  676397 B/op	    1186 allocs/op
+BenchmarkDBSCANWorkload/avenue-12        	       4	  26268375 ns/op	  382368 B/op	    1136 allocs/op
+BenchmarkDBSCANWorkload/six-12           	      13	   9100625 ns/op	  825763 B/op	    1191 allocs/op
+BenchmarkDBSCANWorkload/seven-12         	      18	   6403488 ns/op	  277388 B/op	    1117 allocs/op
+BenchmarkDBSCANWorkload/nine-12          	       7	  16010595 ns/op	 1111996 B/op	    1225 allocs/op
+BenchmarkDBSCANWorkload/ten-12           	       3	  48843653 ns/op	  991650 B/op	    2247 allocs/op
+BenchmarkDBSCANWorkload/twelve-12        	       6	  18482299 ns/op	 1134856 B/op	    1233 allocs/op
+BenchmarkDBSCANWorkload/fifteen-12       	       5	  22466858 ns/op	  970782 B/op	    1221 allocs/op
+BenchmarkDBSCANWorkload/noise-12         	      21	   5481716 ns/op	  277909 B/op	    1115 allocs/op
+BenchmarkDBSCANWorkload/mixed-12         	       8	  13492740 ns/op	 1531638 B/op	    1250 allocs/op
+BenchmarkDBSCANWorkload/dense-12         	     100	   1122198 ns/op	  266779 B/op	    1111 allocs/op
+BenchmarkDBSCANWorkload/city-12          	     100	   1191243 ns/op	  266885 B/op	    1113 allocs/op
+BenchmarkDBSCANWorkload/packed-12        	      31	   3847821 ns/op	 8699617 B/op	      59 allocs/op
+BenchmarkDBSCANWorkload/wide-12          	      27	   4143333 ns/op	  272167 B/op	    1131 allocs/op
+BenchmarkDBSCANWorkload/sparse-12        	      63	   1893618 ns/op	  392481 B/op	      73 allocs/op
+PASS

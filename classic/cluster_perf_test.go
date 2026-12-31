@@ -42,7 +42,7 @@ func BenchmarkLloyd(b *testing.B) {
 
 // Compare both membership and discovery order with a direct graph traversal.
 func TestDBSCANOptimized(t *testing.T) {
-	for _, d := range []int{1, 2, 3, 8, 16, 19, 32, 128} {
+	for _, d := range []int{1, 2, 3, 4, 7, 8, 15, 16, 19, 32, 128} {
 		x, _ := spatialData(353, d)
 		for i := range x {
 			if i%7 == 0 {
@@ -115,7 +115,7 @@ func TestDBSCANSharedBorder(t *testing.T) {
 // Exercise the final partial tile and both sides of the floating-point
 // threshold. Labels alone can hide a missed edge in a connected component.
 func TestRadiusCandidatesBoundary(t *testing.T) {
-	for _, d := range []int{2, 17, 20, 127} {
+	for _, d := range []int{2, 4, 5, 6, 8, 9, 15, 17, 20, 127} {
 		x, _ := spatialData(517, d)
 		p := newPackedIndex(x)
 		if d > 2 && p == nil {
