@@ -15,6 +15,52 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Wide DeltaNet training on ARM64, 2026-12-31
+
+After the division change, profiling Gated DeltaNet at 256 tokens and
+width 64 identified the memory update and its adjoint as the main
+arithmetic costs. A four-channel Go prototype allowed contraction of
+a multiply and add across a required FP32 rounding step. The ARM64
+kernel uses separate instructions for those operations. Four channels
+share key and query loads, with independent FP64 dot products. During
+backpropagation the kernel computes four key coordinates together and
+adds their contributions in scalar order.
+
+The FP32 path requires a key width of at least 16 and a value width
+divisible by four and at least 32. The within-block gradient kernel
+also requires key width divisible by four. All 20 fixture outputs and
+input gradients matched the previous GoAI binary byte for byte. The
+ARM64 test checks uneven time blocks, odd key widths and the first
+token against a scalar run with one extra zero channel.
+
+Median milliseconds for forward and all input gradients on eight
+Apple M2 Pro workers, including query and key normalization. Dimensions
+are tokens × key width × value width. PyTorch 2.12.1 uses the best median
+of the full and three chunked CPU solves on the same fixtures.
+
+| FP32 workload | GoAI before | GoAI after | Speedup | PyTorch |
+|---|---:|---:|---:|---:|
+| Plain 64 × 32 × 32 | 0.313 | 0.213 | 1.47× | 0.445 |
+| Gated 64 × 32 × 32 | 0.358 | 0.207 | 1.73× | 0.476 |
+| Plain 128 × 32 × 64 | 0.769 | 0.532 | 1.45× | 0.495 |
+| Gated 128 × 32 × 64 | 1.011 | 0.579 | 1.75× | 0.553 |
+| Plain 256 × 64 × 64 | 2.214 | 1.423 | 1.56× | 0.696 |
+| Gated 256 × 64 × 64 | 2.745 | 1.524 | 1.80× | 0.761 |
+
+With one worker these six cases improved 1.50–2.11× over GoAI and
+PyTorch led all six. With eight workers GoAI led both 64-token cases
+and PyTorch led both larger sizes. Gated 128-token allocations rose
+from 0.469 to 0.496 MB. The smallest gated FP64 control, which uses
+the scalar path, took about 9% longer on eight workers.
+
+Build the nn test binaries from c8a998a83 and this revision with
+Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn` with
+and without `GOEXPERIMENT=simd`. From the repository root run
+`GOAI_DELTA_CALLS=8 python3 internal/benchcompare/delta_training_compare.py`
+with absolute paths in order before, after, SIMD before, SIMD after.
+Eight rounds alternate implementation order at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-delta-neon-20261231/timings.csv)
+
 ## Broadcast division training on Apple M2 Pro, 2026-12-31
 
 A CPU profile of Gated DeltaNet at 256 tokens and width 64 showed repeated

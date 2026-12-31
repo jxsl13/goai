@@ -86,6 +86,10 @@ func run[T float32 | float64](in, out []*tensor.Tensor, l, k, v, count int, para
 	}
 	if len(out) == 1 {
 		dst := data[T](out[0])
+		if a.quad() {
+			a.forward4(dst, parallel)
+			return
+		}
 		parallel(v, l*k*4, func(lo, hi int) {
 			row := scratch.Alloc(a.dtype, k).([]T)
 			defer scratch.Free(row)
@@ -159,25 +163,29 @@ func (a rule[T]) backward(g, dq, dk, dv, db, da []T, parallel scheduler) {
 	buf := scratch.Alloc(a.dtype, 2*size).([]T)
 	defer scratch.Free(buf)
 	states, adjoints := buf[:size], buf[size:]
-	parallel(v, l*k*4, func(lo, hi int) {
-		row := scratch.Alloc(a.dtype, k).([]T)
-		defer scratch.Free(row)
-		for r := lo; r < hi; r++ {
-			for t := 0; t < (blocks-1)*span; t++ {
-				a.advance(row, row, t, r)
-				if (t+1)%span == 0 {
-					copy(states[((t+1)/span-1)*stride+r*k:][:k], row)
+	if a.quad() {
+		a.boundaries4(states, adjoints, g, blocks, span, parallel)
+	} else {
+		parallel(v, l*k*4, func(lo, hi int) {
+			row := scratch.Alloc(a.dtype, k).([]T)
+			defer scratch.Free(row)
+			for r := lo; r < hi; r++ {
+				for t := 0; t < (blocks-1)*span; t++ {
+					a.advance(row, row, t, r)
+					if (t+1)%span == 0 {
+						copy(states[((t+1)/span-1)*stride+r*k:][:k], row)
+					}
+				}
+				clear(row)
+				for t := l - 1; t >= span; t-- {
+					a.reverse(row, g[t*v+r], t)
+					if t%span == 0 {
+						copy(adjoints[(t/span-1)*stride+r*k:][:k], row)
+					}
 				}
 			}
-			clear(row)
-			for t := l - 1; t >= span; t-- {
-				a.reverse(row, g[t*v+r], t)
-				if t%span == 0 {
-					copy(adjoints[(t/span-1)*stride+r*k:][:k], row)
-				}
-			}
-		}
-	})
+		})
+	}
 	parallel(blocks, span*k*v*6, func(lo, hi int) {
 		for part := lo; part < hi; part++ {
 			var start, end []T
@@ -221,6 +229,7 @@ func (a rule[T]) block(g, dq, dk, dv, db, da []T, start, end int, initial, carry
 	buf := scratch.Alloc(a.dtype, n+2*k+2*l).([]T)
 	defer scratch.Free(buf)
 	states, ds, errors, writes := buf[:n+k], buf[n+k:n+2*k], buf[n+2*k:n+2*k+l], buf[n+2*k+l:]
+	vector := a.quad() && k%4 == 0
 	for r := range v {
 		if initial != nil {
 			copy(states[:k], initial[r*k:][:k])
@@ -240,6 +249,10 @@ func (a rule[T]) block(g, dq, dk, dv, db, da []T, start, end int, initial, carry
 			y := g[t*v+r]
 			qr, kr := a.q[t*k:][:k], a.key[t*k:][:k]
 			prev, cur := states[off:][:k], states[off+k:][:k]
+			if vector {
+				a.gradient(ds, cur, prev, g, writes, errors, dv, db, da, query, writeKey, readKey, i, t, r)
+				continue
+			}
 			var dwrite float64
 			for j, x := range kr {
 				query[off+j] += float64(y) * float64(cur[j])

@@ -80,7 +80,7 @@ def main():
         torch.set_num_threads(threads)
         for trial in range(1, 9):
             for label, binary in arms[::1 if trial % 2 else -1]:
-                count = 2 if label.endswith("before") else 8
+                count = int(os.environ.get("GOAI_DELTA_CALLS", 2 if label.endswith("before") else 8))
                 if binary is None:
                     for case in cases:
                         step = training(case, label)
