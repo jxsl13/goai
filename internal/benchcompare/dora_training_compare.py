@@ -29,11 +29,16 @@ def make_step(m, d, rank, dx):
 
 
 def main():
-    before, cpu, blas = sys.argv[1:]
+    before, cpu, blas, *previous_blas = sys.argv[1:]
     shapes = [(16, 1024, 8), (64, 512, 16), (128, 256, 8)]
     arms = [("previous", before, "cpu/tape"), ("cpu", cpu, "cpu/tape"),
             ("cpu-reuse", cpu, "cpu/reuse"), ("blas", blas, "blas/tape"),
             ("blas-reuse", blas, "blas/reuse"), ("torch", None, None)]
+    if previous_blas:
+        old_blas, = previous_blas
+        arms[1:1] = [("previous-reuse", before, "cpu/reuse"),
+                     ("previous-blas", old_blas, "blas/tape"),
+                     ("previous-blas-reuse", old_blas, "blas/reuse")]
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "iterations",
                   "ns_per_op", "bytes_per_op", "allocs_per_op"))

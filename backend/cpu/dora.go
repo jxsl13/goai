@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostdora"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -70,31 +71,7 @@ func doraWeightKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.At
 		ms := m.Contiguous().Storage().F32()
 		os := out.Storage().F32()
 		parallelWork(cols, 2*rows, func(jlo, jhi int) {
-			w := jhi - jlo
-			//perfscan:ignore PS6008 per-worker nrm scratch bounded by GOMAXPROCS; sanctioned
-			nrm := make([]float64, w)
-			for i := 0; i < rows; i++ {
-				base := i*cols + jlo
-				for jj := 0; jj < w; jj++ {
-					x := float64(vs[base+jj])
-					//perfscan:ignore PS3075 memory-streaming norm accum in already-parallel bandwidth-bound kernel
-					nrm[jj] += x * x
-				}
-			}
-			for jj := range nrm {
-				nrm[jj] = math.Sqrt(nrm[jj])
-			}
-			for i := 0; i < rows; i++ {
-				base := i * cols
-				for jj := 0; jj < w; jj++ {
-					j := jlo + jj
-					if n := nrm[jj]; n > 0 {
-						os[base+j] = float32(float64(ms[j]) * float64(vs[base+j]) / n)
-					} else {
-						os[base+j] = 0
-					}
-				}
-			}
+			hostdora.Weights(os, vs, nil, ms[jlo:jhi], make([]float64, jhi-jlo), 0, rows, cols, jlo, jhi)
 		})
 		return []*tensor.Tensor{out}, nil
 	}

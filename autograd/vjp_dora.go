@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostdora"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -41,7 +42,9 @@ func init() {
 			if mc.Dtype() == tensor.F32 && gc.Dtype() == tensor.F32 {
 				vs, ms, gs := vc.Storage().F32(), mc.Storage().F32(), gc.Storage().F32()
 				dvs, dms := dv.Storage().F32(), dm.Storage().F32()
-				doraGrad(vs, ms, gs, dvs, dms, rows, cols)
+				parallelBands(cols, 2*rows, func(lo, hi int) {
+					hostdora.Gradient(dvs, vs, gs, ms[lo:hi], dms[lo:hi], nil, nil, nil, 1, rows, cols, lo, hi)
+				})
 				return []*tensor.Tensor{dv, dm}, nil
 			}
 		}
