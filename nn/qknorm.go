@@ -108,6 +108,10 @@ func qkL2NormalizeLastAxis(ctx *backend.Context, x *tensor.Tensor, eps float64) 
 		}
 		return o[0], nil
 	}
+	// The rank-two epsilon in the composite can expand lower ranks.
+	if ctx.Recorder != nil && x.Ndim() >= 2 && x.Numel() > 0 && x.Shape()[x.Ndim()-1] > 1 && canFuseHost(ctx, backend.OpL2Normalize, x.Dtype()) {
+		return ex(backend.OpL2Normalize, backend.L2NormalizeAttrs{Eps: eps}, x)
+	}
 	sq, err := ex(backend.OpMul, nil, x, x)
 	if err != nil {
 		return nil, err

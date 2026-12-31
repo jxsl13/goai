@@ -623,6 +623,13 @@ type RetentionAttrs struct {
 
 func (RetentionAttrs) opAttrs() {}
 
+// L2NormalizeAttrs sets the additive floor inside the square root.
+type L2NormalizeAttrs struct {
+	Eps float64 // Added to the sum of squares. Zero requests an unregularized norm.
+}
+
+func (L2NormalizeAttrs) opAttrs() {}
+
 // GKDAttrs weights the teacher distribution in the generalized
 // Jensen-Shannon divergence. Zero and one select forward and reverse KL.
 type GKDAttrs struct {
@@ -972,6 +979,8 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpConvTranspose2D:                     attrsOf(ConvTranspose2DAttrs{}),
 	OpRFFT2:                               attrsOf(FFT2Attrs{}),
 	OpIRFFT2:                              attrsOf(FFT2Attrs{}),
+	OpL2Normalize:                         attrsOf(L2NormalizeAttrs{}),
+	OpL2NormalizeBackward:                 attrsOf(L2NormalizeAttrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),

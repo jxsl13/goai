@@ -15,6 +15,54 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Last-axis L2 training on Apple M2 Pro, 2026-12-31
+
+QKNorm, DeltaNet, normalized GPT, Titans and MaxSim share a helper that
+normalizes each vector by the square root of its squared length plus
+epsilon. At 1024 × 128 in FP32, the original training profile showed
+103 allocations and 4.23 MB per call. The fused operation replaces five
+tape nodes with one and recomputes the norm during backward. It preserves
+the rounded squares, FP64 sum, rounded norm and separate additions from
+the two uses of the input in the square. A zero epsilon stays zero.
+
+Ordinary CPU and BLAS tapes use this path for nonempty FP32 and FP64
+inputs of rank two or higher with last dimension greater than one.
+Anomaly detection, custom recorders and explicit backend overrides retain
+the component operations. The parity tests compare outputs and gradients
+on strided inputs with both tape modes. All 20 DeltaNet fixture outputs
+and gradients also matched the previous GoAI binary byte for byte.
+
+Median microseconds on eight workers for forward and backward, including
+tape construction, with decimal MB allocated per GoAI call. PyTorch
+2.12.1 used the same inputs, cotangents and epsilon of 1e-6. The table
+uses its faster median between division by the square root and
+multiplication by the reciprocal square root.
+
+| Shape and type | Before | After | Speedup | MB before → after | PyTorch |
+|---|---:|---:|---:|---:|---:|
+| 8 × 64 FP32 | 13.65 | 8.81 | 1.55× | 0.023 → 0.005 | 33.12 |
+| 8 × 64 FP64 | 11.47 | 5.30 | 2.16× | 0.040 → 0.009 | 30.56 |
+| 256 × 64 FP32 | 136.74 | 64.54 | 2.12× | 0.536 → 0.132 | 46.87 |
+| 256 × 64 FP64 | 132.22 | 48.92 | 2.70× | 1.068 → 0.263 | 56.21 |
+| 1024 × 128 FP32 | 670.70 | 295.73 | 2.27× | 4.228 → 1.050 | 392.06 |
+| 1024 × 128 FP64 | 744.32 | 285.80 | 2.60× | 8.448 → 2.099 | 401.50 |
+| 512 × 1024 FP32 | 1548.53 | 710.84 | 2.18× | 16.829 → 4.196 | 463.88 |
+| 512 × 1024 FP64 | 1903.91 | 654.14 | 2.91× | 33.651 → 8.390 | 562.71 |
+
+PyTorch led both widest cases and 256 × 64 FP32. With one worker it
+led all sizes except 8 × 64. Gated DeltaNet at 256 tokens and width 64
+on eight workers fell from 1.515 to 1.378 ms and from 1.92 to 0.93 MB.
+The fastest of the four PyTorch solves took 0.683 ms. At 512 tokens and
+width 8, GoAI fell from 0.246 to 0.211 ms against PyTorch at 0.834 ms.
+
+Keep the new benchmark file on the 9109df44c baseline and this revision.
+Build both with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/name ./nn`
+with and without `GOEXPERIMENT=simd`. From the repository root run
+`python3 internal/benchcompare/l2_training_compare.py` with absolute paths
+in order before, after, SIMD before, SIMD after. Eight alternating rounds
+time eight calls per sample at one and eight workers.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-l2-training-20261231/timings.csv)
+
 ## Wide DeltaNet training on ARM64, 2026-12-31
 
 After the division change, profiling Gated DeltaNet at 256 tokens and

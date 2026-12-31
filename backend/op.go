@@ -196,6 +196,9 @@ const (
 	OpDeltaRule         // normalized Q,K, values, write strength and optional decay → output
 	OpDeltaRuleBackward // delta rule inputs and cotangent → one gradient per input
 
+	OpL2Normalize         // divide last-axis vectors by sqrt(sum of squares + epsilon)
+	OpL2NormalizeBackward // input and output cotangent → input gradient
+
 	numOps
 )
 
@@ -324,6 +327,8 @@ var opName = [...]string{
 	OpGLABackward:                         "gla_backward",
 	OpDeltaRule:                           "delta_rule",
 	OpDeltaRuleBackward:                   "delta_rule_backward",
+	OpL2Normalize:                         "l2_normalize",
+	OpL2NormalizeBackward:                 "l2_normalize_backward",
 }
 
 // String implements fmt.Stringer.

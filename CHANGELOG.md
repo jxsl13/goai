@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused last-axis L2 normalization on CPU and BLAS training tapes for QKNorm, DeltaNet, normalized GPT, Titans and MaxSim. FP32 forward and backward allocations at 1024 × 128 fell from 4.23 to 1.05 MB. [Normalization measurements](docs/benchmarking.md#last-axis-l2-training-on-apple-m2-pro-2026-12-31)
+
 - Accelerated wide FP32 DeltaNet and Gated DeltaNet training on ARM64. At 256 tokens and width 64, a gated forward and backward pass fell from 2.75 to 1.52 ms on eight M2 Pro workers. [ARM64 DeltaNet measurements](docs/benchmarking.md#wide-deltanet-training-on-arm64-2026-12-31)
 
 - Accelerated FP32 and FP64 broadcast division gradients. On eight M2 Pro workers, FP32 division by feature scales at 1024 × 256 took 0.351 ms for forward and backward, down from 5.303 ms. [Division measurements](docs/benchmarking.md#broadcast-division-training-on-apple-m2-pro-2026-12-31)
