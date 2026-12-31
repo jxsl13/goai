@@ -35,7 +35,7 @@ func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, optio
 	}
 	family := ggufdispatch.Family(raw)
 	reusable := dec.eager != nil || MetalSupportsBatching(family)
-	return &singleDecoder{dec: dec, reusable: reusable, hybrid: dec.qwen35 != nil}, nil
+	return &singleDecoder{dec: dec, reusable: reusable, hybrid: dec.qwen35 != nil || dec.nemotronH != nil}, nil
 }
 
 // Adapt a single-sequence decoder to the scheduler's admission queue.
@@ -45,6 +45,7 @@ type singleDecoder struct {
 	reusable, hybrid bool
 	live, prompt     []int
 	checkpoint       *Qwen35Checkpoint
+	mixerState       buffer
 }
 
 type singleSequence struct {
@@ -65,7 +66,7 @@ func (s *singleSequence) Release() {
 		d := s.owner
 		if s.cacheBytes < 0 {
 			d.clearPrompt()
-		} else if s.cacheBytes > 0 && d.checkpoint != nil && d.dec.promptSnapshotBytes() > s.cacheBytes {
+		} else if s.cacheBytes > 0 && len(d.prompt) > 0 && d.dec.promptSnapshotBytes() > s.cacheBytes {
 			d.clearCheckpoint()
 		}
 	}
@@ -79,7 +80,10 @@ func (d *singleDecoder) withBatchResources(run func() error) error {
 }
 
 func (d *singleDecoder) Ctx() int { return d.dec.Ctx() }
-func (d *singleDecoder) Close()   { d.dec.Release() }
+func (d *singleDecoder) Close() {
+	d.clearPrompt()
+	d.dec.Release()
+}
 
 // SetFastCachedAttention configures a single-slot adapter before admission.
 func (d *singleDecoder) SetFastCachedAttention(enabled bool) {
@@ -121,7 +125,7 @@ func (d *singleDecoder) newPromptSequence(prompt []int, useFinalRow bool) gpudec
 		return d.NewSequence()
 	}
 	pos, final, restore := d.singlePrefixMatch(prompt, useFinalRow)
-	if restore && d.dec.RestoreQwen35(d.checkpoint) != nil {
+	if restore && d.restoreCheckpoint() != nil {
 		pos = 0
 	}
 	d.live = nil
@@ -159,7 +163,18 @@ func (d *singleDecoder) clearPrompt() {
 	d.clearCheckpoint()
 }
 
+func (d *singleDecoder) restoreCheckpoint() error {
+	if m := d.dec.nemotronH; m != nil {
+		return m.copyPromptState(d.mixerState, len(d.prompt), true)
+	}
+	return d.dec.RestoreQwen35(d.checkpoint)
+}
+
 func (d *singleDecoder) clearCheckpoint() {
+	if d.mixerState != nil {
+		d.mixerState.Release()
+		d.mixerState = nil
+	}
 	d.checkpoint.Release()
 	d.checkpoint, d.prompt = nil, nil
 }
@@ -176,6 +191,21 @@ func (s *singleSequence) RememberPrompt(tokens []int) {
 		return
 	}
 	d.clearCheckpoint()
+	if m := d.dec.nemotronH; m != nil {
+		if m.snapshotBytes == 0 {
+			return
+		}
+		data, err := d.dec.ops.scratchBuffer(int(m.snapshotBytes / 4))
+		if err != nil {
+			return
+		}
+		if err := m.copyPromptState(data, s.pos, false); err != nil {
+			data.Release()
+			return
+		}
+		d.mixerState, d.prompt = data, slices.Clone(tokens)
+		return
+	}
 	if checkpoint, err := d.dec.CheckpointQwen35(); err == nil {
 		d.checkpoint, d.prompt = checkpoint, slices.Clone(tokens)
 	}

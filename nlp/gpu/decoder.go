@@ -412,6 +412,7 @@ type Decoder struct {
 	hostExperts                                   *hostExperts
 	expertStream                                  gpudecode.ExpertStream // shared by the layers, or nil
 	eager                                         *generation.EagerDecode
+	nemotronH                                     *metalNemotronH
 	hostLogits                                    []float32
 	ops                                           backendOps
 	recurrentPos                                  int // committed position for Mamba, Mamba-2, Jamba and RWKV
@@ -5229,6 +5230,7 @@ func (d *Decoder) Ctx() int { return d.maxLen }
 func (d *Decoder) Release() {
 	if eager := d.eager; eager != nil {
 		d.eager = nil
+		d.nemotronH = nil
 		if eager.Close != nil {
 			_ = eager.Close()
 		}

@@ -3,11 +3,13 @@
 package gpu
 
 import (
+	"errors"
 	"math"
 	"os"
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
@@ -128,5 +130,114 @@ func TestNemotronNano4BMetal(t *testing.T) {
 		if !slices.Equal(out, append(slices.Clone(tc.prompt), tc.want...)) {
 			t.Errorf("%q generated %v", tc.text, out)
 		}
+	}
+}
+
+func TestNemotronHPromptCheckpoint(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	for _, tc := range []struct {
+		name string
+		raw  *gguf.RawFileHandle
+	}{
+		{"dense", testutil.DenseNemotronHFixture(t)}, {"moe", testutil.NemotronHFixture(t)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, err := ProfileGGUF(tc.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// One 32-channel state matrix and the active two rows of convolution history.
+			const bytes = 4 * (32*128 + 2*(32+2*2*128))
+			if profile.singleHistory != bytes {
+				t.Fatalf("snapshot bytes %d, want %d", profile.singleHistory, bytes)
+			}
+			prompt := []int{1, 3, 8, 7, 11, 23, 16, 5, 6, 9, 13}
+			for _, policy := range []struct {
+				name  string
+				limit int64
+				max   int
+				reuse bool
+			}{
+				{"exact", bytes, 1, true}, {"small", bytes - 1, 1, false}, {"disabled", 0, -1, false},
+			} {
+				t.Run(policy.name, func(t *testing.T) {
+					dec, err := NewSingleMetalBatchDecoder(tc.raw, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, PrefillBatch: 4, MaxCheckpoints: policy.max, PromptCacheBytes: policy.limit})
+					if err != nil {
+						dec.Close()
+						t.Fatal(err)
+					}
+					defer sch.Close()
+					run := singlePromptProbe(t, sch)
+					hit := 0
+					if policy.reuse {
+						hit = len(prompt) - 1
+					}
+					// Odd and even decode counts select opposite convolution buffers.
+					run(prompt, 3, 0, true)
+					got, a := run(prompt, 4, hit, true)
+					branch := slices.Clone(prompt)
+					branch[len(branch)-1] = 17
+					changed, b := run(branch, 3, hit, true)
+					cold, c := run(branch, 3, 0, false)
+					if !slices.Equal(changed, cold) || !slices.Equal(b, c) || len(c) != 32 {
+						t.Fatal("branch differs from fresh decode")
+					}
+					cold, c = run(prompt, 4, 0, false)
+					if !slices.Equal(got, cold) || !slices.Equal(a, c) {
+						t.Fatal("restored prompt differs from fresh decode")
+					}
+					run(prompt, 3, 0, true)
+					branch[2] = 15
+					run(branch, 2, 0, true)
+					run(prompt, 2, 0, true)
+				})
+			}
+		})
+	}
+}
+
+func TestNemotronHCheckpointFailure(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	dec, err := NewSingleMetalBatchDecoder(testutil.DenseNemotronHFixture(t), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	d := dec.(*singleDecoder)
+	ids := []int{1, 2, 3, 4}
+	seq := d.NewSequence().(*singleSequence)
+	if err := d.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{{1, 2, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	acquire := d.dec.ops.newRecorder
+	fail := func() (recorder, error) { return nil, errors.New("injected recorder failure") }
+	d.dec.ops.newRecorder = fail
+	seq.RememberPrompt(ids[:3])
+	if d.mixerState != nil || len(d.prompt) != 0 {
+		t.Fatal("failed copy published a checkpoint")
+	}
+	d.dec.ops.newRecorder = acquire
+	seq.RememberPrompt(ids[:3])
+	seq.Release()
+	if d.queuePrefix(&scheduledBatchRequest{history: ids, reusePrompt: true}) != 3 {
+		t.Fatal("missing queued checkpoint")
+	}
+	d.dec.ops.newRecorder = fail
+	next := d.NewSequenceForPrompt(ids)
+	d.dec.ops.newRecorder = acquire
+	defer next.Release()
+	if next.Len() != 0 || d.mixerState != nil || len(d.prompt) != 0 {
+		t.Fatal("failed restore retained a prefix")
+	}
+	if _, err := d.Prefill([]gpudecode.BatchSequence{next}, [][]int32{{1, 2, 3, 4}}); err != nil {
+		t.Fatal(err)
 	}
 }
