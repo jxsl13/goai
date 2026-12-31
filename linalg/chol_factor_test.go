@@ -177,3 +177,22 @@ func BenchmarkSPDReuse(b *testing.B) {
 		})
 	}
 }
+
+func ExampleCholeskyFactor() {
+	a := tensor.FromFloat64(tensor.Shape{2, 2}, []float64{4, 2, 2, 3})
+	factor, err := linalg.FactorCholesky(a)
+	if err != nil {
+		panic(err)
+	}
+	// Solve two systems with the same coefficient matrix.
+	for _, rhs := range [][]float64{{8, 8}, {6, 5}} {
+		x, err := factor.Solve(tensor.FromFloat64(tensor.Shape{2}, rhs))
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("%.2f %.2f\n", x.AtF64(0), x.AtF64(1))
+	}
+	// Output:
+	// 1.00 2.00
+	// 1.00 1.00
+}
