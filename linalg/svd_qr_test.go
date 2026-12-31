@@ -300,3 +300,68 @@ func TestBidiagonalLength(t *testing.T) {
 		}
 	}
 }
+
+// Compare replay with direct row rotations across native and scalar tails,
+// nonzero starting rows, partial sweeps and successive workspace reuses.
+func TestSVDSweepReplay(t *testing.T) {
+	rng := rand.New(rand.NewPCG(50, 81))
+	for _, n := range []int{2, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 127, 128, 129, 152, 159, 192, 320} {
+		u, v := make([]float64, n*n), make([]float64, n*n)
+		for i := range u {
+			u[i], v[i] = rng.NormFloat64(), rng.NormFloat64()
+		}
+		wantU, wantV := slices.Clone(u), slices.Clone(v)
+		var tape svdTape
+		for batch := range 5 {
+			for sw := range 13 {
+				first := rng.IntN(n - 1)
+				count := 1 + rng.IntN(n-1-first)
+				if sw == 0 {
+					first, count = 0, n-1
+				}
+				tape.sweeps = append(tape.sweeps, svdSweep{first, count})
+				for i := first; i < first+count; i++ {
+					s, c := math.Sincos(rng.NormFloat64())
+					tape.left = append(tape.left, c, s)
+					rotateBidiagonal(wantU, n, i, c, s)
+					s, c = math.Sincos(rng.NormFloat64())
+					tape.right = append(tape.right, c, s)
+					rotateBidiagonal(wantV, n, i, c, s)
+				}
+			}
+			tape.flush(u, v, n)
+			if len(tape.left)+len(tape.right)+len(tape.sweeps) != 0 {
+				t.Fatal("unconsumed rotations")
+			}
+			if !slices.Equal(u, wantU) || !slices.Equal(v, wantV) {
+				t.Fatalf("n=%d batch=%d factors differ", n, batch)
+			}
+		}
+	}
+}
+
+// Force the scalar and grouped paths of the same architecture and verify
+// that the reduction tree and padding remain identical.
+func TestSVDGroupedRowOrder(t *testing.T) {
+	rng := rand.New(rand.NewPCG(13, 17))
+	for _, width := range []int{7, 8, 9, 12, 15, 16, 17, 31, 32, 33, 63, 64, 65, 191, 320} {
+		stride := width + 5
+		for count := 1; count <= 13; count++ {
+			a, v := make([]float64, stride*count+2), make([]float64, width)
+			for i := range a {
+				a[i] = rng.NormFloat64()
+			}
+			for i := range v {
+				v[i] = rng.NormFloat64()
+			}
+			want := slices.Clone(a)
+			for i := range count {
+				reflectRows(want[1+i*stride:], stride, 1, v, .37)
+			}
+			reflectRows(a[1:], stride, count, v, .37)
+			if !slices.Equal(a, want) {
+				t.Fatalf("width=%d count=%d grouped rows differ", width, count)
+			}
+		}
+	}
+}
