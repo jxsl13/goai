@@ -273,11 +273,12 @@ inline void project_quant_tile(device const float *x, device const uchar *w,
     }
 }
 
-#if MLX4_DIRECT_TILES
+#if DIRECT_EXPERT_TILES
 // Compute W times X-transpose so a lane owns two consecutive K values
-// from one code byte. Each SIMD group projects 16 channels for up to
+// from the same output channel. Each SIMD group projects 16 channels for
 // eight tokens without staging weights or synchronizing with other groups.
-inline void mlx4_small_tile(device const float *x, device const uchar *w, device float *out,
+template<bool q40>
+inline void direct_expert_tile(device const float *x, device const uchar *w, device float *out,
                             int k, int n, int pass, device const int *tokens, ExpertTile tile,
                             uint group, ushort sg, ushort lane) {
     uint2 coord = expert_lane(lane);
@@ -288,32 +289,47 @@ inline void mlx4_small_tile(device const float *x, device const uchar *w, device
     uint t0 = pass ? tokens[src0] : src0;
     uint t1 = pass ? tokens[src1] : src1;
     uint col = group * 64 + sg * 16 + coord.x;
-    uint stride = k / 64 * 36;
+    constexpr uint blockSize = q40 ? 32 : 64;
+    constexpr uint blockBytes = q40 ? 18 : 36;
+    uint stride = k / blockSize * blockBytes;
     w += (ulong(tile.expert) * n + col) * stride;
     simdgroup_float8x8 acc[2];
     for (ushort i = 0; i < 2; i++) acc[i] = make_filled_simdgroup_matrix<float,8,8>(0.f);
-    for (uint base = 0; base < uint(k); base += 64) {
+    for (uint base = 0; base < uint(k); base += blockSize) {
         float scale[2], bias[2];
         #pragma clang loop unroll(full)
         for (ushort i = 0; i < 2; i++) {
-            uint pair = *(device const uint *)(w + 8*i*stride);
-            scale[i] = as_type<float>(pair << 16);
-            bias[i] = as_type<float>(pair & 0xffff0000u);
+            if (q40) {
+                scale[i] = float(*(device const half *)(w + 8*i*stride));
+            } else {
+                uint pair = *(device const uint *)(w + 8*i*stride);
+                scale[i] = as_type<float>(pair << 16);
+                bias[i] = as_type<float>(pair & 0xffff0000u);
+            }
         }
         #pragma clang loop unroll(full)
-        for (ushort j = 0; j < 8; j++) {
+        for (ushort j = 0; j < blockSize/8; j++) {
             simdgroup_float8x8 a, b;
             b.thread_elements()[0] = x[t0*k + base + j*8 + coord.x];
             b.thread_elements()[1] = x[t1*k + base + j*8 + coord.x];
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 2; i++) {
-                uchar q = w[8*i*stride + 4 + j*4 + coord.y/2];
-                a.thread_elements()[0] = scale[i] * float(q & 15) + bias[i];
-                a.thread_elements()[1] = scale[i] * float(q >> 4) + bias[i];
+                if (q40) {
+                    // Adjacent Q4_0 codes occupy the same nibble in
+                    // consecutive bytes. The high nibbles start at K+16.
+                    ushort packed = *(device const ushort *)(w + 8*i*stride + 2 + (j%2)*8 + coord.y);
+                    ushort pair = packed >> (4*(j/2));
+                    a.thread_elements()[0] = scale[i] * float(int(pair & 15)-8);
+                    a.thread_elements()[1] = scale[i] * float(int((pair >> 8) & 15)-8);
+                } else {
+                    uchar q = w[8*i*stride + 4 + j*4 + coord.y/2];
+                    a.thread_elements()[0] = scale[i] * float(q & 15) + bias[i];
+                    a.thread_elements()[1] = scale[i] * float(q >> 4) + bias[i];
+                }
                 simdgroup_multiply_accumulate(acc[i], a, b, acc[i]);
             }
         }
-        w += 36;
+        w += blockBytes;
     }
     // A clamped token can supply input twice, but only its live lane writes.
     for (ushort i = 0; i < 2; i++) {
@@ -325,6 +341,9 @@ inline void mlx4_small_tile(device const float *x, device const uchar *w, device
             if (pass == 2) {
                 float gate = *dst;
                 value *= gate / (1.f + exp(-gate));
+            } else if (pass == 3) {
+                value = max(value, 0.f);
+                value *= value;
             }
             *dst = value;
         }
@@ -345,9 +364,13 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
                            ushort lane [[thread_index_in_simdgroup]]) {
     threadgroup float weights[4*8*64];
     ExpertTile tile = tiles[group.y];
-#if MLX4_DIRECT_TILES
+#if DIRECT_EXPERT_TILES
+    if (expertQuant == 2 && tile.count <= 8) {
+        direct_expert_tile<true>(x, w, out, p[0], p[1], p[2], tokens, tile, group.x, sg, lane);
+        return;
+    }
     if (expertQuant == 1000 && tile.count <= 8) {
-        mlx4_small_tile(x, w, out, p[0], p[1], p[2], tokens, tile, group.x, sg, lane);
+        direct_expert_tile<false>(x, w, out, p[0], p[1], p[2], tokens, tile, group.x, sg, lane);
         return;
     }
 #endif

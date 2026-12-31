@@ -1509,3 +1509,99 @@ Starting that read concurrently with the server took 8.22 and 5.38 s
 respectively. The warm 512-token repeats changed by at most 0.006 s.
 Keep the ordinary mapping policy. Hash or validate checkpoint files after timing when testing cold starts.
 Reading a whole GGUF file to identify it also conditions the file cache.
+
+## Short Lightning prefill on M2 Pro
+
+Use the [Lightning 30B-A3B Q4_0 checkpoint](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding).
+Its 128 experts have input width 2,688 and hidden width 1,856.
+Each token selects six. The old policy required four assignments
+per expert on average. It first grouped at 86 rows, which the
+single-slot server reaches on an 87-token prompt because it samples
+the last token separately.
+
+Two independent choices matter. First, group this geometry from
+12 physical rows on M2 Pro. Second, for Q4_0 groups of at most
+eight tokens, let each SIMD group project 16 output channels
+directly. A lane reads two adjacent bytes, uses their low nibbles
+for the first 16 channels of the block and the high nibbles for
+the next 16. The scale is binary16 and the matrix accumulation
+is float32. The up projection squares the positive result. The
+down projection reads the grouped activations. Reuse the MLX4
+tile layout with a separate compile-time unpacking rule.
+
+### Separate routing from projection cost
+
+At 64 input tokens a pilot measured 360.8 ms on the parent,
+194.5 ms with earlier grouping alone and 167.8 ms with direct
+small tiles. Keep the staged projection above eight rows.
+At 512 input tokens, widening the register kernel to 16 and
+32 rows increased median time from 762.3 to 1,796.1 ms. Splitting
+all groups into eight-row tiles also lost, at 849.9 versus 768.5 ms
+in a separate comparison.
+
+### Uncached server comparison
+
+Use Go 1.27.5, a 19-core M2 Pro and parent `85ab8affc`. Launch
+parent, revision and llama-server 10566, then reverse the order.
+Use one slot, context 2,048, no projector, speculation or prompt
+reuse. Disable GoAI calibration. Use `-ngl 999 -fa on` for llama-server.
+Warm with 85 tokens. In each process run two sweeps with eight
+greedy outputs, repeat penalty one and EOS suppressed. Check zero
+cached tokens. Each table entry is the median of four HTTP requests
+to first nonempty streamed text in milliseconds.
+
+Cycle these three strings with a trailing space. Repeat their
+encoded IDs and truncate to lengths 12, 13, 16, 24, 32, 48, 64,
+85, 86, 87, 96, 128, 256 and 512 in that order. Verify the input
+IDs across servers before comparing outputs.
+
+- The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence.
+- The capital of France is Paris. The capital of Germany is Berlin. The capital of Italy is Rome.
+- A right triangle has sides of length three and four. By the Pythagorean theorem, the length of the hypotenuse is
+
+| Tokens | Parent | Revision | llama-server |
+| --- | ---: | ---: | ---: |
+| 12 | 90.33 | 92.58 | 106.23 |
+| 13 | 94.24 | 83.92 | 118.09 |
+| 16 | 107.90 | 93.92 | 122.24 |
+| 24 | 146.63 | 112.33 | 156.73 |
+| 32 | 184.57 | 112.70 | 181.29 |
+| 48 | 268.45 | 152.81 | 317.39 |
+| 64 | 346.47 | 171.58 | 328.07 |
+| 85 | 463.59 | 205.13 | 348.87 |
+| 86 | 467.81 | 217.66 | 392.21 |
+| 87 | 239.67 | 212.21 | 373.92 |
+| 96 | 235.06 | 216.01 | 361.61 |
+| 128 | 300.44 | 276.18 | 454.96 |
+| 256 | 453.04 | 438.18 | 634.56 |
+| 512 | 777.11 | 765.64 | 1035.00 |
+
+The 12-token control uses the unchanged indexed path. In the short
+sweep, the revision also had slower inter-token intervals on some
+runs. Repeat with 64 generated tokens to separate prefill from
+steady decode. At 85 input tokens the parent and revision delivered
+51.56 and 51.92 tokens/s over the last 63 intervals, and total time
+fell from 1,685.33 to 1,419.46 ms. The gain is concentrated in prefill.
+
+### Numerical checks
+
+All 112 greedy IDs across 14 prompts agreed among the three servers.
+Separately compare the complete 131,072-way final logits from
+`StepNLast` against the parent at 11, 12, 15, 16, 24, 31, 32, 48,
+63, 64, 80, 85, 86, 128, 256 and 512 rows. Cycle inputs on Go
+sorting, German prose, geometry, fiction and Japanese text.
+All 80 top tokens agreed. Minimum cosine was 0.999306 and maximum
+softmax total variation was 0.068847 rounded up. Grouping changes
+reduction order and can change scores even with identical greedy IDs.
+The maximum absolute logit difference was 0.828 rounded up.
+
+Use the CPU reference for routed groups of 7, 8, 9, 17 and 33
+assignments. With the actual checkpoint, hold the first eleven
+inputs fixed and add neighbors across the dispatch boundary.
+Run the MLX4 neighbor test as a control for the shared layout.
+
+```sh
+export GOAI_TEST_NEMOTRON_LIGHTNING=/path/to/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf
+export GOAI_TEST_MLX_QWEN36_35B=/path/to/Qwen3.6-35B-A3B-4bit
+go test ./backend/metal -run 'TestLightningExpertCrossover|TestMappedMetalSquaredReLUExperts|TestMLX4ExpertTileNeighbors' -v
+```
