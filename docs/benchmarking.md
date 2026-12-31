@@ -15,6 +15,56 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed Adafactor on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads accounted for 44% of sampled time in the BF16 matrix
+step. Adafactor now widens half gradients and gathers transposed matrices
+into the existing FP64 update buffer. Four rows share each column write,
+preserving the order of both moment reductions. Large independent updates
+run in parallel. The two RMS reductions stay in parameter order.
+
+Median milliseconds per warmed optimizer step with eight workers. T marks
+a transposed gradient. Both PyTorch columns use FP64 optimizer state.
+
+| Shape | Parameter | Gradient | GoAI before | GoAI after | Speedup | Torch single tensor | Torch foreach |
+|---|---|---|---:|---:|---:|---:|---:|
+| 4096 × 16 | F32 | BF16 | 0.623 | 0.219 | 2.84× | 0.555 | 0.607 |
+| 1024 × 1024 | F32 | F16 | 9.250 | 2.313 | 4.00× | 2.434 | 2.659 |
+| 1024 × 1024 | F32 | BF16 | 9.265 | 2.325 | 3.99× | 2.436 | 2.529 |
+| 1024 × 1024 | F16 | F16 | 20.755 | 2.407 | 8.62× | 2.413 | 2.561 |
+| 1024 × 1024 | BF16 | BF16 | 19.873 | 2.368 | 8.39× | 2.525 | 2.563 |
+| 1024 × 1024 | BF16 | F32 | 16.965 | 2.057 | 8.25× | 2.543 | 2.648 |
+| 1024 × 1024 | F64 | BF16 | 9.232 | 2.398 | 3.85× | 2.285 | 2.413 |
+| 1024 × 1024 | F32 | F32 | 6.371 | 2.008 | 3.17× | 2.417 | 2.589 |
+| 512 × 512 T | F32 | F32 | 2.249 | 0.639 | 3.52× | 0.986 | 1.033 |
+| 512 × 512 T | F32 | BF16 | 2.373 | 0.699 | 3.39× | 0.961 | 1.006 |
+
+One-worker improvements ranged from 2.08× to 5.56× over baseline.
+GoAI led the faster PyTorch 2.12.1 median on 19 of 20 settings, by up
+to 2.53×. The F16 eight-worker result was effectively tied. PyTorch led
+with F64 parameters and BF16 gradients on eight workers. Background
+macOS analysis was active. Large parallel steps added 288–368 bytes of
+Go allocations for dispatch. The small adapter case allocated zero.
+
+The comparison uses identical stored values and rounds parameters back to
+their storage type each step. PyTorch copies to reusable FP64 parameter
+and gradient buffers to match GoAI state precision. These timings include
+conversion. Native reduced-precision optimizer state is outside this test.
+GoAI adds epsilon to squared gradients while PyTorch clamps its variance
+estimate. After seven updates all ten parameter tensors matched baseline
+bitwise. Maximum absolute differences against both PyTorch paths were
+0.00048828125 for F16 parameters and 3.34e-16 or less elsewhere.
+Tests check momentum, clipping, offsets, aliased gradients and moment
+state across successive updates.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`48763d18d` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/adafactor_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six updates after one warmup step.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-adafactor-20270101/timings.csv)
+
 ## DoRA column kernels on Apple M2 Pro, 2026-12-31
 
 A one-worker profile of the width-1024 Accelerate workspace attributed

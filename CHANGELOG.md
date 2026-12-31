@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated Adafactor steps for mixed precision and transposed gradients. A 1024 × 1024 BF16 step on eight M2 Pro workers fell from 19.87 to 2.37 ms. [Adafactor measurements](docs/benchmarking.md#mixed-adafactor-on-apple-m2-pro-2027-01-01)
+
 - Vectorized FP32 DoRA column normalization and gradients on ARM64. A width-1024 Accelerate workspace pass on M2 Pro fell from 4.71 to 1.52 ms with one Go worker. [DoRA column measurements](docs/benchmarking.md#dora-column-kernels-on-apple-m2-pro-2026-12-31)
 
 - Added `nn.NewDoRAWorkspace` for repeated FP32 adapter training and accelerated tall ARM64 adapter gradients. At width 1024, an eight-worker M2 Pro Accelerate pass fell from 3.08 to 1.88 ms and from 25.4 MB to 400 bytes of warmed Go allocations. [DoRA training measurements](docs/benchmarking.md#dora-training-on-apple-m2-pro-2026-12-31)

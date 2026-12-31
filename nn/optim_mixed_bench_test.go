@@ -11,7 +11,15 @@ import (
 // BenchmarkMixedOptimizerStep measures a warmed optimizer with persistent
 // FP64 state. The smaller AdamW case represents a rank-16 adapter.
 func BenchmarkMixedOptimizerStep(b *testing.B) {
-	for _, name := range []string{"adamw", "sgd", "momentum", "lion"} {
+	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
+}
+
+func BenchmarkAdafactorPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"adafactor"})
+}
+
+func benchMixedOptimizerStep(b *testing.B, names []string) {
+	for _, name := range names {
 		for _, tc := range []struct {
 			p, g       tensor.Dtype
 			rows, cols int
@@ -50,6 +58,8 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "adafactor":
+					opt = nn.NewAdafactor(params)
 				case "adamw":
 					opt = nn.NewAdamW(params, lr, 0.01)
 				case "sgd":
