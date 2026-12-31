@@ -9,16 +9,19 @@ const svcMaxPoolElements = 1 << 17
 var svcPanelPool sync.Pool
 
 func svcTrainingPanels(x [][]float64, d int) []float64 {
-	n := len(x) / 8 * 8 * d
+	packed := svcPanelBuffer(len(x) / 8 * 8 * d)
+	svcPack(packed, x, d)
+	return packed
+}
+
+func svcPanelBuffer(n int) []float64 {
 	var packed []float64
 	if n <= svcMaxPoolElements {
 		if buf, ok := svcPanelPool.Get().(*[]float64); ok {
 			packed = *buf
 		}
 	}
-	packed = grownTo(packed, n)
-	svcPack(packed, x, d)
-	return packed
+	return grownTo(packed, n)
 }
 
 func (kc *kernelCache) releasePanels() {
@@ -28,6 +31,10 @@ func (kc *kernelCache) releasePanels() {
 		packed = kc.smallRBF.packed
 		kc.smallRBF.packed = nil
 	}
+	releaseSVCBuffer(packed)
+}
+
+func releaseSVCBuffer(packed []float64) {
 	if packed != nil && cap(packed) <= svcMaxPoolElements {
 		clear(packed)
 		buf := packed

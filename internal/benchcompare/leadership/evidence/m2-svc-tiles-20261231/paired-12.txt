@@ -1,0 +1,348 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/scorecard-rbf/predict-12 	    3140	     38100 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/scorecard-rbf/scores-12  	    3096	     37839 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/predict-12         	    2060	     57645 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/scores-12          	    2082	     57150 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/predict-12         	     337	    357459 ns/op	    3359 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/scores-12          	     334	    357348 ns/op	    3312 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/predict-12               	    1426	     82888 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/scores-12                	    1479	     79855 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12            	  270648	       399.6 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/scores-12             	    2486	     48093 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/predict-12              	    4330	     27137 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/scores-12               	    1606	     74082 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/predict-12                	   15482	      7757 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/scores-12                 	   15649	      7674 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/predict-12             	    2096	     55466 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/scores-12              	    2179	     55528 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/predict-12             	    1558	     77393 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/scores-12              	    1576	     75629 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/predict-12              	     247	    479648 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/scores-12               	     252	    477737 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/predict-12              	     208	    574281 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/scores-12               	     208	    577206 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/predict-12              	     130	    912496 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/scores-12               	     129	    936642 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/predict-12             	     303	    395543 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/scores-12              	     301	    412844 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCSingleScore/scorecard-rbf-12                    	  408811	       294.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/breast-cancer-rbf-12                	  116860	      1016 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12                	   18368	      6520 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-rbf-12                      	   79532	      1514 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12                   	  146353	       833.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12                     	   71424	      1679 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/high-C-rbf-12                       	  412188	       290.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/duplicate-rbf-12                    	   90774	      1326 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/imbalance-rbf-12                    	   98274	      1215 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-128-rbf-12                     	    6138	     19373 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-257-rbf-12                     	    4723	     24813 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-784-rbf-12                     	    2289	     52430 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-1025-rbf-12                    	    3032	     39332 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/scorecard-rbf-12                    	      66	   1790856 ns/op	 1894233 B/op	     173 allocs/op
+BenchmarkSVCWorkingSets/breast-cancer-rbf-12                	     210	    567594 ns/op	  543855 B/op	     148 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12                	      10	  10535633 ns/op	 5112748 B/op	    1147 allocs/op
+BenchmarkSVCWorkingSets/overlap-rbf-12                      	     138	    864497 ns/op	 1108861 B/op	     353 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12                   	      62	   1885309 ns/op	 1085522 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12                     	      86	   1386766 ns/op	 1173323 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/high-C-rbf-12                       	    1491	     78248 ns/op	   99840 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/duplicate-rbf-12                    	     246	    485836 ns/op	  906230 B/op	     336 allocs/op
+BenchmarkSVCWorkingSets/imbalance-rbf-12                    	      79	   1495403 ns/op	 1313992 B/op	     262 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12                     	      16	   6975365 ns/op	 2840358 B/op	    1524 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12                     	      24	   4834004 ns/op	 1746472 B/op	    1018 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12                     	      18	   6526704 ns/op	 1855926 B/op	      81 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12                    	      39	   2974943 ns/op	 1250992 B/op	      72 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/scorecard-rbf/predict-12 	    3820	     30966 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/scorecard-rbf/scores-12  	    3729	     30828 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/predict-12         	    2938	     40726 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/scores-12          	    2982	     40378 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/predict-12         	     556	    215692 ns/op	    3340 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/scores-12          	     558	    213530 ns/op	    3312 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/predict-12               	    2247	     54507 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/scores-12                	    2178	     54236 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12            	  279283	       397.8 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/scores-12             	    4574	     25418 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/predict-12              	    4500	     27530 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/scores-12               	    2055	     58214 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/predict-12                	   22438	      5343 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/scores-12                 	   22861	      5260 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/predict-12             	    3045	     39316 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/scores-12              	    3087	     38966 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/predict-12             	    2209	     54593 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/scores-12              	    2178	     54484 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/predict-12              	     361	    329184 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/scores-12               	     364	    327702 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/predict-12              	     508	    237999 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/scores-12               	     505	    238689 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/predict-12              	     374	    318626 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/scores-12               	     374	    320817 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/predict-12             	     717	    174242 ns/op	    1910 B/op	      11 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/scores-12              	     715	    167990 ns/op	     882 B/op	      11 allocs/op
+BenchmarkSVCSingleScore/scorecard-rbf-12                    	  453842	       259.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/breast-cancer-rbf-12                	  143206	       836.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12                	   26275	      4531 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-rbf-12                      	   87775	      1357 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12                   	  160039	       752.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12                     	   73749	      1620 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/high-C-rbf-12                       	  450866	       265.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/duplicate-rbf-12                    	  102957	      1165 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/imbalance-rbf-12                    	  111108	      1082 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-128-rbf-12                     	    9794	     11713 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-257-rbf-12                     	    8871	     13457 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-784-rbf-12                     	    4317	     26934 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-1025-rbf-12                    	    5928	     20333 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/scorecard-rbf-12                    	      66	   1771907 ns/op	 1923529 B/op	     173 allocs/op
+BenchmarkSVCWorkingSets/breast-cancer-rbf-12                	     210	    569830 ns/op	  544370 B/op	     148 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12                	      10	  10312617 ns/op	 5040631 B/op	    1147 allocs/op
+BenchmarkSVCWorkingSets/overlap-rbf-12                      	     139	    861933 ns/op	 1108857 B/op	     353 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12                   	      61	   1887317 ns/op	 1085534 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12                     	      82	   1371364 ns/op	 1172879 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/high-C-rbf-12                       	    1510	     77805 ns/op	   99840 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/duplicate-rbf-12                    	     247	    481250 ns/op	  906311 B/op	     336 allocs/op
+BenchmarkSVCWorkingSets/imbalance-rbf-12                    	      80	   1478746 ns/op	 1313977 B/op	     262 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12                     	      16	   6905995 ns/op	 3004172 B/op	    1524 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12                     	      24	   4924189 ns/op	 1746013 B/op	    1017 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12                     	      18	   6525646 ns/op	 1856640 B/op	      82 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12                    	      39	   2954513 ns/op	 1251277 B/op	      72 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/scorecard-rbf/predict-12 	    3807	     30854 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/scorecard-rbf/scores-12  	    3925	     30477 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/predict-12         	    2923	     40524 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/scores-12          	    2997	     40612 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/predict-12         	     556	    215718 ns/op	    3350 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/scores-12          	     556	    216018 ns/op	    3312 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/predict-12               	    2172	     54284 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/scores-12                	    2218	     54459 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12            	  280996	       400.5 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/scores-12             	    4735	     25104 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/predict-12              	    4447	     27293 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/scores-12               	    2072	     58069 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/predict-12                	   22478	      5342 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/scores-12                 	   22659	      5285 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/predict-12             	    3117	     39750 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/scores-12              	    3085	     39250 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/predict-12             	    2108	     54537 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/scores-12              	    2114	     54577 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/predict-12              	     358	    330219 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/scores-12               	     362	    328929 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/predict-12              	     507	    236421 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/scores-12               	     504	    237596 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/predict-12              	     384	    316920 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/scores-12               	     375	    316829 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/predict-12             	     717	    169756 ns/op	    1910 B/op	      11 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/scores-12              	     715	    175307 ns/op	     882 B/op	      11 allocs/op
+BenchmarkSVCSingleScore/scorecard-rbf-12                    	  458124	       260.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/breast-cancer-rbf-12                	  140607	       837.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12                	   26132	      4586 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-rbf-12                      	   88381	      1359 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12                   	  159075	       749.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12                     	   74266	      1626 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/high-C-rbf-12                       	  452644	       265.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/duplicate-rbf-12                    	  103143	      1164 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/imbalance-rbf-12                    	  111258	      1080 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-128-rbf-12                     	   10000	     11707 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-257-rbf-12                     	    8700	     13471 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-784-rbf-12                     	    4447	     26967 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-1025-rbf-12                    	    5842	     20257 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/scorecard-rbf-12                    	      64	   1790353 ns/op	 1870345 B/op	     173 allocs/op
+BenchmarkSVCWorkingSets/breast-cancer-rbf-12                	     210	    569842 ns/op	  544361 B/op	     148 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12                	      10	  10407742 ns/op	 4968345 B/op	    1147 allocs/op
+BenchmarkSVCWorkingSets/overlap-rbf-12                      	     138	    863784 ns/op	 1108551 B/op	     353 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12                   	      62	   1877608 ns/op	 1085520 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12                     	      86	   1378478 ns/op	 1172848 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/high-C-rbf-12                       	    1496	     77222 ns/op	   99840 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/duplicate-rbf-12                    	     249	    481753 ns/op	  906311 B/op	     336 allocs/op
+BenchmarkSVCWorkingSets/imbalance-rbf-12                    	      80	   1479914 ns/op	 1313977 B/op	     262 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12                     	      16	   7016818 ns/op	 3036549 B/op	    1523 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12                     	      22	   4973110 ns/op	 1758546 B/op	    1017 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12                     	      18	   6525954 ns/op	 1855739 B/op	      81 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12                    	      39	   2973562 ns/op	 1251511 B/op	      73 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/scorecard-rbf/predict-12 	    3012	     38411 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/scorecard-rbf/scores-12  	    3013	     38131 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/predict-12         	    2194	     56607 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/scores-12          	    2271	     52256 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/predict-12         	     333	    358429 ns/op	    3376 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/scores-12          	     333	    359029 ns/op	    3312 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/predict-12               	    1510	     80329 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/scores-12                	    1701	     71367 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12            	  273542	       400.0 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/scores-12             	    2804	     43176 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/predict-12              	    4333	     27392 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/scores-12               	    1658	     72371 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/predict-12                	   15154	      7943 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/scores-12                 	   14892	      8114 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/predict-12             	    2119	     55662 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/scores-12              	    2148	     55580 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/predict-12             	    1574	     76016 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/scores-12              	    1616	     73848 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/predict-12              	     249	    476922 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/scores-12               	     249	    474891 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/predict-12              	     205	    577300 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/scores-12               	     208	    573231 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/predict-12              	     127	    946205 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/scores-12               	     130	    917284 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/predict-12             	     302	    407025 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/scores-12              	     303	    395695 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCSingleScore/scorecard-rbf-12                    	  417106	       290.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/breast-cancer-rbf-12                	  118332	      1020 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12                	   18025	      6630 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-rbf-12                      	   78357	      1529 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12                   	  146414	       830.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12                     	   71188	      1683 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/high-C-rbf-12                       	  411069	       292.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/duplicate-rbf-12                    	   90236	      1326 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/imbalance-rbf-12                    	   98505	      1219 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-128-rbf-12                     	    6144	     19328 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-257-rbf-12                     	    4864	     24750 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-784-rbf-12                     	    2238	     52329 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-1025-rbf-12                    	    3061	     39247 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/scorecard-rbf-12                    	      66	   1781100 ns/op	 1913708 B/op	     173 allocs/op
+BenchmarkSVCWorkingSets/breast-cancer-rbf-12                	     210	    571123 ns/op	  544361 B/op	     148 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12                	      10	  10464504 ns/op	 4968871 B/op	    1148 allocs/op
+BenchmarkSVCWorkingSets/overlap-rbf-12                      	     138	    861953 ns/op	 1108860 B/op	     353 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12                   	      61	   1858980 ns/op	 1086209 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12                     	      87	   1349738 ns/op	 1172838 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/high-C-rbf-12                       	    1490	     78123 ns/op	   99840 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/duplicate-rbf-12                    	     246	    480794 ns/op	  906229 B/op	     336 allocs/op
+BenchmarkSVCWorkingSets/imbalance-rbf-12                    	      81	   1474296 ns/op	 1313961 B/op	     262 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12                     	      16	   6872758 ns/op	 2872586 B/op	    1523 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12                     	      24	   4903073 ns/op	 1746408 B/op	    1017 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12                     	      18	   6541086 ns/op	 1855739 B/op	      81 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12                    	      39	   2957818 ns/op	 1251213 B/op	      72 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/scorecard-rbf/predict-12 	    3039	     38230 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/scorecard-rbf/scores-12  	    3012	     38585 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/predict-12         	    1962	     60041 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/scores-12          	    2032	     59011 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/predict-12         	     328	    363291 ns/op	    3360 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/scores-12          	     332	    356011 ns/op	    3312 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/predict-12               	    1394	     83631 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/scores-12                	    1419	     83737 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12            	  259192	       403.5 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/scores-12             	    2070	     55468 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/predict-12              	    4726	     26947 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/scores-12               	    1534	     78670 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/predict-12                	   15620	      7677 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/scores-12                 	   15792	      7609 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/predict-12             	    1924	     57376 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/scores-12              	    2164	     55353 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/predict-12             	    1512	     77931 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/scores-12              	    1561	     77570 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/predict-12              	     248	    479369 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/scores-12               	     252	    475156 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/predict-12              	     208	    573230 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/scores-12               	     210	    570379 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/predict-12              	     132	    909060 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/scores-12               	     130	    913161 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/predict-12             	     302	    395682 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/scores-12              	     303	    395405 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCSingleScore/scorecard-rbf-12                    	  411193	       288.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/breast-cancer-rbf-12                	  118797	      1005 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12                	   18490	      6488 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-rbf-12                      	   79526	      1505 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12                   	  146353	       816.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12                     	   72188	      1656 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/high-C-rbf-12                       	  416238	       286.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/duplicate-rbf-12                    	   91876	      1305 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/imbalance-rbf-12                    	  100137	      1238 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-128-rbf-12                     	    5948	     19779 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-257-rbf-12                     	    4753	     25055 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-784-rbf-12                     	    2259	     52795 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-1025-rbf-12                    	    2989	     39479 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/scorecard-rbf-12                    	      67	   1904431 ns/op	 1881758 B/op	     173 allocs/op
+BenchmarkSVCWorkingSets/breast-cancer-rbf-12                	     195	    605391 ns/op	  544398 B/op	     148 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12                	       9	  11295745 ns/op	 5065721 B/op	    1149 allocs/op
+BenchmarkSVCWorkingSets/overlap-rbf-12                      	     139	    872223 ns/op	 1108564 B/op	     353 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12                   	      63	   1956460 ns/op	 1084856 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12                     	      85	   1404298 ns/op	 1173818 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/high-C-rbf-12                       	    1323	     80658 ns/op	   99840 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/duplicate-rbf-12                    	     232	    516826 ns/op	  906236 B/op	     336 allocs/op
+BenchmarkSVCWorkingSets/imbalance-rbf-12                    	      68	   1552520 ns/op	 1314147 B/op	     262 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12                     	      15	   7437664 ns/op	 2853034 B/op	    1523 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12                     	      19	   5633393 ns/op	 1817468 B/op	    1017 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12                     	      18	   6531516 ns/op	 1856383 B/op	      81 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12                    	      39	   3010769 ns/op	 1251090 B/op	      72 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/scorecard-rbf/predict-12 	    3946	     30635 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/scorecard-rbf/scores-12  	    3888	     30163 ns/op	    2160 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/predict-12         	    2988	     40405 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/breast-cancer-rbf/scores-12          	    2901	     40659 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/predict-12         	     554	    215159 ns/op	    3341 B/op	       3 allocs/op
+BenchmarkSVCPrediction/digits-parity-rbf/scores-12          	     561	    215154 ns/op	    3312 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/predict-12               	    2210	     54551 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-rbf/scores-12                	    2188	     54418 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12            	  261739	       401.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/scores-12             	    4616	     25367 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/predict-12              	    4396	     27287 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/overlap-poly/scores-12               	    2059	     57920 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/predict-12                	   22699	      5303 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/high-C-rbf/scores-12                 	   22795	      5268 ns/op	     240 B/op	       1 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/predict-12             	    2767	     39118 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/duplicate-rbf/scores-12              	    3031	     39167 ns/op	     688 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/predict-12             	    2152	     54520 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/imbalance-rbf/scores-12              	    2164	     54771 ns/op	    1520 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/predict-12              	     363	    328762 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-128-rbf/scores-12               	     364	    328699 ns/op	    2416 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/predict-12              	     507	    236426 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-257-rbf/scores-12               	     502	    237035 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/predict-12              	     376	    318929 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-784-rbf/scores-12               	     374	    319131 ns/op	    1008 B/op	       3 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/predict-12             	     718	    169271 ns/op	    1909 B/op	      11 allocs/op
+BenchmarkSVCPrediction/wide-1025-rbf/scores-12              	     715	    176099 ns/op	     882 B/op	      11 allocs/op
+BenchmarkSVCSingleScore/scorecard-rbf-12                    	  463842	       260.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/breast-cancer-rbf-12                	  142495	       838.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/digits-parity-rbf-12                	   26148	      4595 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-rbf-12                      	   88386	      1359 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-linear-12                   	  159880	       760.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/overlap-poly-12                     	   71736	      1636 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/high-C-rbf-12                       	  450364	       265.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/duplicate-rbf-12                    	  102988	      1164 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/imbalance-rbf-12                    	  111832	      1080 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-128-rbf-12                     	   10000	     11696 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-257-rbf-12                     	    8713	     13442 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-784-rbf-12                     	    4472	     26874 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCSingleScore/wide-1025-rbf-12                    	    5970	     20106 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSVCWorkingSets/scorecard-rbf-12                    	      64	   1796949 ns/op	 1870291 B/op	     173 allocs/op
+BenchmarkSVCWorkingSets/breast-cancer-rbf-12                	     205	    572061 ns/op	  544896 B/op	     148 allocs/op
+BenchmarkSVCWorkingSets/digits-parity-rbf-12                	      10	  10429317 ns/op	 4969157 B/op	    1148 allocs/op
+BenchmarkSVCWorkingSets/overlap-rbf-12                      	     138	    859710 ns/op	 1108860 B/op	     353 allocs/op
+BenchmarkSVCWorkingSets/overlap-linear-12                   	      62	   1877506 ns/op	 1085520 B/op	     350 allocs/op
+BenchmarkSVCWorkingSets/overlap-poly-12                     	      85	   1379527 ns/op	 1173337 B/op	     374 allocs/op
+BenchmarkSVCWorkingSets/high-C-rbf-12                       	    1526	     77113 ns/op	   99840 B/op	      36 allocs/op
+BenchmarkSVCWorkingSets/duplicate-rbf-12                    	     247	    482243 ns/op	  906227 B/op	     336 allocs/op
+BenchmarkSVCWorkingSets/imbalance-rbf-12                    	      80	   1462743 ns/op	 1313977 B/op	     262 allocs/op
+BenchmarkSVCWorkingSets/wide-128-rbf-12                     	      16	   6910404 ns/op	 2807345 B/op	    1524 allocs/op
+BenchmarkSVCWorkingSets/wide-257-rbf-12                     	      22	   4965038 ns/op	 1879355 B/op	    1017 allocs/op
+BenchmarkSVCWorkingSets/wide-784-rbf-12                     	      18	   6499526 ns/op	 1855653 B/op	      80 allocs/op
+BenchmarkSVCWorkingSets/wide-1025-rbf-12                    	      38	   2961599 ns/op	 1251446 B/op	      72 allocs/op
+PASS

@@ -263,3 +263,57 @@ func TestSVCPolynomialRoundingFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestSVCTiledScores(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1234, 56))
+	for _, d := range []int{1, 7, 128, 129, 257, 784, 1024, 1025, svcMaxQueryWidth, svcMaxQueryWidth + 1} {
+		count := 9 + d%4
+		rows := make([][]float64, count+17)
+		for i := range rows {
+			row := make([]float64, d+3)
+			rows[i] = row[i%4:][:d]
+			for j := range rows[i] {
+				rows[i][j] = rng.NormFloat64()
+			}
+		}
+		q := rows[count:]
+		q[0][0] = math.NaN()
+		q[3][d-1] = math.Inf(-1)
+		q[7][0] = math.MaxFloat64
+		for _, kernel := range []SVMKernel{SVMKernelLinear, SVMKernelPoly, SVMKernelRBF} {
+			m := NewSVC(WithSVMKernel(kernel))
+			m.sv = rows[:count]
+			m.dualCoef = make([]float64, count)
+			for i := range m.dualCoef {
+				m.dualCoef[i] = rng.NormFloat64()
+			}
+			m.gammaVal, m.b, m.nFeat, m.fitted = 1/float64(d), -.15, d, true
+			m.classNeg, m.classPos = -3, 4
+			for _, n := range []int{1, 2, 3, 4, 7, 8, 9, 15, 16, 17} {
+				checkSVCExpansion(t, m, q[:n])
+			}
+		}
+	}
+}
+
+func TestSVCShortQueryRefit(t *testing.T) {
+	m := NewSVC(WithSVMKernel(SVMKernelRBF), WithSVMC(.01))
+	for _, n := range []int{130, 67, 6, 71} {
+		d := n%17 + 9
+		x, y := svmBenchData(n, d)
+		for i := range y {
+			y[i] = float64(i % 2)
+		}
+		if err := m.Fit(x, y); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range x {
+			clear(row)
+		}
+		q, _ := svmBenchData(11, d)
+		q[0][0] = math.Inf(1)
+		for _, k := range []int{1, 2, 3, 11} {
+			checkSVCExpansion(t, m, q[:k])
+		}
+	}
+}

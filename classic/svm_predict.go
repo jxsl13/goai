@@ -106,7 +106,11 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 	} else if poly {
 		workers = min(workers, len(x)*len(m.poly.coeff)/4096)
 	} else {
-		workers = min(workers, len(x)*len(m.sv)*m.nFeat/8192)
+		workPerWorker := 8192
+		if m.useQueryPanels() {
+			workPerWorker = 32768
+		}
+		workers = min(workers, len(x)*len(m.sv)*m.nFeat/workPerWorker)
 	}
 	if workers <= 1 {
 		m.scoreRows(out, x, labels)
@@ -157,7 +161,13 @@ func (m *SVC) scoreOne(row []float64) float64 {
 	for i := 0; i < len(m.sv); i += len(tmp) {
 		end := min(i+len(tmp), len(m.sv))
 		v := tmp[:end-i]
-		m.kernelBand(v, row, m.sv[i:end], nil)
+		rows := m.sv[i:end]
+		rbf := m.cfg.kernel == SVMKernelRBF
+		n := svcSupportProducts(v, row, rows, rbf)
+		if n < len(v) {
+			svcPlainProducts(v[n:], row, rows[n:], rbf)
+		}
+		m.transformKernels(v)
 		for j, value := range v {
 			score += m.dualCoef[i+j] * value
 		}
@@ -167,6 +177,10 @@ func (m *SVC) scoreOne(row []float64) float64 {
 
 func (m *SVC) kernelBand(values, sv []float64, rows [][]float64, packed []float64) {
 	svcProducts(values, sv, rows, packed, 0, m.cfg.kernel == SVMKernelRBF)
+	m.transformKernels(values)
+}
+
+func (m *SVC) transformKernels(values []float64) {
 	switch m.cfg.kernel {
 	case SVMKernelRBF:
 		if !simd.TryExpScaledF64Exact(values, values, -m.gammaVal) {
@@ -181,12 +195,43 @@ func (m *SVC) kernelBand(values, sv []float64, rows [][]float64, packed []float6
 	}
 }
 
+const (
+	svcQueryBlock    = 32
+	svcMaxQueryWidth = svcMaxPoolElements / 8
+)
+
+func (m *SVC) useQueryPanels() bool {
+	return svcVectorRows && m.nFeat <= svcMaxQueryWidth && len(m.sv) >= 8
+}
+
 // Reuse each support across a block of queries. Each score is updated
 // in the original support order and each dot product in feature order.
 func (m *SVC) scoreBatch(out []float64, x [][]float64) {
-	const block = 32
-	var scratch [block * 128]float64
-	var buf [block]float64
+	if m.useQueryPanels() {
+		// Reduce the row count before moving wide panels off the stack.
+		// Each worker holds at most one pooled panel of eight rows.
+		if m.nFeat > 1024 {
+			scratch := svcPanelBuffer(8 * m.nFeat)
+			m.scoreBlocks(out, x, scratch)
+			releaseSVCBuffer(scratch)
+		} else if m.nFeat > 128 {
+			var scratch [8 * 1024]float64
+			m.scoreBlocks(out, x, scratch[:])
+		} else {
+			var scratch [svcQueryBlock * 128]float64
+			m.scoreBlocks(out, x, scratch[:])
+		}
+		return
+	}
+	m.scoreBlocks(out, x, nil)
+}
+
+func (m *SVC) scoreBlocks(out []float64, x [][]float64, scratch []float64) {
+	block := svcQueryBlock
+	if len(scratch) > 0 {
+		block = min(block, (len(scratch)/m.nFeat)&^7)
+	}
+	var buf [svcQueryBlock]float64
 	for len(x) > 0 {
 		n := min(len(x), block)
 		if n < 4 {
@@ -195,21 +240,42 @@ func (m *SVC) scoreBatch(out []float64, x [][]float64) {
 			}
 			return
 		}
-		rows, scores, values := x[:n], out[:n], buf[:n]
+		rows, scores := x[:n], out[:n]
+		var padded [svcQueryBlock][]float64
+		var tmp [svcQueryBlock]float64
 		var packed []float64
-		if svcVectorRows && m.nFeat <= 128 && n >= 8 && len(m.sv) >= 8 {
-			packed = scratch[:n/8*8*m.nFeat]
+		if len(scratch) > 0 {
+			// Fill a partial panel with copies of a valid query. Each
+			// lane is independent and only real scores are copied back.
+			if n%8 != 0 {
+				count := (n + 7) &^ 7
+				copy(padded[:], rows)
+				for j := n; j < count; j++ {
+					padded[j] = rows[n-1]
+				}
+				rows = padded[:count]
+				scores = tmp[:count]
+			}
+			packed = scratch[:len(rows)*m.nFeat]
 			svcPack(packed, rows, m.nFeat)
 		}
 		for i := range scores {
 			scores[i] = m.b
 		}
-		for i, sv := range m.sv {
-			m.kernelBand(values, sv, rows, packed)
+		first := 0
+		if len(packed) > 0 {
+			first = m.scorePanels(scores, packed)
+		}
+		values := buf[:len(rows)]
+		for i := first; i < len(m.sv); i++ {
+			m.kernelBand(values, m.sv[i], rows, packed)
 			a := m.dualCoef[i]
 			for j, v := range values {
 				scores[j] += a * v
 			}
+		}
+		if len(rows) != n {
+			copy(out, scores[:n])
 		}
 		x, out = x[n:], out[n:]
 	}

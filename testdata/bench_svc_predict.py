@@ -28,6 +28,14 @@ def fixtures(binary, directory):
         cases.append(dict(Name=f"noisy-{n}-linear", Kernel="linear", C=.025,
                           Gamma=.125, X=x[:n].tolist(), Y=y[:n].tolist(),
                           Query=x[n:].tolist(), QueryY=y[n:].tolist()))
+    # Exercise partial query panels and widths above the original 128-feature limit.
+    rng = np.random.default_rng(931)
+    for n, d, q in [(512, 128, 257), (320, 257, 129), (224, 784, 97), (128, 1025, 65)]:
+        x = rng.normal(size=(n + q, d))
+        y = np.where(x[:, 0] + x[:, 1] + rng.normal(size=len(x)) > 0, 1., -1.)
+        cases.append(dict(Name=f"wide-{d}-rbf", Kernel="rbf", C=1.0,
+                          Gamma=1.0/d, X=x[:n].tolist(), Y=y[:n].tolist(),
+                          Query=x[n:].tolist(), QueryY=y[n:].tolist()))
     return cases
 
 
