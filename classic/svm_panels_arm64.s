@@ -21,6 +21,38 @@
 
 TEXT ·svcDot8(SB), NOSPLIT, $0-40
 	ARGS()
+	// Two eight-row panels can share a query load. R7 points to the
+	// same feature in the following panel. Leave one odd panel below.
+	CMP $2, R3
+	BLT group
+two:
+	RESET()
+	ADD R4<<6, R2, R7
+	VEOR V9.B16, V9.B16, V9.B16
+	VEOR V10.B16, V10.B16, V10.B16
+	VEOR V11.B16, V11.B16, V11.B16
+	VEOR V12.B16, V12.B16, V12.B16
+features:
+	VLD1R.P 8(R5), [V4.D2]
+	VLD1.P 64(R2), [V5.D2, V6.D2, V7.D2, V8.D2]
+	VLD1.P 64(R7), [V13.D2, V14.D2, V15.D2, V16.D2]
+	VFMLA V4.D2, V5.D2, V0.D2
+	VFMLA V4.D2, V6.D2, V1.D2
+	VFMLA V4.D2, V7.D2, V2.D2
+	VFMLA V4.D2, V8.D2, V3.D2
+	VFMLA V4.D2, V13.D2, V9.D2
+	VFMLA V4.D2, V14.D2, V10.D2
+	VFMLA V4.D2, V15.D2, V11.D2
+	VFMLA V4.D2, V16.D2, V12.D2
+	SUBS $1, R6
+	BNE features
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P [V9.D2, V10.D2, V11.D2, V12.D2], 64(R0)
+	MOVD R7, R2
+	SUB $2, R3
+	CMP $2, R3
+	BGE two
+	CBZ R3, done
 group:
 	RESET()
 dot:
@@ -35,10 +67,51 @@ dot:
 	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
 	SUBS $1, R3
 	BNE group
+done:
 	RET
 
 TEXT ·svcDistance8(SB), NOSPLIT, $0-40
 	ARGS()
+	// Two eight-row panels can share a query load. R7 points to the
+	// same feature in the following panel. Leave one odd panel below.
+	CMP $2, R3
+	BLT group
+two:
+	RESET()
+	ADD R4<<6, R2, R7
+	VEOR V9.B16, V9.B16, V9.B16
+	VEOR V10.B16, V10.B16, V10.B16
+	VEOR V11.B16, V11.B16, V11.B16
+	VEOR V12.B16, V12.B16, V12.B16
+features:
+	VLD1R.P 8(R5), [V4.D2]
+	VLD1.P 64(R2), [V5.D2, V6.D2, V7.D2, V8.D2]
+	VLD1.P 64(R7), [V13.D2, V14.D2, V15.D2, V16.D2]
+	VFSUB V5.D2, V4.D2, V5.D2
+	VFSUB V6.D2, V4.D2, V6.D2
+	VFSUB V7.D2, V4.D2, V7.D2
+	VFSUB V8.D2, V4.D2, V8.D2
+	VFSUB V13.D2, V4.D2, V13.D2
+	VFSUB V14.D2, V4.D2, V14.D2
+	VFSUB V15.D2, V4.D2, V15.D2
+	VFSUB V16.D2, V4.D2, V16.D2
+	VFMLA V5.D2, V5.D2, V0.D2
+	VFMLA V6.D2, V6.D2, V1.D2
+	VFMLA V7.D2, V7.D2, V2.D2
+	VFMLA V8.D2, V8.D2, V3.D2
+	VFMLA V13.D2, V13.D2, V9.D2
+	VFMLA V14.D2, V14.D2, V10.D2
+	VFMLA V15.D2, V15.D2, V11.D2
+	VFMLA V16.D2, V16.D2, V12.D2
+	SUBS $1, R6
+	BNE features
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P [V9.D2, V10.D2, V11.D2, V12.D2], 64(R0)
+	MOVD R7, R2
+	SUB $2, R3
+	CMP $2, R3
+	BGE two
+	CBZ R3, done
 group:
 	RESET()
 distance:
@@ -57,6 +130,7 @@ distance:
 	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
 	SUBS $1, R3
 	BNE group
+done:
 	RET
 
 // Dot product and absolute input sum for sign screening. Only this

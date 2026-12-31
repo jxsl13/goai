@@ -295,6 +295,7 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	cache := newKernelCache(m, x, n)
 	alpha, b, steps := m.smo(cache, yi, n)
 	cache.releasePanels()
+	cache.storage.release()
 
 	// Own a contiguous copy of just the support rows. Refit replaces
 	// the entire snapshot so a smaller model cannot pin the old rows.
@@ -335,6 +336,7 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 // small fraction of the full O(n²) Gram matrix. The cache is bounded (FIFO
 // eviction past a memory budget) and single-threaded, so it needs no locking.
 type kernelCache struct {
+	storage  svcColumns
 	packed   []float64
 	smallRBF *smallRBFCache
 	m        *SVC
@@ -457,7 +459,7 @@ func (kc *kernelCache) column(i int) []float64 {
 	col := kc.spare
 	kc.spare = nil
 	if col == nil {
-		col = make([]float64, kc.n)
+		col = kc.storage.alloc(kc.n)
 	}
 	kc.fillColumn(col, kc.x[i])
 	if kc.cap > 0 && len(kc.order) == kc.cap {
@@ -656,13 +658,15 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 			d1 := y1 * (a1new - a1)
 			d2 := y2 * (a2new - a2)
 			Kj := kc.column(j)
+			// Round the second product first in both loops, matching
+			// the ARM64 vector path and preserving the working-set order.
 			if active == nil {
-				for t := range n {
-					e[t] += d1*Ki[t] + d2*Kj[t]
+				for t := svcGradientPrefix(e, Ki, Kj, d1, d2); t < n; t++ {
+					e[t] += d1*Ki[t] + float64(d2*Kj[t])
 				}
 			} else {
 				for _, t := range active {
-					e[t] += d1*Ki[t] + d2*Kj[t]
+					e[t] += d1*Ki[t] + float64(d2*Kj[t])
 				}
 			}
 			alpha[i] = a1new
