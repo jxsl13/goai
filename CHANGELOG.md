@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated Mamba training with mixed FP32 and FP64 inputs. A 128-token mixed block forward and backward pass fell from 16.82 to 2.34 ms on eight M2 Pro workers. Mixed gradient accumulation now uses channel groups. [Selective scan measurements](docs/benchmarking.md#mamba-selective-scan-on-apple-m2-pro-2026-12-31)
+
 - Batched ARM64 RWKV exponentials and grouped training gradients by adjacent channels. On M2 Pro, FP32 WKV forward and backward at 512 × 1024 fell from 6.43 to 2.49 ms. [RWKV measurements](docs/benchmarking.md#batched-rwkv-exponentials-on-apple-m2-pro-2026-12-31)
 
 - Accelerated RWKV-4 training with mixed FP32 and FP64 inputs. A 2048 × 16 WKV forward and backward pass fell from 747.40 to 0.53 ms on eight M2 Pro workers. Mixed gradients now round once on store. [WKV measurements](docs/benchmarking.md#mixed-rwkv-training-on-apple-m2-pro-2026-12-31)

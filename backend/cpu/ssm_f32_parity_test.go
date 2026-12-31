@@ -18,8 +18,8 @@ func ssmMkF32(shape tensor.Shape, s float64) *tensor.Tensor {
 }
 
 // TestSSMF32CPUByteIdenticalToRef locks the fresh F32 CPU selective-scan fast path
-// (ssmParallelScanF32) to backend/ref's F32 scan. The CPU kernel mirrors ref exactly — F32
-// reads widened to F64, per-(t,d,n) abar=exp(Δ·A) via scalar math.Exp, F64 state/accumulator
+// (ssmTypedForward) to backend/ref's F32 scan. The CPU kernel mirrors ref exactly — F32
+// reads widened to F64, per-(t,d,n) abar=exp(Δ·A) with math.Exp rounding, F64 state/accumulator
 // rounded only on store — and merely fans the independent D channels across goroutines
 // (d-outer reblock). Since channels never interact and write disjoint output columns / state,
 // the parallel scan must be BYTE-IDENTICAL to serial ref, not merely within f32 tolerance.

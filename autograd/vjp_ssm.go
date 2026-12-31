@@ -7,6 +7,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/simd"
+	"github.com/jxsl13/goai/internal/ssm"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -25,13 +26,9 @@ import (
 // This is the exact gradient of the forward scan, so it passes a finite-difference
 // check (§V2). D_skip is optional (5- or 6-input op).
 //
-// The sequential scan carries hidden state across time, so within each channel the
-// time-iteration order and every += accumulation are held exactly as written. The
-// D channels are INDEPENDENT recurrences, though, so the shared-float-dtype fast
-// path (ssmVJPScan) fans them out across the worker pool — the same axis the forward
-// prefill parallelises (nn SSM #928/#929) — recomputing Ā,h and the reverse scan per
-// channel; only dB/dC sum across channels and are reduced from per-worker partials.
-// Mixed/exotic dtypes fall through to the generic serial AtF64/SetF64 loop.
+// Each channel carries independent state across time. The FP32 and FP64
+// paths allow different types for the transition, skip and token matrices.
+// Other types retain the scalar accessor implementation.
 func init() {
 	RegisterVJP(backend.OpSSM, func(_ *backend.Context, in, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		u, delta, A, B, C := in[0], in[1], in[2], in[3], in[4]
@@ -58,49 +55,31 @@ func init() {
 			return gr
 		}
 
-		// Fast paths require every read tensor (and D_skip, if present) to share
-		// one float dtype; the freshly-allocated grad tensors then share it too.
-		dt := u.Dtype()
-		same := dt == delta.Dtype() && dt == A.Dtype() && dt == B.Dtype() &&
-			dt == C.Dtype() && dt == g.Dtype()
-		if hasSkip {
-			same = same && dt == in[5].Dtype()
-		}
-
-		if same {
-			switch dt {
-			case tensor.F64:
-				var skips, dskips []float64
-				if hasSkip {
-					skips = in[5].Contiguous().Storage().F64()
-					dskips = dskipT.Storage().F64()
-				}
-				ssmVJPScan(
-					u.Contiguous().Storage().F64(), delta.Contiguous().Storage().F64(),
-					A.Contiguous().Storage().F64(), B.Contiguous().Storage().F64(),
-					C.Contiguous().Storage().F64(), g.Contiguous().Storage().F64(),
-					du.Storage().F64(), ddelta.Storage().F64(), dA.Storage().F64(),
-					dB.Storage().F64(), dC.Storage().F64(),
-					skips, dskips, hasSkip, L, D, N)
-				return grads(), nil
-			case tensor.F32:
-				var skips, dskips []float32
-				if hasSkip {
-					skips = in[5].Contiguous().Storage().F32()
-					dskips = dskipT.Storage().F32()
-				}
-				ssmVJPScan(
-					u.Contiguous().Storage().F32(), delta.Contiguous().Storage().F32(),
-					A.Contiguous().Storage().F32(), B.Contiguous().Storage().F32(),
-					C.Contiguous().Storage().F32(), g.Contiguous().Storage().F32(),
-					du.Storage().F32(), ddelta.Storage().F32(), dA.Storage().F32(),
-					dB.Storage().F32(), dC.Storage().F32(),
-					skips, dskips, hasSkip, L, D, N)
+		if uc, dc, bc, cc, ok := ssm.Dense(in); ok && g.Dtype() == u.Dtype() {
+			if L == 0 || D == 0 {
 				return grads(), nil
 			}
+			var skip *tensor.Tensor
+			if hasSkip {
+				skip = in[5]
+			}
+			if uc.Dtype() == tensor.F32 {
+				ssmVJPScan(uc.Storage().F32(), dc.Storage().F32(), bc.Storage().F32(), cc.Storage().F32(), g.Contiguous().Storage().F32(),
+					du.Storage().F32(), ddelta.Storage().F32(), dB.Storage().F32(), dC.Storage().F32(), A, dA, skip, dskipT, L, D, N)
+			} else {
+				// Only heterogeneous token matrices need temporary wide outputs.
+				us, ds, bs, cs := ssmGrad64(du), ssmGrad64(ddelta), ssmGrad64(dB), ssmGrad64(dC)
+				ssmVJPScan(uc.Storage().F64(), dc.Storage().F64(), bc.Storage().F64(), cc.Storage().F64(), ssm.Wide(g).Storage().F64(),
+					us, ds, bs, cs, A, dA, skip, dskipT, L, D, N)
+				storeSSMGrad64(du, us)
+				storeSSMGrad64(ddelta, ds)
+				storeSSMGrad64(dB, bs)
+				storeSSMGrad64(dC, cs)
+			}
+			return grads(), nil
 		}
 
-		// generic fallback (mixed or exotic dtypes) — the original AtF64/SetF64 loop
+		// Generic fallback for other dtypes.
 		//perfscan:ignore PS3028 generic fallback scratch alloc, exotic-dtype path
 		abar := make([]float64, L*D*N)
 		//perfscan:ignore PS3028 generic fallback h alloc, exotic-dtype path
@@ -162,25 +141,32 @@ func init() {
 	})
 }
 
-// ssmVJPScan is the parallel selective-scan backward core shared by the F64 and F32
-// fast paths. Each channel d ∈ [0,D) is an INDEPENDENT scalar recurrence (its own
-// state, Ā, and reverse-scan dh), so the D channels fan out across the worker pool —
-// the same axis the forward prefill parallelises. Per channel it recomputes the
-// forward (Ā,h in f64 scratch) then runs the reverse-time scan, writing du/dΔ/dA/
-// dD_skip directly (disjoint rows, no contention). Only dB[t,n]/dC[t,n] sum over ALL
-// channels, so each worker accumulates them into a PRIVATE f64 band partial that is
-// reduced in band order afterwards.
-//
-// That reduction re-associates the per-channel dB/dC sums (grouped by band rather
-// than strict ascending d); the scan arithmetic is otherwise identical, so the
-// gradient matches the serial one within the same rounding the finite-difference
-// gradcheck (§V2) and the F32↔F64 parity test already allow — there is NO byte-exact
-// contract on the backward. All accumulation is f64 (F32 rounds only on the final
-// store), matching the generic AtF64 fallback's precision.
+func ssmGrad64(t *tensor.Tensor) []float64 {
+	if t.Dtype() == tensor.F64 {
+		return t.Storage().F64()
+	}
+	return make([]float64, t.Numel())
+}
+
+func storeSSMGrad64(t *tensor.Tensor, src []float64) {
+	if t.Dtype() == tensor.F32 {
+		dst := t.Storage().F32()
+		for i, v := range src {
+			dst[i] = float32(v)
+		}
+	}
+}
+
+var ssmScratch = sync.Pool{New: func() any { return new([]float64) }}
+
+// Each worker recomputes one channel's history at a time. Only dB
+// and dC cross channels. Their FP64 partials are folded in band order,
+// rounding at each band store for FP32 destinations. This changes low
+// bits relative to the old mixed loop that rounded on every addition.
 func ssmVJPScan[T float32 | float64](
-	us, ds, as, bs, cs, gs []T,
-	dus, ddeltas, dAs, dBs, dCs []T,
-	skips, dskips []T, hasSkip bool,
+	us, ds, bs, cs, gs []T,
+	dus, ddeltas, dBs, dCs []T,
+	a, da, skip, dskip *tensor.Tensor,
 	L, D, N int,
 ) {
 	nw := runtime.GOMAXPROCS(0)
@@ -192,103 +178,112 @@ func ssmVJPScan[T float32 | float64](
 	}
 	chunk := (D + nw - 1) / nw
 	nBands := (D + chunk - 1) / chunk
-	//perfscan:ignore PS3028 per-worker dB/dC reverse-scan partials, resource-only
-	dBpart := make([]float64, nBands*L*N)
-	//perfscan:ignore PS3028 per-worker dB/dC reverse-scan partials, resource-only
-	dCpart := make([]float64, nBands*L*N)
-
-	var wg sync.WaitGroup
-	for band := 0; band < nBands; band++ {
+	// The first two matrices per band are reduction partials. The
+	// remaining scratch is overwritten for every channel.
+	matrix := L * N
+	bandSize := 4*matrix + 4*N
+	buf := ssmScratch.Get().(*[]float64)
+	size := nBands * bandSize
+	if cap(*buf) < size {
+		*buf = make([]float64, size)
+	}
+	// Retain at most 8 MiB per pooled workspace.
+	if cap(*buf) <= 1<<20 {
+		defer ssmScratch.Put(buf)
+	}
+	data := (*buf)[:size]
+	run := func(band int) {
 		dlo := band * chunk
-		dhi := dlo + chunk
-		if dhi > D {
-			dhi = D
-		}
-		wg.Add(1)
-		go func(band, dlo, dhi int) {
-			defer wg.Done()
-			dBp := dBpart[band*L*N : (band+1)*L*N]
-			dCp := dCpart[band*L*N : (band+1)*L*N]
-			abar := make([]float64, L*N)
-			h := make([]float64, L*N)
-			state := make([]float64, N)
-			abrow := make([]float64, N)
-			asrow := make([]float64, N)
-			dhNext := make([]float64, N)
-			dAloc := make([]float64, N)
-			for d := dlo; d < dhi; d++ {
-				base := d * N
-				// recompute the forward for this channel (Ā, h saved per timestep)
-				for n := 0; n < N; n++ {
-					state[n] = 0
-					asrow[n] = float64(as[base+n])
-				}
-				for t := 0; t < L; t++ {
-					dtv := float64(ds[t*D+d])
-					ut := float64(us[t*D+d])
-					simd.ExpScaledF64(abrow, asrow, dtv) // Ā[n]=exp(Δ·A[d,n]), A<0⇒arg≤0
-					row := t * N
-					for n := 0; n < N; n++ {
-						ab := abrow[n]
-						hv := ab*state[n] + dtv*float64(bs[row+n])*ut
-						abar[row+n] = ab
-						h[row+n] = hv
-						state[n] = hv
-					}
-				}
-				// reverse-time scan; dhNext[n] carries dh[t+1] (overwritten in place
-				// since dh[t,n] reads only dhNext[n] of the same n).
-				for n := 0; n < N; n++ {
-					dhNext[n] = 0
-					dAloc[n] = 0
-				}
-				var dskipAcc float64
-				for t := L - 1; t >= 0; t-- {
-					gy := float64(gs[t*D+d])
-					dtv := float64(ds[t*D+d])
-					ut := float64(us[t*D+d])
-					row := t * N
-					var duTD, ddeltaTD float64
-					for n := 0; n < N; n++ {
-						dh := float64(cs[row+n]) * gy
-						if t < L-1 {
-							dh += abar[row+N+n] * dhNext[n]
-						}
-						hPrev := 0.0
-						if t > 0 {
-							hPrev = h[row-N+n]
-						}
-						ab := abar[row+n]
-						bt := float64(bs[row+n])
-						dCp[row+n] += h[row+n] * gy
-						dBp[row+n] += dh * dtv * ut
-						dAloc[n] += dh * hPrev * dtv * ab
-						duTD += dh * dtv * bt
-						ddeltaTD += dh * (hPrev*asrow[n]*ab + bt*ut)
-						dhNext[n] = dh
-					}
-					if hasSkip {
-						duTD += float64(skips[d]) * gy
-						dskipAcc += ut * gy
-					}
-					dus[t*D+d] = T(duTD)
-					ddeltas[t*D+d] = T(ddeltaTD)
-				}
-				for n := 0; n < N; n++ {
-					dAs[base+n] = T(dAloc[n])
-				}
-				if hasSkip {
-					dskips[d] = T(dskipAcc)
+		dhi := min(dlo+chunk, D)
+		scratch := data[band*bandSize:][:bandSize]
+		dBp, dCp := scratch[:matrix], scratch[matrix:2*matrix]
+		clear(scratch[:2*matrix])
+		abar, h := scratch[2*matrix:3*matrix], scratch[3*matrix:4*matrix+N]
+		// The initial hidden row remains zero throughout the band.
+		clear(h[:N])
+		tail := scratch[4*matrix+N:]
+		asrow, dhNext, dAloc := tail[:N], tail[N:2*N], tail[2*N:]
+		for d := dlo; d < dhi; d++ {
+			var sk float64
+			if skip != nil {
+				sk = skip.AtF64(d)
+			}
+			// recompute the forward for this channel (Ā, h saved per timestep)
+			for n := 0; n < N; n++ {
+				asrow[n] = a.AtF64(d, n)
+			}
+			for t := 0; t < L; t++ {
+				dtv := float64(ds[t*D+d])
+				ut := float64(us[t*D+d])
+				row := t * N
+				abrow := abar[row:][:N]
+				simd.ExpScaledF64(abrow, asrow, dtv)
+				prev, cur := h[row:][:N], h[row+N:][:N]
+				bt := bs[row:][:N]
+				for n, ab := range abrow {
+					cur[n] = ab*prev[n] + dtv*float64(bt[n])*ut
 				}
 			}
-		}(band, dlo, dhi)
+			// reverse-time scan; dhNext[n] carries dh[t+1] (overwritten in place
+			// since dh[t,n] reads only dhNext[n] of the same n).
+			for n := 0; n < N; n++ {
+				dhNext[n] = 0
+				dAloc[n] = 0
+			}
+			var dskipAcc float64
+			for t := L - 1; t >= 0; t-- {
+				gy := float64(gs[t*D+d])
+				dtv := float64(ds[t*D+d])
+				ut := float64(us[t*D+d])
+				row := t * N
+				var duTD, ddeltaTD float64
+				prev, cur := h[row:][:N], h[row+N:][:N]
+				abrow := abar[row:][:N]
+				br, cr := bs[row:][:N], cs[row:][:N]
+				dbr, dcr := dBp[row:][:N], dCp[row:][:N]
+				for n, ab := range abrow {
+					dh := float64(cr[n]) * gy
+					if t < L-1 {
+						dh += abar[row+N+n] * dhNext[n]
+					}
+					hPrev := prev[n]
+					bt := float64(br[n])
+					dcr[n] += cur[n] * gy
+					dbr[n] += dh * dtv * ut
+					dAloc[n] += dh * hPrev * dtv * ab
+					duTD += dh * dtv * bt
+					ddeltaTD += dh * (hPrev*asrow[n]*ab + bt*ut)
+					dhNext[n] = dh
+				}
+				if skip != nil {
+					duTD += sk * gy
+					dskipAcc += ut * gy
+				}
+				dus[t*D+d] = T(duTD)
+				ddeltas[t*D+d] = T(ddeltaTD)
+			}
+			for n := 0; n < N; n++ {
+				da.SetF64(dAloc[n], d, n)
+			}
+			if skip != nil {
+				dskip.SetF64(dskipAcc, d)
+			}
+		}
 	}
-	wg.Wait()
+	if nBands == 1 {
+		run(0)
+	} else {
+		var wg sync.WaitGroup
+		for band := range nBands {
+			wg.Go(func() { run(band) })
+		}
+		wg.Wait()
+	}
 
 	// Reduce the per-band dB/dC partials in band order (deterministic given nw).
 	for band := 0; band < nBands; band++ {
-		dBp := dBpart[band*L*N : (band+1)*L*N]
-		dCp := dCpart[band*L*N : (band+1)*L*N]
+		part := data[band*bandSize:][:2*matrix]
+		dBp, dCp := part[:matrix], part[matrix:]
 		for i := 0; i < L*N; i++ {
 			dBs[i] = T(float64(dBs[i]) + dBp[i])
 			dCs[i] = T(float64(dCs[i]) + dCp[i])
