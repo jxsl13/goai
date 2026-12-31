@@ -427,15 +427,40 @@ func (m *SoftmaxRegression) fitNewton(x [][]float64, y []int, k, steps int, spar
 
 // PredictProba returns softmax probabilities [n][k].
 func (m *SoftmaxRegression) PredictProba(x [][]float64) ([][]float64, error) {
+	return m.predictProba(x, nil, false)
+}
+
+// PredictProbaInto writes the probabilities from PredictProba to dst in
+// row-major order. Its length must equal len(x) times the number of classes.
+// The destination must not overlap observations or model parameters.
+// Validation errors leave dst unchanged.
+func (m *SoftmaxRegression) PredictProbaInto(dst []float64, x [][]float64) error {
+	_, err := m.predictProba(x, dst, true)
+	return err
+}
+
+func (m *SoftmaxRegression) predictProba(x [][]float64, dst []float64, into bool) ([][]float64, error) {
+	method := "PredictProba"
+	if into {
+		method = "PredictProbaInto"
+	}
 	if m.W == nil {
-		return nil, fmt.Errorf("classic: SoftmaxRegression.PredictProba before Fit")
+		return nil, fmt.Errorf("classic: SoftmaxRegression.%s before Fit", method)
 	}
 	n, d := len(x), m.W.Shape()[0]
 	k := m.W.Shape()[1]
+	if into && len(dst) != n*k {
+		return nil, fmt.Errorf("classic: SoftmaxRegression.%s destination length %d, want %d", method, len(dst), n*k)
+	}
 	for i, row := range x {
 		if len(row) != d {
-			return nil, fmt.Errorf("classic: SoftmaxRegression.PredictProba row %d width %d, want %d", i, len(row), d)
+			return nil, fmt.Errorf("classic: SoftmaxRegression.%s row %d width %d, want %d", method, i, len(row), d)
 		}
+	}
+	var out [][]float64
+	if !into {
+		out = make([][]float64, n)
+		dst = make([]float64, n*k)
 	}
 	// Fitted CPU models can write logits and probabilities into the
 	// same result slab. Retain backend dispatch for other layouts.
@@ -444,7 +469,8 @@ func (m *SoftmaxRegression) PredictProba(x [][]float64) ([][]float64, error) {
 		m.W.IsContiguous() && m.B.IsContiguous() &&
 		m.W.Device().Kind() == tensor.KindCPU && m.B.Device().Kind() == tensor.KindCPU &&
 		backend.Default().Name() == backend.CPU {
-		return predictSoftmaxRows(x, m.W.Storage().F64()[m.W.Offset():][:d*k], m.B.Storage().F64()[m.B.Offset():][:k]), nil
+		predictSoftmaxRows(out, dst, x, m.W.Storage().F64()[m.W.Offset():][:d*k], m.B.Storage().F64()[m.B.Offset():][:k])
+		return out, nil
 	}
 	xt := tensor.New(tensor.F64, tensor.Shape{n, d})
 	data := xt.Storage().F64()
@@ -464,15 +490,18 @@ func (m *SoftmaxRegression) PredictProba(x [][]float64) ([][]float64, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([][]float64, n)
-	for i := range n {
-		//perfscan:ignore PS2008,PS3064 resource-only out row alloc | resource-only slab-backing of out
-		out[i] = make([]float64, k)
-		//perfscan:ignore PS4006 resource-only out row alloc
-		for j := range k {
-			//perfscan:ignore PS3016 same element-copy loop as 476 PS1001; flat copy covers it
-			out[i][j] = p[0].AtF64(i, j)
+	if p[0].Dtype() == tensor.F64 && p[0].IsContiguous() {
+		copy(dst, p[0].Storage().F64()[p[0].Offset():])
+	} else {
+		for i := range n {
+			row := dst[i*k:][:k]
+			for j := range row {
+				row[j] = p[0].AtF64(i, j)
+			}
 		}
+	}
+	for i := range out {
+		out[i] = dst[i*k : (i+1)*k : (i+1)*k]
 	}
 	return out, nil
 }

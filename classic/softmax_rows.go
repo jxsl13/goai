@@ -2,6 +2,7 @@ package classic
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/simd"
@@ -52,34 +53,70 @@ func softmaxLogits(dst, row, w []float64) {
 	}
 }
 
-func predictSoftmaxRows(x [][]float64, w, b []float64) [][]float64 {
+func predictSoftmaxRows(rows [][]float64, data []float64, x [][]float64, w, b []float64) {
 	n, k := len(x), len(b)
-	rows := make([][]float64, n)
-	data := make([]float64, n*k)
-	work := func(lo, hi int) {
-		for i := lo; i < hi; i++ {
-			pr := data[i*k : (i+1)*k : (i+1)*k]
+
+	// Fitted models fix their last coefficient column at zero. Inspect
+	// the current weights because callers can also supply custom models.
+	width := k
+	if n >= 8 && k >= 3 && k%2 != 0 {
+		width--
+		for j := k - 1; j < len(w); j += k {
+			if w[j] != 0 {
+				width = k
+				break
+			}
+		}
+	}
+	if n*(len(w)+4*k) < 1<<14 || runtime.GOMAXPROCS(0) == 1 {
+		softmaxPredictRange(rows, data, x, w, b, width, 0, n)
+		return
+	}
+	// Assign complete groups of four. Only the last worker has a tail.
+	const chunk = 4
+	parallel.Rows((n+chunk-1)/chunk, func(lo, hi int) {
+		softmaxPredictRange(rows, data, x, w, b, width, lo*chunk, min(n, hi*chunk))
+	})
+}
+
+func softmaxPredictRange(rows [][]float64, data []float64, x [][]float64, w, b []float64, width, lo, hi int) {
+	k := len(b)
+	batchEnd := lo + softmaxBatch(data[lo*k:hi*k], x[lo:hi], w, k, width)
+	for i := lo; i < hi; i++ {
+		pr := data[i*k : (i+1)*k : (i+1)*k]
+		// Any nonfinite feature also makes the first dot nonfinite.
+		// Replay so zero times infinity still propagates to the result.
+		if i >= batchEnd || width < k && !(math.Abs(pr[0]) < math.Inf(1)) {
 			softmaxLogits(pr, x[i], w)
-			maxz := math.Inf(-1)
-			for c, bias := range b {
-				pr[c] += bias
-				if pr[c] > maxz {
-					maxz = pr[c]
-				}
+		} else if width < k {
+			pr[k-1] = 0
+		}
+		if k == 2 {
+			pr[0] += b[0]
+			pr[1] += b[1]
+			scale := 1 / simd.ExpSumF64(pr, pr, max(pr[0], pr[1]))
+			pr[0] *= scale
+			pr[1] *= scale
+			if rows != nil {
+				rows[i] = pr
 			}
-			scale := 1 / simd.ExpSumF64(pr, pr, maxz)
-			for c := range pr {
-				pr[c] *= scale
+			continue
+		}
+		maxz := math.Inf(-1)
+		for c, bias := range b {
+			pr[c] += bias
+			if pr[c] > maxz {
+				maxz = pr[c]
 			}
+		}
+		scale := 1 / simd.ExpSumF64(pr, pr, maxz)
+		for c := range pr {
+			pr[c] *= scale
+		}
+		if rows != nil {
 			rows[i] = pr
 		}
 	}
-	if n*(len(w)+4*k) >= 1<<14 {
-		parallel.Rows(n, work)
-	} else {
-		work(0, n)
-	}
-	return rows
 }
 
 // Accumulate four observations against the same coefficients, with one

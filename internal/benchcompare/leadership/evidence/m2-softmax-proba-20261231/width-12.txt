@@ -1,0 +1,150 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    4723	     29813 ns/op	   27299 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    3696	     39725 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    2805	     52630 ns/op	   71073 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    2516	     60174 ns/op	   87456 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    1916	     80850 ns/op	  152996 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1084	    133019 ns/op	  275883 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1060	    133966 ns/op	  284069 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     416	    339147 ns/op	 1287239 B/op	     539 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     274	    527434 ns/op	 2329033 B/op	     540 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    5926	     20378 ns/op	   27298 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    6608	     22559 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    4555	     31503 ns/op	   71074 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    4342	     34783 ns/op	   87458 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    3183	     46895 ns/op	  152994 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1971	     74629 ns/op	  275878 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1995	     71664 ns/op	  284072 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     615	    235292 ns/op	 1261887 B/op	      27 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     435	    339214 ns/op	 2336114 B/op	      28 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    6361	     20781 ns/op	   27298 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    6559	     23001 ns/op	   40993 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    4708	     31425 ns/op	   71073 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    4252	     35010 ns/op	   87457 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    3174	     47202 ns/op	  152993 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1968	     73596 ns/op	  275879 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    2023	     76673 ns/op	  284066 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     636	    229015 ns/op	 1261484 B/op	      27 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     445	    331917 ns/op	 2334928 B/op	      28 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    5584	     23680 ns/op	   27299 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    4822	     30693 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    3536	     42383 ns/op	   71073 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    2823	     48175 ns/op	   87459 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    1848	     68432 ns/op	  152997 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1290	    108872 ns/op	  275877 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1044	    135802 ns/op	  284066 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     394	    378067 ns/op	 1286923 B/op	     539 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     243	    589449 ns/op	 2330667 B/op	     540 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    5240	     27685 ns/op	   27300 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    3813	     34649 ns/op	   40993 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    2948	     47739 ns/op	   71072 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    2649	     54423 ns/op	   87457 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    1795	     79934 ns/op	  152998 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1172	    121048 ns/op	  275878 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1173	    128333 ns/op	  284074 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     399	    389374 ns/op	 1286741 B/op	     539 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     235	    607297 ns/op	 2328907 B/op	     540 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    6123	     22853 ns/op	   27298 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    5787	     25649 ns/op	   40993 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    4264	     34891 ns/op	   71072 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    4231	     37498 ns/op	   87457 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    3242	     50111 ns/op	  152993 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1893	     86316 ns/op	  275880 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1681	     89644 ns/op	  284069 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     530	    269315 ns/op	 1262278 B/op	      27 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     421	    355978 ns/op	 2337439 B/op	      28 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    5860	     22032 ns/op	   27300 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    5293	     25149 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    3847	     39669 ns/op	   71072 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    3196	     43170 ns/op	   87456 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    2482	     58716 ns/op	  152995 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1568	     91512 ns/op	  275879 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1581	     88459 ns/op	  284070 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     567	    260290 ns/op	 1263683 B/op	      27 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     373	    380293 ns/op	 2340401 B/op	      28 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    4712	     29298 ns/op	   27299 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    3774	     38641 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    2721	     52706 ns/op	   71072 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    2419	     59892 ns/op	   87459 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    1855	     75461 ns/op	  152995 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1357	    108785 ns/op	  275879 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1316	    112492 ns/op	  284069 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     417	    347143 ns/op	 1286904 B/op	     539 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     266	    537065 ns/op	 2330521 B/op	     540 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    5768	     24638 ns/op	   27298 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    3712	     37204 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    2712	     51521 ns/op	   71073 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    2439	     55808 ns/op	   87459 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    1572	     88375 ns/op	  152997 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1226	    129391 ns/op	  275879 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1138	    132053 ns/op	  284068 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     418	    359355 ns/op	 1288033 B/op	     539 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     241	    596544 ns/op	 2329612 B/op	     540 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxWidth/classes3-12         	    5952	     22403 ns/op	   27299 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes6-12         	    6132	     24642 ns/op	   40992 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes13-12        	    3898	     36226 ns/op	   71072 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes17-12        	    3442	     40774 ns/op	   87458 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes32-12        	    2557	     57107 ns/op	  152993 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes63-12        	    1540	     92223 ns/op	  275877 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes64-12        	    1606	     89251 ns/op	  284068 B/op	       4 allocs/op
+BenchmarkSoftmaxWidth/classes65-12        	     559	    250890 ns/op	 1264328 B/op	      27 allocs/op
+BenchmarkSoftmaxWidth/classes128-12       	     387	    371384 ns/op	 2340243 B/op	      29 allocs/op
+PASS

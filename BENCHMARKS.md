@@ -1468,6 +1468,13 @@ prepacked CSR input. L-BFGS still led on the two larger single-worker
 dense fits.
 [Sparse and dense fits, memory and probability checks](internal/benchcompare/leadership/evidence/m2-softmax-sparse-20261231/README.md).
 
+Sharing weights across four queries reduced single-worker probability
+prediction on 4096 rows with 32 features and five classes from 461 to
+211 µs on M2 Pro. PredictProbaInto took 178 µs with no allocations.
+A separate run including output allocation took 197 µs in GoAI,
+245 µs in NumPy and 297 µs in scikit-learn.
+[Probability timings, class counts and buffer reuse](internal/benchcompare/leadership/evidence/m2-softmax-proba-20261231/README.md).
+
 ### Gaussian naive Bayes
 
 At 12 workers on M2 Pro, predicting probabilities for 1024 rows with
