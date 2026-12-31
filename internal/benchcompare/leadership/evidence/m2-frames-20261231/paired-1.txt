@@ -1,0 +1,138 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkWhisperLogMel/1s/80         	    1051	    168444 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/1s/128        	     936	    191423 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/80        	      34	   5028529 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/128       	      31	   5769993 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts80        	     100	   1545025 ns/op	  385424 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts128       	     100	   1844942 ns/op	  614800 B/op	       7 allocs/op
+BenchmarkMelWorkload/short80         	    1131	    158340 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkMelWorkload/short128        	    1024	    176065 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkMelWorkload/full80          	      37	   4866357 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/full128         	      32	   5328898 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded80        	     294	    606991 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded128       	     253	    719257 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps80          	     222	    803866 ns/op	  262544 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps128         	     199	    901838 ns/op	  410000 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent80        	    1251	    144981 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent128       	     916	    195513 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkPaddedMel                   	     226	    793024 ns/op	 1540496 B/op	       7 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkWhisperLogMel/1s/80         	    1545	    117624 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/1s/128        	    1300	    138719 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/80        	      50	   3514645 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/128       	      42	   4238918 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts80        	     176	   1017242 ns/op	  385424 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts128       	     151	   1183279 ns/op	  614800 B/op	       7 allocs/op
+BenchmarkMelWorkload/short80         	    1856	     98376 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkMelWorkload/short128        	    1668	    108892 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkMelWorkload/full80          	      60	   2904352 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/full128         	      56	   3194280 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded80        	     493	    362473 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded128       	     423	    424049 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps80          	     346	    516138 ns/op	  262544 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps128         	     308	    583628 ns/op	  410000 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent80        	    2054	     85247 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent128       	    1848	     97781 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkPaddedMel                   	     357	    498692 ns/op	 1540496 B/op	       7 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkWhisperLogMel/1s/80         	    1550	    115542 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/1s/128        	    1316	    147340 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/80        	      52	   3453124 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/128       	      43	   4279907 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts80        	     175	   1026184 ns/op	  385424 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts128       	     148	   1200556 ns/op	  614800 B/op	       7 allocs/op
+BenchmarkMelWorkload/short80         	    1854	     99225 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkMelWorkload/short128        	    1666	    109913 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkMelWorkload/full80          	      62	   2937896 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/full128         	      55	   3261372 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded80        	     466	    383751 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded128       	     402	    442603 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps80          	     348	    518457 ns/op	  262544 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps128         	     304	    585934 ns/op	  410000 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent80        	    2013	     86216 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent128       	    1822	     99671 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkPaddedMel                   	     363	    495951 ns/op	 1540496 B/op	       7 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkWhisperLogMel/1s/80         	    1036	    173825 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/1s/128        	     910	    198104 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/80        	      34	   5124717 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/128       	      30	   5905883 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts80        	     100	   1567446 ns/op	  385424 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts128       	     100	   1774185 ns/op	  614800 B/op	       7 allocs/op
+BenchmarkMelWorkload/short80         	    1128	    162687 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkMelWorkload/short128        	    1002	    181978 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkMelWorkload/full80          	      37	   4755270 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/full128         	      33	   5379303 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded80        	     278	    644887 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded128       	     246	    722055 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps80          	     226	    790564 ns/op	  262544 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps128         	     196	    909978 ns/op	  410000 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent80        	    1204	    145485 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent128       	     951	    190690 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkPaddedMel                   	     235	    760875 ns/op	 1540496 B/op	       7 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkWhisperLogMel/1s/80         	    1042	    170519 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/1s/128        	     924	    194949 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/80        	      34	   5112822 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/128       	      30	   5884568 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts80        	     100	   1557721 ns/op	  385424 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts128       	     100	   1782245 ns/op	  614800 B/op	       7 allocs/op
+BenchmarkMelWorkload/short80         	    1130	    160153 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkMelWorkload/short128        	    1005	    178849 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkMelWorkload/full80          	      37	   4767045 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/full128         	      33	   5323316 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded80        	     295	    606848 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded128       	     254	    698821 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps80          	     234	    766205 ns/op	  262544 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps128         	     206	    866845 ns/op	  410000 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent80        	    1237	    146396 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent128       	     895	    219740 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkPaddedMel                   	     236	    766787 ns/op	 1540496 B/op	       7 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkWhisperLogMel/1s/80         	    1538	    113938 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/1s/128        	    1342	    133506 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/80        	      52	   3433365 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkWhisperLogMel/30s/128       	      43	   4096415 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts80        	     180	    995142 ns/op	  385424 B/op	       7 allocs/op
+BenchmarkMelWorkload/bursts128       	     154	   1149994 ns/op	  614800 B/op	       7 allocs/op
+BenchmarkMelWorkload/short80         	    1870	     95619 ns/op	   33168 B/op	       7 allocs/op
+BenchmarkMelWorkload/short128        	    1689	    105753 ns/op	   57744 B/op	       7 allocs/op
+BenchmarkMelWorkload/full80          	      63	   2823493 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/full128         	      57	   3119017 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded80        	     495	    360351 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/padded128       	     433	    416235 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps80          	     358	    500065 ns/op	  262544 B/op	       7 allocs/op
+BenchmarkMelWorkload/gaps128         	     319	    567372 ns/op	  410000 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent80        	    2029	     86329 ns/op	  967056 B/op	       7 allocs/op
+BenchmarkMelWorkload/silent128       	    1797	     99603 ns/op	 1540496 B/op	       7 allocs/op
+BenchmarkPaddedMel                   	     360	    497103 ns/op	 1540496 B/op	       7 allocs/op
+PASS

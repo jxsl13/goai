@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/realfft"
 )
 
 func TestMelLogRounding(t *testing.T) {
@@ -79,6 +81,66 @@ func TestMelWindow(t *testing.T) {
 	for i, v := range got {
 		if v != float64(x[i])*hann[i] {
 			t.Fatalf("sample %d: %g", i, v)
+		}
+	}
+}
+
+// Compute each frame independently, with no silent-frame or log shortcuts.
+func TestMelFrameGroups(t *testing.T) {
+	for _, n := range []int{160 * 8, 160*17 + 7, 160*101 + 159, 160*521 + 3} {
+		x := waveform(n)
+		for i := range x {
+			switch (i / 877) % 5 {
+			case 1:
+				x[i] *= 1e-4
+			case 2:
+				x[i] = 0
+			case 3:
+				x[i] *= 1e-12
+			}
+		}
+		for _, bank := range [][]band{mel80, mel128} {
+			frames := len(x) / hop
+			want := make([]float32, len(bank)*frames)
+			peak := float32(-10)
+			for frame := range frames {
+				var samples [windowSize]float64
+				for j, w := range &hann {
+					k := frame*hop - windowSize/2 + j
+					if k < 0 {
+						k = -k
+					}
+					if k >= len(x) {
+						k = 2*len(x) - 2 - k
+					}
+					samples[j] = float64(x[k]) * w
+				}
+				var spectrum [frequencies]complex128
+				realfft.Forward400(&spectrum, &samples)
+				for m, f := range bank {
+					var sum float64
+					for j, w := range f.weights {
+						z := spectrum[f.first+j]
+						power := real(z)*real(z) + imag(z)*imag(z)
+						sum += w * power
+					}
+					v := float32(math.Log10(max(1e-10, sum)))
+					want[m*frames+frame] = v
+					peak = max(peak, v)
+				}
+			}
+			for i, v := range want {
+				want[i] = (max(v, peak-8) + 4) * .25
+			}
+			result, err := WhisperLogMel(x, len(bank))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range result.Storage().F32() {
+				if v != want[i] {
+					t.Fatalf("n=%d bins=%d index=%d got %g want %g", n, len(bank), i, v, want[i])
+				}
+			}
 		}
 	}
 }

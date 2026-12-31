@@ -41,6 +41,10 @@ func Power400(dst *[201]float64, samples *[400]float64) {
 	speechTransform(&scratch, samples)
 	a, b := real(scratch[0]), imag(scratch[0])
 	dst[0], dst[200] = (a+b)*(a+b), (a-b)*(a-b)
+	powerBins(dst, &scratch)
+}
+
+func scalarPowerBins(dst *[201]float64, scratch *[200]complex128) {
 	for k := 1; k < 100; k++ {
 		z, w := scratch[k], scratch[200-k]
 		sr, si := real(z)+real(w), imag(z)-imag(w)
@@ -61,16 +65,14 @@ func speechPower(sr, si, oddR, oddI float64, root complex128) float64 {
 }
 
 func speechTransform(scratch *[200]complex128, samples *[400]float64) {
-	for i := range 25 {
-		speechEight((*[8]complex128)(scratch[i*8:]), samples, i*2)
-	}
+	speechRows(scratch, samples)
 	// Combine every fifth row into a 40-point transform, then combine
 	// the five interleaved transforms into one contiguous spectrum.
 	var intermediate [200]complex128
 	for i := range 5 {
-		radixFive(intermediate[i*40:][:40], scratch[i*8:], 8, 40)
+		radixFive(intermediate[i*40:][:40], scratch[i*8:], 8)
 	}
-	radixFive(scratch[:], intermediate[:], 40, 40)
+	radixFive(scratch[:], intermediate[:], 40)
 }
 
 // Gather the interleaved pairs in bit-reversed order and run the
@@ -98,13 +100,15 @@ func speechEight(dst *[8]complex128, x *[400]float64, base int) {
 	dst[3], dst[7] = d+h, d-h
 }
 
-func radixFive(dst, src []complex128, width, stride int) {
-	const (
-		c1 = 0.30901699437494745
-		c2 = -0.8090169943749473
-		s1 = 0.9510565162951535
-		s2 = 0.5877852522924731
-	)
+const (
+	speechC1 = 0.30901699437494745
+	speechC2 = -0.8090169943749473
+	speechS1 = 0.9510565162951535
+	speechS2 = 0.5877852522924731
+)
+
+func scalarFive(dst, src []complex128, width int) {
+	const stride = 40
 	step := 40 / width
 	for k := range width {
 		w := &speechTwiddles[k*step]
@@ -115,8 +119,8 @@ func radixFive(dst, src []complex128, width, stride int) {
 		e := src[4*stride+k] * w[3]
 		sum1, sum2 := b+e, c+d
 		diff1, diff2 := b-e, c-d
-		u, v := a+speechScale(c1, sum1)+speechScale(c2, sum2), speechRotate(s1, diff1)+speechRotate(s2, diff2)
-		x, y := a+speechScale(c2, sum1)+speechScale(c1, sum2), speechRotate(s2, diff1)-speechRotate(s1, diff2)
+		u, v := a+speechScale(speechC1, sum1)+speechScale(speechC2, sum2), speechRotate(speechS1, diff1)+speechRotate(speechS2, diff2)
+		x, y := a+speechScale(speechC2, sum1)+speechScale(speechC1, sum2), speechRotate(speechS2, diff1)-speechRotate(speechS1, diff2)
 		dst[k] = a + sum1 + sum2
 		dst[width+k], dst[4*width+k] = u-v, u+v
 		dst[2*width+k], dst[3*width+k] = x-y, x+y
