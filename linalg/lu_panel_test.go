@@ -140,3 +140,81 @@ func TestLUBandNonfinite(t *testing.T) {
 		t.Fatal("zero times infinity must propagate")
 	}
 }
+
+func TestLUForwardRowGroups(t *testing.T) {
+	rng := rand.New(rand.NewPCG(313, 15))
+	for _, n := range []int{31, 32, 33, 96, 127, 128, 129, 130, 131, 160, 197} {
+		a := tensor.New(tensor.F64, tensor.Shape{n, n})
+		for i := range a.Storage().F64() {
+			a.Storage().F64()[i] = rng.NormFloat64()
+		}
+		f, err := Factor(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lu, piv, sign := scalarLU(a)
+		if !slices.Equal(f.lu, lu) || !slices.Equal(f.piv, piv) || sign != f.sign {
+			t.Fatalf("factor mismatch n=%d", n)
+		}
+		for _, cols := range []int{1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 19, 32, 35, 65} {
+			b := tensor.New(tensor.F64, tensor.Shape{n, cols})
+			for i := range b.Storage().F64() {
+				b.Storage().F64()[i] = rng.NormFloat64()
+			}
+			x, err := f.Solve(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Independent, ordered scalar substitutions using the original RHS.
+			work := make([]float64, n)
+			for c := range cols {
+				for i, p := range piv {
+					v := b.AtF64(p, c)
+					for k := 0; k < i; k++ {
+						v -= lu[i*n+k] * work[k]
+					}
+					work[i] = v
+				}
+				for i := n - 1; i >= 0; i-- {
+					v := work[i]
+					for k := i + 1; k < n; k++ {
+						v -= lu[i*n+k] * work[k]
+					}
+					work[i] = v / lu[i*n+i]
+					if math.Float64bits(x.AtF64(i, c)) != math.Float64bits(work[i]) {
+						t.Fatalf("n=%d cols=%d mismatch at (%d,%d)", n, cols, i, c)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLUPackedPivotBoundaries(t *testing.T) {
+	const n = 195
+	rng := rand.New(rand.NewPCG(39, 112))
+	for _, zero := range []int{0, 31, 32, 63, 64, 95, 96, n - 1} {
+		a := tensor.New(tensor.F64, tensor.Shape{n, n})
+		for k := range a.Storage().F64() {
+			if k%n != zero {
+				a.Storage().F64()[k] = rng.NormFloat64()
+			}
+		}
+		if zero != 0 {
+			// The first of equal-magnitude pivots must win.
+			a.SetF64(100, 31, 0)
+			a.SetF64(-100, 32, 0)
+		}
+		f, err := Factor(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lu, piv, sign := scalarLU(a)
+		if !slices.Equal(f.lu, lu) || !slices.Equal(f.piv, piv) || sign != f.sign || f.Det() != 0 {
+			t.Fatalf("zero column %d differs", zero)
+		}
+		if _, err := f.Inverse(); err == nil {
+			t.Fatalf("accepted singular column %d", zero)
+		}
+	}
+}
