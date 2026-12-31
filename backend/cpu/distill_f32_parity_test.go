@@ -9,7 +9,7 @@ import (
 )
 
 // TestDistillF32CPUByteIdenticalToRef locks the fresh F32 CPU distill fast path
-// (distillRowsF32) to backend/ref's F32 scan. The CPU kernel mirrors ref exactly — F32
+// (distillExact) to backend/ref's F32 scan. The CPU kernel mirrors ref exactly — F32
 // reads widened to F64, per-row stable softmax via z/temp division, KL = Σ p·(log p −
 // log q) over p>0 — and merely fans the independent rows across goroutines, summing the
 // per-row contributions back in index order. Since each row is an independent KL

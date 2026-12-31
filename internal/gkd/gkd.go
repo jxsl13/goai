@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -141,6 +142,10 @@ func logInto[T float32 | float64](k Kernel, dst, src []T) {
 			k.Log32(any(dst).([]float32), s)
 			return
 		}
+	}
+	if k.Parallel != nil {
+		simd.LogExact(dst, src)
+		return
 	}
 	for i, v := range src {
 		dst[i] = T(math.Log(float64(v)))

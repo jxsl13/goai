@@ -495,10 +495,7 @@ func logKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 	case tensor.F64:
 		d, o := xc.Storage().F64(), out.Storage().F64()
 		parallel(len(o), func(lo, hi int) {
-			//perfscan:ignore PS4002 F64 log ref-exact-locked (tol0 invariant)
-			for i := lo; i < hi; i++ {
-				o[i] = math.Log(d[i])
-			}
+			simd.LogExact(o[lo:hi], d[lo:hi])
 		})
 	case tensor.F32:
 		d, o := xc.Storage().F32(), out.Storage().F32()
@@ -511,10 +508,7 @@ func logKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 			break
 		}
 		parallel(len(o), func(lo, hi int) {
-			//perfscan:ignore PS4002 F32 no-simd fallback; vlogF32 sibling exists
-			for i := lo; i < hi; i++ {
-				o[i] = float32(math.Log(float64(d[i])))
-			}
+			simd.LogExact(o[lo:hi], d[lo:hi])
 		})
 	default:
 		return nil, fmt.Errorf("cpu: log unsupported dtype %v", in[0].Dtype())

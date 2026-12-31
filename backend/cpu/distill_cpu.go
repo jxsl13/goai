@@ -3,7 +3,6 @@ package cpu
 import (
 	"math"
 	"runtime"
-	"sync"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/simd"
@@ -15,7 +14,7 @@ import (
 // log p[j] = zt[j]/T − mt − log Σt and log q[j] = zs[j]/T − ms − log Σs, the KL term
 // collapses to p[j]·((zt[j]−zs[j])/T + C) with a per-ROW constant C = (ms−mt)+(logΣs−logΣt)
 // — 2 logs/row instead of 2c. Tolerance-gated (ADR-0021 f64 vexp), gated by vexpF64Fast;
-// F32 keeps the exact reference KL formula and uses ordered vector exponentials.
+// The default path keeps the exact reference KL formula and ordered sum.
 func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && vexpF64Fast &&
 		in[0].Dtype() == tensor.F64 && in[1].Dtype() == tensor.F64 &&
@@ -70,83 +69,77 @@ func distillKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 			return []*tensor.Tensor{out}, nil
 		}
 	}
-	// F32 fast path: close the dtype-gap (OpDistill was cpu-registered F64-only, so F32
-	// fell to backend/ref's serial scan). The rows are independent KL contributions, so we
-	// compute each row's temp²·kl in parallel over disjoint row blocks and sum them back in
-	// index order, matching the reference's FP64 softmax and ordered KL reduction.
-	if len(in) == 2 &&
-		in[0].Dtype() == tensor.F32 && in[1].Dtype() == tensor.F32 &&
+	// The default ARM64 build has ordered vector exp and log for both
+	// dtypes. Keep the existing native FP64 SIMD path above.
+	if len(in) == 2 && in[0].Dtype() == in[1].Dtype() &&
+		(in[0].Dtype() == tensor.F32 || runtime.GOARCH == "arm64" && in[0].Dtype() == tensor.F64) &&
 		in[0].Ndim() == 2 && in[1].Ndim() == 2 {
 		zs, zt := in[0], in[1]
 		b, c := zs.Shape()[0], zs.Shape()[1]
 		pa, _ := attrs.(backend.DistillAttrs)
-		pa = pa.WithDefaults()
-		temp := pa.Temperature
-		if b > 0 && zt.Shape()[0] == b && zt.Shape()[1] == c && temp > 0 {
-			ss := zs.Contiguous().Storage().F32()
-			ts := zt.Contiguous().Storage().F32()
-			contrib := make([]float64, b)
-			distillRowsF32(ss, ts, contrib, b, c, temp)
-			var total float64
-			//perfscan:ignore PS3010 already simd+typed log-elim fast path (shipped distill win)
-			for i := 0; i < b; i++ { // serial ordered sum ≡ ref's total += ...
-				total += contrib[i]
+		temp := pa.WithDefaults().Temperature
+		if b > 0 && zt.Shape().Equal(zs.Shape()) && temp > 0 {
+			s, t := zs.Contiguous().Storage(), zt.Contiguous().Storage()
+			var loss float64
+			if zs.Dtype() == tensor.F32 {
+				loss = distillExact(s.F32(), t.F32(), b, c, temp)
+			} else {
+				loss = distillExact(s.F64(), t.F64(), b, c, temp)
 			}
 			out := tensor.NewOn(ctx.Device(), zs.Dtype(), tensor.Shape{})
-			out.SetF64(total / float64(b))
+			out.SetF64(loss)
 			return []*tensor.Tensor{out}, nil
 		}
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpDistill, in, attrs)
 }
 
-// distillRowScanF32 fills contrib[lo:hi] with each row's temp²·KL(teacher‖student),
-// mirroring backend/ref's F32 path exactly: F32 reads widened to F64, the stable softmax
-// uses z/temp (division, not ×invT) so the bits match ref's softmaxRowFlat, and the KL is
-// Σ p·(log p − log q) over p>0. p/q scratch is per-invocation (per worker) so no sharing.
-func distillRowScanF32(ss, ts []float32, contrib []float64, c int, temp float64, lo, hi int) {
-	p := make([]float64, c)
-	q := make([]float64, c)
-	for i := lo; i < hi; i++ {
-		zti := ts[i*c : i*c+c]
-		zsi := ss[i*c : i*c+c]
-		simd.TemperatureSoftmaxExact(p, zti, temp)
-		simd.TemperatureSoftmaxExact(q, zsi, temp)
-		var kl float64
-		for j := 0; j < c; j++ {
-			if p[j] > 0 {
-				kl += p[j] * (math.Log(p[j]) - math.Log(q[j]))
-			}
+// Compute each KL contribution independently, preserving the reference
+// order both within each vocabulary and across training rows.
+func distillExact[T float32 | float64](student, teacher []T, rows, width int, temp float64) float64 {
+	contrib := make([]float64, rows)
+	parallelWork(rows, 16*width, func(lo, hi int) {
+		buf := getF64Raw(2 * width)
+		defer putF64(buf)
+		p, q := (*buf)[:width], (*buf)[width:]
+		for i := lo; i < hi; i++ {
+			simd.TemperatureSoftmaxExact(p, teacher[i*width:][:width], temp)
+			simd.TemperatureSoftmaxExact(q, student[i*width:][:width], temp)
+			contrib[i] = temp * temp * distillKL(p, q)
 		}
-		contrib[i] = temp * temp * kl
+	})
+	var total float64
+	for _, v := range contrib {
+		total += v
 	}
+	return total / float64(rows)
 }
 
-// distillRowsF32 runs distillRowScanF32 across GOMAXPROCS goroutines over disjoint row
-// blocks. Rows are independent (each writes its own contrib[i]) so the result is identical
-// to the serial scan regardless of scheduling; the KL is transcendental-heavy (c exp + 2c
-// log per row) → compute-bound → parallelizes near-linearly. Small work stays serial.
-func distillRowsF32(ss, ts []float32, contrib []float64, b, c int, temp float64) {
-	nw := runtime.GOMAXPROCS(0)
-	//perfscan:ignore PS3011 declined-dtype reference fallback; stale line past EOF
-	chunk := (b + nw - 1) / nw
-	if nw <= 1 || chunk >= b || b*c < 1<<13 {
-		distillRowScanF32(ss, ts, contrib, c, temp, 0, b)
-		return
-	}
-	var wg sync.WaitGroup
-	for lo := 0; lo < b; lo += chunk {
-		hi := lo + chunk
-		if hi > b {
-			hi = b
+// The student probability is dead after log. Keep the teacher probability
+// for weighting and skip zero teacher mass, even when both logs are -Inf.
+func distillKL(p, q []float64) float64 {
+	var kl float64
+	if runtime.GOARCH == "arm64" && len(p) >= 32 {
+		var scratch [512]float64
+		for off := 0; off < len(p); off += len(scratch) {
+			end := min(off+len(scratch), len(p))
+			a, b := p[off:end], q[off:end]
+			simd.LogExact(scratch[:], a)
+			simd.LogExact(b, b)
+			for j, v := range a {
+				if v > 0 {
+					kl += v * (scratch[j] - b[j])
+				}
+			}
 		}
-		wg.Add(1)
-		go func(lo, hi int) {
-			defer wg.Done()
-			distillRowScanF32(ss, ts, contrib, c, temp, lo, hi)
-		}(lo, hi)
+		return kl
 	}
-	wg.Wait()
+	for j, v := range p {
+		if v > 0 {
+			kl += v * (math.Log(v) - math.Log(q[j]))
+		}
+	}
+	return kl
 }
 
 func init() {
