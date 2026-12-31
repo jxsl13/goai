@@ -1,0 +1,35 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkQRReuse/small/reuse-12         	   68070	      2813 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/small/reuse-12         	   67952	      2815 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/small/reuse-12         	   67742	      2832 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/small/reuse-12         	   69037	      2804 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/small/reuse-12         	   68289	      2806 ns/op	    1664 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    3878	     49484 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    3872	     49443 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    3888	     49508 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    3891	     49538 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/square/reuse-12        	    3873	     49499 ns/op	    3584 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     848	    228925 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     836	    229685 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     824	    229671 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     843	    230208 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/tall/reuse-12          	     837	    229186 ns/op	  134656 B/op	       6 allocs/op
+BenchmarkQRReuse/many/reuse-12          	    1342	    141710 ns/op	  197187 B/op	      11 allocs/op
+BenchmarkQRReuse/many/reuse-12          	    1372	    141349 ns/op	  197178 B/op	      11 allocs/op
+BenchmarkQRReuse/many/reuse-12          	    1357	    141658 ns/op	  197172 B/op	      11 allocs/op
+BenchmarkQRReuse/many/reuse-12          	    1364	    141919 ns/op	  197174 B/op	      11 allocs/op
+BenchmarkQRReuse/many/reuse-12          	    1351	    141571 ns/op	  197171 B/op	      11 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1456	    133528 ns/op	  166448 B/op	       9 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1449	    132929 ns/op	  166448 B/op	       9 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1454	    132536 ns/op	  166449 B/op	       9 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1449	    133144 ns/op	  166448 B/op	       9 allocs/op
+BenchmarkQRReuse/odd/reuse-12           	    1454	    133069 ns/op	  166448 B/op	       9 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1832	    103535 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1832	    103570 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1857	    103364 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1848	    103482 ns/op	   66112 B/op	       6 allocs/op
+BenchmarkQRReuse/skinny/reuse-12        	    1855	    103668 ns/op	   66112 B/op	       6 allocs/op
+PASS

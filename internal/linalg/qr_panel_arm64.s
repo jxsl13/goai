@@ -6,7 +6,7 @@
 // preserve the scalar ARM64 contraction order in the dot and update.
 // Both kernels receive n > 0 and exactly n full rows.
 
-TEXT ·reflect16(SB), NOSPLIT, $0-32
+TEXT ·reflect16(SB), NOSPLIT, $0-48
 	MOVD panel+0(FP), R0
 	MOVD v+8(FP), R1
 	MOVD n+16(FP), R2
@@ -37,6 +37,21 @@ dot16:
 	VFMLA V16.D2, V15.D2, V7.D2
 	SUBS $1, R6
 	BNE dot16
+	// During factorization the saved column is v. Its accumulated
+	// dot gives the exact squared length in the same row order.
+	MOVD sums+32(FP), R7
+	CBZ R7, scale
+	MOVD col+40(FP), R8
+	MOVD R7, R9
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R9)
+	VST1 [V4.D2, V5.D2, V6.D2, V7.D2], (R9)
+	FMOVD (R7)(R8<<3), F18
+	FCMPD $0.0, F18
+	BEQ done
+	FMOVD $2.0, F17
+	FDIVD F18, F17
+	VDUP V17.D[0], V17.D2
+scale:
 	VFMUL V17.D2, V0.D2, V0.D2
 	VFMUL V17.D2, V1.D2, V1.D2
 	VFMUL V17.D2, V2.D2, V2.D2
@@ -64,9 +79,10 @@ update16:
 	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], 64(R0)
 	SUBS $1, R6
 	BNE update16
+done:
 	RET
 
-TEXT ·reflect8(SB), NOSPLIT, $0-32
+TEXT ·reflect8(SB), NOSPLIT, $0-48
 	MOVD panel+0(FP), R0
 	MOVD v+8(FP), R1
 	MOVD n+16(FP), R2
@@ -88,6 +104,20 @@ dot8:
 	VFMLA V16.D2, V11.D2, V3.D2
 	SUBS $1, R6
 	BNE dot8
+	// During factorization the saved column is v. Its accumulated
+	// dot gives the exact squared length in the same row order.
+	MOVD sums+32(FP), R7
+	CBZ R7, scale
+	MOVD col+40(FP), R8
+	MOVD R7, R9
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R9)
+	FMOVD (R7)(R8<<3), F18
+	FCMPD $0.0, F18
+	BEQ done
+	FMOVD $2.0, F17
+	FDIVD F18, F17
+	VDUP V17.D[0], V17.D2
+scale:
 	VFMUL V17.D2, V0.D2, V0.D2
 	VFMUL V17.D2, V1.D2, V1.D2
 	VFMUL V17.D2, V2.D2, V2.D2
@@ -105,4 +135,5 @@ update8:
 	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R0)
 	SUBS $1, R6
 	BNE update8
+done:
 	RET

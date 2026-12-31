@@ -1320,6 +1320,13 @@ right-hand sides took 0.329 ms in GoAI, 0.926 ms with LAPACK dgels,
 QR and on the 8192×8 QR case. LAPACK led on the 8192×8 solve.
 [QR and solve results, accuracy checks and reproduction](internal/benchcompare/leadership/evidence/m2-qr-20261230/README.md).
 
+Batched QR updates reduced the M2 Pro 12-worker 192×192 solve median
+from 603 to 425 µs. In a separate comparison the 8192×8 solve took
+393 µs versus 429 µs with dgels. Reusing a FactorQR result reduced
+that solve to 104 µs. Explicit cached Q was faster on five of six
+repeated solves.
+[QR factors, repeated solves, accuracy and workspace](internal/benchcompare/leadership/evidence/m2-qr-reuse-20261231/README.md).
+
 ### Cholesky factorization and solves
 
 At a 12-worker limit on M2 Pro, solving a dense-input 1024×1024
