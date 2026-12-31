@@ -58,51 +58,78 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 		vals[i] = d[order[i]]
 	}
 	data := make([]float64, n*k)
+	width := 1
+	if useEigenPanels && k >= 4 && len(tape.pairs) >= n*4 {
+		width = 4
+	}
 	work := func(lo, hi int) {
-		for col := lo; col < hi; col++ {
-			x := data[col*n : (col+1)*n : (col+1)*n]
-			x[order[col]] = 1
-			// Apply the product of Givens rotations to a coordinate vector.
-			end := len(tape.pairs)
-			for j := len(tape.sweeps) - 1; j >= 0; j-- {
-				s := tape.sweeps[j]
-				i := s.high - (end - s.offset) + 1
-				for p := end - 1; p >= s.offset; p-- {
-					r := tape.pairs[p]
-					a, b := x[i], x[i+1]
-					x[i], x[i+1] = r.cos*a+r.sin*b, r.cos*b-r.sin*a
-					i++
-				}
-				end = s.offset
+		var panel []float64
+		if width == 4 {
+			panel = make([]float64, 4*n)
+		}
+		for tile := lo; tile < hi; tile++ {
+			base := tile * width
+			limit := min(k, base+width)
+			if width == 4 {
+				tape.reversePanel(panel, order[base:limit])
 			}
-			// Q = H_(n-1) ... H_1. Reflect only the leading i entries.
-			for i := 1; i < n; i++ {
-				if h[i] == 0 {
-					continue
+			for col := base; col < limit; col++ {
+				x := data[col*n : (col+1)*n : (col+1)*n]
+				if width == 4 {
+					for j := range x {
+						x[j] = panel[4*j+col-base]
+					}
+				} else {
+					x[order[col]] = 1
+					tape.reverseColumn(x)
 				}
-				var dot float64
-				for j := first[i]; j < i; j++ {
-					dot += z[i*n+j] * x[j]
-				}
-				// A zero reflector coefficient can still change a signed zero.
-				for j, v := range z[i*n : i*n+first[i]] {
-					if x[j] == 0 {
-						x[j] -= dot * v
+				// Q = H_(n-1) ... H_1. Reflect only the leading i entries.
+				for i := 1; i < n; i++ {
+					if h[i] == 0 {
+						continue
+					}
+					var dot float64
+					for j := first[i]; j < i; j++ {
+						dot += z[i*n+j] * x[j]
+					}
+					// A zero reflector coefficient can still change a signed zero.
+					for j, v := range z[i*n : i*n+first[i]] {
+						if x[j] == 0 {
+							x[j] -= dot * v
+						}
+					}
+					scale := scaledReflector(z, n, i)
+					for j := first[i]; j < i; j++ {
+						x[j] -= dot * scale[j]
 					}
 				}
-				for j := first[i]; j < i; j++ {
-					x[j] -= dot * z[j*n+i]
-				}
+				vecs[col] = x
 			}
-			vecs[col] = x
 		}
 	}
+	tiles := (k + width - 1) / width
 	if n*n*k >= 1<<16 {
-		parallel.Rows(k, work)
+		parallel.Rows(tiles, work)
 	} else {
-		work(0, k)
+		work(0, tiles)
 	}
 	return vals, vecs
+}
+
+// Apply the product of Givens rotations to one coordinate vector.
+func (t *rotationLog) reverseColumn(x []float64) {
+	end := len(t.pairs)
+	for j := len(t.sweeps) - 1; j >= 0; j-- {
+		s := t.sweeps[j]
+		i := s.high - (end - s.offset) + 1
+		for p := end - 1; p >= s.offset; p-- {
+			r := t.pairs[p]
+			a, b := x[i], x[i+1]
+			x[i], x[i+1] = r.cos*a+r.sin*b, r.cos*b-r.sin*a
+			i++
+		}
+		end = s.offset
+	}
 }
 
 // Exact zeros split the tridiagonal matrix into independent QL problems.

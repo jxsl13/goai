@@ -1,0 +1,110 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     574	    367597 ns/op	   45465 B/op	      16 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     166	   1284364 ns/op	 1512688 B/op	      34 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     163	   1319782 ns/op	 1239994 B/op	      47 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     520	    414470 ns/op	  251721 B/op	      23 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1192	    183158 ns/op	  119157 B/op	      19 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     585	    362681 ns/op	   45116 B/op	      15 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     192	   1132134 ns/op	 1431650 B/op	      38 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     190	   1140904 ns/op	 1267337 B/op	      55 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     567	    371418 ns/op	  259383 B/op	      27 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1162	    182184 ns/op	  119138 B/op	      18 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     631	    339953 ns/op	   45132 B/op	      15 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     193	   1112009 ns/op	 1407544 B/op	      37 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     187	   1146683 ns/op	 1248863 B/op	      54 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     580	    368467 ns/op	  260285 B/op	      27 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1172	    180112 ns/op	  120480 B/op	      18 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     631	    344536 ns/op	   45452 B/op	      16 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     168	   1282449 ns/op	 1584695 B/op	      35 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     160	   1330563 ns/op	 1255613 B/op	      48 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     530	    405682 ns/op	  251700 B/op	      23 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1190	    181700 ns/op	  119380 B/op	      19 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     634	    337349 ns/op	   45451 B/op	      16 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     170	   1268492 ns/op	 1542682 B/op	      35 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     163	   1321409 ns/op	 1254964 B/op	      48 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     514	    421312 ns/op	  251732 B/op	      23 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1190	    181271 ns/op	  120265 B/op	      19 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     630	    333779 ns/op	   45140 B/op	      15 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     192	   1125999 ns/op	 1450524 B/op	      38 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     190	   1127633 ns/op	 1260416 B/op	      55 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     573	    375155 ns/op	  259379 B/op	      27 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1183	    181934 ns/op	  118683 B/op	      18 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     632	    337089 ns/op	   45131 B/op	      15 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     192	   1131760 ns/op	 1436021 B/op	      38 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     190	   1128060 ns/op	 1260436 B/op	      55 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     576	    374366 ns/op	  259834 B/op	      27 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1162	    182724 ns/op	  119139 B/op	      18 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     628	    340951 ns/op	   45451 B/op	      16 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     166	   1280719 ns/op	 1533746 B/op	      35 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     160	   1344729 ns/op	 1248658 B/op	      47 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     514	    418756 ns/op	  251736 B/op	      23 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1179	    180063 ns/op	  120947 B/op	      19 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     627	    338896 ns/op	   45452 B/op	      16 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     168	   1278397 ns/op	 1535815 B/op	      35 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     162	   1331826 ns/op	 1257824 B/op	      48 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     518	    420204 ns/op	  251216 B/op	      23 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1177	    181642 ns/op	  119387 B/op	      19 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPCAGeometry/n4000_d40_k10-12         	     632	    332791 ns/op	   45139 B/op	      15 allocs/op
+BenchmarkPCAGeometry/n512_d128_k20-12         	     190	   1127436 ns/op	 1406546 B/op	      37 allocs/op
+BenchmarkPCAGeometry/n128_d256_k32-12         	     192	   1122450 ns/op	 1265101 B/op	      55 allocs/op
+BenchmarkPCAGeometry/n64_d512_k16-12          	     577	    371906 ns/op	  260739 B/op	      27 allocs/op
+BenchmarkPCAGeometry/n32_d1024_k10-12         	    1192	    179079 ns/op	  118902 B/op	      18 allocs/op
+PASS

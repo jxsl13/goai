@@ -72,6 +72,13 @@ func SymEigInPlace(z []float64, n int) (vals []float64, vecs [][]float64) {
 	return vals, vecs
 }
 
+// Row i has i reflector entries. The strictly upper portion of row
+// n-1-i has exactly i slots, so both vectors can be streamed in order.
+func scaledReflector(z []float64, n, i int) []float64 {
+	end := (n - i) * n
+	return z[end-i : end]
+}
+
 // tridiagonalize reduces the lower triangle and retains the Householder
 // vectors below the diagonal and their scaled copies above it. The
 // diagonal remains in z, d holds reflector flags, and e the subdiagonal.
@@ -114,8 +121,9 @@ func tridiagonalize(z []float64, n int, d, e []float64) []int {
 				// contributes to two outputs of A*u. For each output the
 				// products are still added in ascending column order.
 				u := z[i*n : i*n+i]
+				scaleRow := scaledReflector(z, n, i)
 				for j := start; j < i; j++ {
-					z[j*n+i] = u[j] / h
+					scaleRow[j] = u[j] / h
 				}
 				symmetricProduct(z, n, u, e, start)
 				for j, uj := range u {
@@ -144,29 +152,54 @@ func tridiagonalize(z []float64, n int, d, e []float64) []int {
 	return first
 }
 
-// Accumulate four independent dot products together. The mirrored
+// Accumulate eight independent dot products together. The mirrored
 // updates to e[k] follow the original row order. Finish the small
 // triangular corner of each group after its shared prefix.
 func symmetricProduct(z []float64, n int, u, e []float64, start int) {
+	e = e[:len(u)]
 	j := start
 	if start == 0 {
-		for ; j+4 <= len(u); j += 4 {
-			a, b, c, d := z[j*n:][:j], z[(j+1)*n:][:j], z[(j+2)*n:][:j], z[(j+3)*n:][:j]
-			x, y, t, w := u[j], u[j+1], u[j+2], u[j+3]
-			var s0, s1, s2, s3 float64
-			for k, v := range a {
+		for ; j+8 <= len(u); j += 8 {
+			row0 := z[j*n:][:j]
+			row1 := z[(j+1)*n:][:j]
+			row2 := z[(j+2)*n:][:j]
+			row3 := z[(j+3)*n:][:j]
+			row4 := z[(j+4)*n:][:j]
+			row5 := z[(j+5)*n:][:j]
+			row6 := z[(j+6)*n:][:j]
+			row7 := z[(j+7)*n:][:j]
+			x0 := u[j]
+			x1 := u[j+1]
+			x2 := u[j+2]
+			x3 := u[j+3]
+			x4 := u[j+4]
+			x5 := u[j+5]
+			x6 := u[j+6]
+			x7 := u[j+7]
+			var s0, s1, s2, s3, s4, s5, s6, s7 float64
+			for k, v := range row0 {
 				uk := u[k]
+				h := e[k]
 				s0 += v * uk
-				s1 += b[k] * uk
-				s2 += c[k] * uk
-				s3 += d[k] * uk
-				h := e[k] + v*x
-				h += b[k] * y
-				h += c[k] * t
-				e[k] = h + d[k]*w
+				h += v * x0
+				s1 += row1[k] * uk
+				h += row1[k] * x1
+				s2 += row2[k] * uk
+				h += row2[k] * x2
+				s3 += row3[k] * uk
+				h += row3[k] * x3
+				s4 += row4[k] * uk
+				h += row4[k] * x4
+				s5 += row5[k] * uk
+				h += row5[k] * x5
+				s6 += row6[k] * uk
+				h += row6[k] * x6
+				s7 += row7[k] * uk
+				h += row7[k] * x7
+				e[k] = h
 			}
-			s := [4]float64{s0, s1, s2, s3}
-			for r := j; r < j+4; r++ {
+			s := [8]float64{s0, s1, s2, s3, s4, s5, s6, s7}
+			for r := j; r < j+8; r++ {
 				sum := s[r-j]
 				row := z[r*n:][:r+1]
 				for k := j; k < r; k++ {
@@ -203,34 +236,33 @@ func tred2(z []float64, n int, d, e []float64) []float64 {
 	if n >= 96 {
 		parts = min(n, parallel.Workers(), runtime.GOMAXPROCS(0))
 	}
-	parallel.Rows(parts, func(lo, hi int) {
-		scale := make([]float64, n)
-		for part := lo; part < hi; part++ {
-			for col := part; col < n; col += parts {
-				q[col*n+col] = 1
-			}
-			for i := 1; i < n; i++ {
-				if d[i] == 0 {
-					continue
+	if !basisPanels(q, z, d, first, n, parts) {
+		parallel.Rows(parts, func(lo, hi int) {
+			for part := lo; part < hi; part++ {
+				for col := part; col < n; col += parts {
+					q[col*n+col] = 1
 				}
-				start := first[i]
-				u := z[i*n+start : i*n+i]
-				for k := start; k < i; k++ {
-					scale[k] = z[k*n+i]
-				}
-				for col := part; col < i; col += parts {
-					x := q[col*n+start : col*n+i]
-					var sum float64
-					for k, v := range u {
-						sum += v * x[k]
+				for i := 1; i < n; i++ {
+					if d[i] == 0 {
+						continue
 					}
-					for k := range x {
-						x[k] -= sum * scale[start+k]
+					start := first[i]
+					u := z[i*n+start : i*n+i]
+					scale := scaledReflector(z, n, i)[start:]
+					for col := part; col < i; col += parts {
+						x := q[col*n+start : col*n+i]
+						var sum float64
+						for k, v := range u {
+							sum += v * x[k]
+						}
+						for k := range x {
+							x[k] -= sum * scale[k]
+						}
 					}
 				}
 			}
-		}
-	})
+		})
+	}
 	for i := range n {
 		d[i] = z[i*n+i]
 	}

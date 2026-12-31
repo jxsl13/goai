@@ -1,0 +1,132 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/small/full-12         	    2566	     61543 ns/op	   19648 B/op	      15 allocs/op
+BenchmarkEigenWorkload/small/top-12          	    2834	     59556 ns/op	   18944 B/op	      10 allocs/op
+BenchmarkEigenWorkload/odd/full-12           	     130	   1272420 ns/op	  582032 B/op	      34 allocs/op
+BenchmarkEigenWorkload/odd/top-12            	     181	    925274 ns/op	  562999 B/op	      14 allocs/op
+BenchmarkEigenWorkload/dense/full-12         	      25	   6384113 ns/op	 1625336 B/op	      36 allocs/op
+BenchmarkEigenWorkload/dense/top-12          	      38	   4494894 ns/op	 2153219 B/op	      14 allocs/op
+BenchmarkEigenWorkload/large/full-12         	       4	  38974812 ns/op	 5339372 B/op	      40 allocs/op
+BenchmarkEigenWorkload/large/top-12          	       6	  25939042 ns/op	 8566184 B/op	      14 allocs/op
+BenchmarkEigenWorkload/clustered/full-12     	      30	   5828282 ns/op	 1625239 B/op	      34 allocs/op
+BenchmarkEigenWorkload/clustered/top-12      	      44	   3872881 ns/op	 2144906 B/op	      14 allocs/op
+BenchmarkEigenWorkload/blocks/full-12        	      33	   4320014 ns/op	 4683866 B/op	      36 allocs/op
+BenchmarkEigenWorkload/blocks/top-12         	      57	   2805815 ns/op	 2634823 B/op	      14 allocs/op
+BenchmarkEigenWorkload/diagonal/full-12      	     229	    725060 ns/op	 4282241 B/op	      27 allocs/op
+BenchmarkEigenWorkload/diagonal/top-12       	     674	    253104 ns/op	 2208513 B/op	      13 allocs/op
+BenchmarkEigenWorkload/tridiagonal/full-12   	       9	  16605593 ns/op	 5339344 B/op	      40 allocs/op
+BenchmarkEigenWorkload/tridiagonal/top-12    	      14	  11416336 ns/op	 8499968 B/op	      14 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/small/full-12         	    2653	     62141 ns/op	   19394 B/op	      14 allocs/op
+BenchmarkEigenWorkload/small/top-12          	    2812	     60332 ns/op	   18688 B/op	       9 allocs/op
+BenchmarkEigenWorkload/odd/full-12           	     151	   1117301 ns/op	  733888 B/op	      31 allocs/op
+BenchmarkEigenWorkload/odd/top-12            	     201	    829262 ns/op	  577605 B/op	      17 allocs/op
+BenchmarkEigenWorkload/dense/full-12         	      34	   4901205 ns/op	 1994484 B/op	      37 allocs/op
+BenchmarkEigenWorkload/dense/top-12          	      43	   3874065 ns/op	 2186005 B/op	      18 allocs/op
+BenchmarkEigenWorkload/large/full-12         	       6	  26603354 ns/op	 6076661 B/op	      40 allocs/op
+BenchmarkEigenWorkload/large/top-12          	       7	  21680804 ns/op	 8697234 B/op	      22 allocs/op
+BenchmarkEigenWorkload/clustered/full-12     	      37	   4586553 ns/op	 1993911 B/op	      34 allocs/op
+BenchmarkEigenWorkload/clustered/top-12      	      44	   3609552 ns/op	 2169490 B/op	      17 allocs/op
+BenchmarkEigenWorkload/blocks/full-12        	      42	   3950319 ns/op	 5421149 B/op	      36 allocs/op
+BenchmarkEigenWorkload/blocks/top-12         	      54	   2759614 ns/op	 2733142 B/op	      20 allocs/op
+BenchmarkEigenWorkload/diagonal/full-12      	     218	    747467 ns/op	 4232898 B/op	      13 allocs/op
+BenchmarkEigenWorkload/diagonal/top-12       	     644	    262036 ns/op	 2208532 B/op	      13 allocs/op
+BenchmarkEigenWorkload/tridiagonal/full-12   	       9	  16476079 ns/op	 6076624 B/op	      40 allocs/op
+BenchmarkEigenWorkload/tridiagonal/top-12    	      18	   8917301 ns/op	 8565526 B/op	      18 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/small/full-12         	    2691	     60539 ns/op	   19392 B/op	      14 allocs/op
+BenchmarkEigenWorkload/small/top-12          	    2890	     59304 ns/op	   18688 B/op	       9 allocs/op
+BenchmarkEigenWorkload/odd/full-12           	     153	   1082591 ns/op	  734001 B/op	      31 allocs/op
+BenchmarkEigenWorkload/odd/top-12            	     204	    822804 ns/op	  577602 B/op	      17 allocs/op
+BenchmarkEigenWorkload/dense/full-12         	      33	   5205542 ns/op	 1994296 B/op	      36 allocs/op
+BenchmarkEigenWorkload/dense/top-12          	      43	   3854509 ns/op	 2186007 B/op	      18 allocs/op
+BenchmarkEigenWorkload/large/full-12         	       6	  28854118 ns/op	 6076661 B/op	      40 allocs/op
+BenchmarkEigenWorkload/large/top-12          	       7	  21336262 ns/op	 8697248 B/op	      22 allocs/op
+BenchmarkEigenWorkload/clustered/full-12     	      37	   4594155 ns/op	 1994067 B/op	      34 allocs/op
+BenchmarkEigenWorkload/clustered/top-12      	      48	   3506562 ns/op	 2169488 B/op	      17 allocs/op
+BenchmarkEigenWorkload/blocks/full-12        	      40	   3897160 ns/op	 5421151 B/op	      36 allocs/op
+BenchmarkEigenWorkload/blocks/top-12         	      55	   2825136 ns/op	 2733142 B/op	      20 allocs/op
+BenchmarkEigenWorkload/diagonal/full-12      	     244	    703901 ns/op	 4232896 B/op	      13 allocs/op
+BenchmarkEigenWorkload/diagonal/top-12       	     656	    254158 ns/op	 2208530 B/op	      13 allocs/op
+BenchmarkEigenWorkload/tridiagonal/full-12   	       9	  16709315 ns/op	 6076624 B/op	      40 allocs/op
+BenchmarkEigenWorkload/tridiagonal/top-12    	      16	   8840615 ns/op	 8565527 B/op	      18 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/small/full-12         	    2659	     61030 ns/op	   19648 B/op	      15 allocs/op
+BenchmarkEigenWorkload/small/top-12          	    2794	     60322 ns/op	   18944 B/op	      10 allocs/op
+BenchmarkEigenWorkload/odd/full-12           	     130	   1276164 ns/op	  582028 B/op	      34 allocs/op
+BenchmarkEigenWorkload/odd/top-12            	     178	    935966 ns/op	  562998 B/op	      14 allocs/op
+BenchmarkEigenWorkload/dense/full-12         	      26	   6354688 ns/op	 1625318 B/op	      36 allocs/op
+BenchmarkEigenWorkload/dense/top-12          	      38	   4566211 ns/op	 2153218 B/op	      14 allocs/op
+BenchmarkEigenWorkload/large/full-12         	       4	  38744875 ns/op	 5339372 B/op	      40 allocs/op
+BenchmarkEigenWorkload/large/top-12          	       6	  26537542 ns/op	 8566162 B/op	      14 allocs/op
+BenchmarkEigenWorkload/clustered/full-12     	      28	   5819656 ns/op	 1625462 B/op	      34 allocs/op
+BenchmarkEigenWorkload/clustered/top-12      	      43	   3871651 ns/op	 2144896 B/op	      14 allocs/op
+BenchmarkEigenWorkload/blocks/full-12        	      36	   4264291 ns/op	 4683877 B/op	      36 allocs/op
+BenchmarkEigenWorkload/blocks/top-12         	      57	   2790488 ns/op	 2634824 B/op	      14 allocs/op
+BenchmarkEigenWorkload/diagonal/full-12      	     230	    714469 ns/op	 4282228 B/op	      27 allocs/op
+BenchmarkEigenWorkload/diagonal/top-12       	     674	    260402 ns/op	 2208512 B/op	      13 allocs/op
+BenchmarkEigenWorkload/tridiagonal/full-12   	       9	  16873597 ns/op	 5339344 B/op	      40 allocs/op
+BenchmarkEigenWorkload/tridiagonal/top-12    	      14	  10642598 ns/op	 8499968 B/op	      14 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/small/full-12         	    2683	     61167 ns/op	   19650 B/op	      15 allocs/op
+BenchmarkEigenWorkload/small/top-12          	    2862	     59551 ns/op	   18944 B/op	      10 allocs/op
+BenchmarkEigenWorkload/odd/full-12           	     130	   1270329 ns/op	  581988 B/op	      34 allocs/op
+BenchmarkEigenWorkload/odd/top-12            	     181	    926127 ns/op	  562998 B/op	      14 allocs/op
+BenchmarkEigenWorkload/dense/full-12         	      26	   6329285 ns/op	 1625361 B/op	      36 allocs/op
+BenchmarkEigenWorkload/dense/top-12          	      38	   4481539 ns/op	 2153237 B/op	      14 allocs/op
+BenchmarkEigenWorkload/large/full-12         	       4	  39135917 ns/op	 5339344 B/op	      40 allocs/op
+BenchmarkEigenWorkload/large/top-12          	       6	  26393333 ns/op	 8566144 B/op	      14 allocs/op
+BenchmarkEigenWorkload/clustered/full-12     	      28	   5808696 ns/op	 1625268 B/op	      34 allocs/op
+BenchmarkEigenWorkload/clustered/top-12      	      43	   3893125 ns/op	 2144896 B/op	      14 allocs/op
+BenchmarkEigenWorkload/blocks/full-12        	      37	   4295688 ns/op	 4683868 B/op	      36 allocs/op
+BenchmarkEigenWorkload/blocks/top-12         	      57	   2793951 ns/op	 2634827 B/op	      14 allocs/op
+BenchmarkEigenWorkload/diagonal/full-12      	     231	    721420 ns/op	 4282229 B/op	      27 allocs/op
+BenchmarkEigenWorkload/diagonal/top-12       	     673	    249527 ns/op	 2208513 B/op	      13 allocs/op
+BenchmarkEigenWorkload/tridiagonal/full-12   	       9	  16811583 ns/op	 5339370 B/op	      40 allocs/op
+BenchmarkEigenWorkload/tridiagonal/top-12    	      14	  10875720 ns/op	 8499984 B/op	      14 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/small/full-12         	    2544	     60792 ns/op	   19392 B/op	      14 allocs/op
+BenchmarkEigenWorkload/small/top-12          	    2851	     59493 ns/op	   18688 B/op	       9 allocs/op
+BenchmarkEigenWorkload/odd/full-12           	     152	   1092193 ns/op	  733962 B/op	      31 allocs/op
+BenchmarkEigenWorkload/odd/top-12            	     201	    827716 ns/op	  577601 B/op	      17 allocs/op
+BenchmarkEigenWorkload/dense/full-12         	      32	   5255746 ns/op	 1994364 B/op	      37 allocs/op
+BenchmarkEigenWorkload/dense/top-12          	      42	   3871546 ns/op	 2186010 B/op	      18 allocs/op
+BenchmarkEigenWorkload/large/full-12         	       5	  28594375 ns/op	 6076691 B/op	      40 allocs/op
+BenchmarkEigenWorkload/large/top-12          	       7	  21437417 ns/op	 8697232 B/op	      22 allocs/op
+BenchmarkEigenWorkload/clustered/full-12     	      37	   4623765 ns/op	 1993926 B/op	      34 allocs/op
+BenchmarkEigenWorkload/clustered/top-12      	      48	   3526158 ns/op	 2169490 B/op	      17 allocs/op
+BenchmarkEigenWorkload/blocks/full-12        	      40	   3963084 ns/op	 5421136 B/op	      36 allocs/op
+BenchmarkEigenWorkload/blocks/top-12         	      58	   2843623 ns/op	 2733137 B/op	      20 allocs/op
+BenchmarkEigenWorkload/diagonal/full-12      	     236	    694296 ns/op	 4232896 B/op	      13 allocs/op
+BenchmarkEigenWorkload/diagonal/top-12       	     667	    254658 ns/op	 2208529 B/op	      13 allocs/op
+BenchmarkEigenWorkload/tridiagonal/full-12   	       9	  16754384 ns/op	 6076624 B/op	      40 allocs/op
+BenchmarkEigenWorkload/tridiagonal/top-12    	      18	   8935428 ns/op	 8565526 B/op	      18 allocs/op
+PASS

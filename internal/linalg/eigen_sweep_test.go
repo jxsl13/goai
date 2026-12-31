@@ -91,3 +91,80 @@ func TestEigenSparseReflectors(t *testing.T) {
 		}
 	}
 }
+
+func TestEigenSymmetricProductOrder(t *testing.T) {
+	rng := rand.New(rand.NewPCG(231, 38))
+	for size := 1; size <= 81; size++ {
+		n := size + 7
+		z, u, e := make([]float64, n*n), make([]float64, size), make([]float64, n)
+		for i := range z {
+			z[i] = math.NaN()
+		}
+		for i := range u {
+			for j := 0; j <= i; j++ {
+				z[i*n+j] = rng.NormFloat64()
+			}
+			u[i] = rng.NormFloat64()
+		}
+		for _, start := range []int{0, size / 2, size - 1} {
+			clear(u[:start])
+			clear(e[:start])
+			for i := start; i < n; i++ {
+				e[i] = math.NaN()
+			}
+			symmetricProduct(z, n, u, e, start)
+			for i, v := range e[:size] {
+				var want float64
+				for j, x := range u {
+					want += z[max(i, j)*n+min(i, j)] * x
+				}
+				if !(math.Abs(v-want) < 1e-12) {
+					t.Fatalf("size=%d start=%d row=%d got %g want %g", size, start, i, v, want)
+				}
+			}
+			for _, v := range e[size:] {
+				if !math.IsNaN(v) {
+					t.Fatal("overwrote a saved off-diagonal")
+				}
+			}
+		}
+	}
+}
+
+func TestEigenPanelTails(t *testing.T) {
+	if !useEigenPanels {
+		t.Skip("no native eigen panels")
+	}
+	rng := rand.New(rand.NewPCG(146, 17))
+	for _, n := range []int{96, 97, 111, 113, 257} {
+		var tape rotationLog
+		for _, count := range []int{0, 1, n - 1, 0, n / 2, 1, 0} {
+			tape.sweeps = append(tape.sweeps, sweep{n - 2, len(tape.pairs)})
+			for range count {
+				s, c := math.Sincos(rng.Float64())
+				tape.pairs = append(tape.pairs, rotation{c, s})
+			}
+		}
+		panel := make([]float64, 4*n+2)
+		panel[0], panel[len(panel)-1] = 17, 31
+		for width := 4; width > 0; width-- {
+			order := []int{n - 1, n / 2, 1, 0}
+			tape.reversePanel(panel[1:len(panel)-1], order[:width])
+			for c := range 4 {
+				x := make([]float64, n)
+				if c < width {
+					x[order[c]] = 1
+				}
+				tape.reverseColumn(x)
+				for i, want := range x {
+					if v := panel[1+i*4+c]; !(math.Abs(v-want) < 1e-14) {
+						t.Fatalf("n=%d width=%d col=%d row=%d got %g want %g", n, width, c, i, v, want)
+					}
+				}
+			}
+			if panel[0] != 17 || panel[len(panel)-1] != 31 {
+				t.Fatal("wrote past panel")
+			}
+		}
+	}
+}
