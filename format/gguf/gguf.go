@@ -1113,9 +1113,19 @@ func dequantQ4_0(shape tensor.Shape, raw []byte) (*tensor.Tensor, error) {
 	return t, nil
 }
 
+var dequantQ40Native func([]float32, []byte)
+
 // dequantQ4_0Into is dequantQ4_0 writing into a caller-provided dst — lets QMatMul
 // reuse one row buffer across all weight rows. Byte-for-byte the tensor form.
 func dequantQ4_0Into(dst []float32, raw []byte) {
+	if dequantQ40Native != nil && len(dst) > 0 && len(dst)%blockElems == 0 && len(dst)/blockElems <= len(raw)/18 {
+		dequantQ40Native(dst, raw)
+		return
+	}
+	dequantQ40Scalar(dst, raw)
+}
+
+func dequantQ40Scalar(dst []float32, raw []byte) {
 	for b := 0; b*blockElems < len(dst); b++ {
 		blk := raw[b*18 : b*18+18]
 		d := half.WidenF16(binary.LittleEndian.Uint16(blk))

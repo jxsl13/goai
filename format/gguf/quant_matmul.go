@@ -244,6 +244,8 @@ func QMatMulF32GroupInto(dst [][]float32, x *tensor.Tensor, weights []QuantTenso
 	return quantDecodeAMXHalfGroupInto(dst, x, weights)
 }
 
+var orderedEightNative func(x, w, out *float32, k int)
+
 func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 bool) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != k {
 		return nil, fmt.Errorf("gguf: QMatMul x must be [M,%d], got %v", k, x.Shape())
@@ -441,15 +443,25 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		return out, nil
 	}
 
-	// The same fusion for Q4_0, which had none and so paid a full materialize-and-reread
-	// of the weight row per output — measurably SLOWER at decode than Q8_0 despite half
-	// the memory traffic, which is backwards for the smaller format and was the tell.
-	//
-	// Q4_0 packs two elements per byte, and NOT adjacently: the low nibbles are elements
-	// 0..15 of the block and the high nibbles are 16..31. Dotting them in byte order
-	// would pair every weight with the wrong activation, so the two nibble halves are
-	// walked as two sequential passes, which also keeps the ascending-k order the
-	// general path uses.
+	// Decode eight contiguous weight rows together so each activation
+	// feeds eight ordered sums. Keep the tile within the scratch pool.
+	if (qt == Q5_0 || qt == Q4_0) && m == 1 && xf32 != nil && orderedEightNative != nil &&
+		n%8 == 0 && k >= 256 && k <= maxQuantScratchFloats/8 {
+		decode := quantRowDecoder(qt)
+		qmatmulParallelChunksAligned(n, k, 8, func(lo, hi int) {
+			buf, h := borrowQuantScratch(8 * k)
+			defer releaseQuantScratch(h)
+			for col := lo; col < hi; col += 8 {
+				decode(buf, weight[col*rowBytes:(col+8)*rowBytes])
+				orderedEightNative(&xf32[0], &buf[0], &outf[col], k)
+			}
+		})
+		return out, nil
+	}
+
+	// Outside the native tile, fuse Q4_0 unpacking into the scalar dot.
+	// Low nibbles hold features 0..15 and high nibbles hold 16..31.
+	// Walk them separately to keep the ascending feature order.
 	if qt == Q4_0 && m == 1 && xf32 != nil {
 		row := xf32[:k]
 		// Decode (m==1) row dots are independent per output row → chunk-parallel (nlo/nhi are
@@ -556,20 +568,6 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	}
 	dequantInto := func(scratch []float32, ni int) {
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
-	}
-	// Decode eight contiguous weight rows together so each activation
-	// feeds eight ordered sums. Keep the tile within the scratch pool.
-	if qt == Q5_0 && m == 1 && xf32 != nil && q50EightNative != nil &&
-		n%8 == 0 && k >= 256 && k <= maxQuantScratchFloats/8 {
-		qmatmulParallelChunksAligned(n, k, 8, func(lo, hi int) {
-			buf, h := borrowQuantScratch(8 * k)
-			defer releaseQuantScratch(h)
-			for col := lo; col < hi; col += 8 {
-				decode(buf, weight[col*rowBytes:(col+8)*rowBytes])
-				q50EightNative(&xf32[0], &buf[0], &outf[col], k)
-			}
-		})
-		return out, nil
 	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
 		if m == 2 && qt == Q4_K && q4kTwoInputsNative != nil && q4kTwoInputsNative(xf32, weight, outf, n, k, rowBytes) {
