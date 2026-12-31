@@ -623,9 +623,9 @@ straddle the first periodic checkpoint.
 
 ## Nemotron-H CPU prefill
 
-On CPU and CPUQ8K the mapped model evaluates the prompt in chunks
-of up to 128 tokens and processes the sampling row with the ordinary
-single-token decoder. This bounds temporary activation storage as
+The mapped model evaluates routed CPU prompts in chunks of up to
+512 tokens. Dense CPU and CPUQ8K use up to 128 tokens. Each processes
+the sampling row with the ordinary single-token decoder. This bounds temporary activation storage as
 context grows. Other backends keep their previous single-row path.
 
 The Mamba-2 projections operate on a whole chunk. The scan carries
@@ -638,11 +638,12 @@ each token's original top-k order.
 
 To check the boundary, compare full logits and KV against serial
 decoding at every row of the dense and routed fixtures. Include a
-short initial chunk, full 128-row chunks and a final single row.
+short initial chunk, a full 128- or 512-row chunk and a final single row.
 Run the checkpoint check separately on the [Nano](#reproduce-nano-4b-on-apple-silicon)
 and [Lightning](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding)
 GGUF files. It compares all 131,072 vocabulary entries at prompt
 lengths 16, 32, 64 and 130 with the serial decoder on the same backend.
+Routed checkpoints with sufficient context also run at 514 tokens.
 
 ```sh
 export GOAI_TEST_NEMOTRON_H_CPU=/path/to/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
@@ -794,3 +795,43 @@ and five repetitions per version. Median microseconds for 1, 3,
 to 123, 409, 344, 438 and 1179. Three inputs showed a small
 slowdown. The single-row case kept 29 allocations per call,
 with median allocated bytes increasing from 4080 to 5261.
+
+## Lightning CPU scheduling
+
+With a 128-row limit, a 512-token request can visit the same
+expert bank four times before sampling. The first chunk sweep on
+Lightning 30B-A3B Q4_0 measured 23.82, 17.88 and 11.41 seconds
+at limits of 128, 256 and 512 rows. These single observations
+guided a separate comparison with a fixed 512-row limit.
+
+At that limit, running experts serially took 11.14 and 11.39 seconds.
+Scheduling independent expert ranges concurrently took 8.80 and
+8.85 seconds. The final implementation caps the group count at 12
+because each projection can launch its own workers. Each group
+allocates space for its largest route list. Workers write disjoint
+output slots and the caller sums them in the original top-k order.
+Single-token decode remains serial across experts.
+
+Use the CPU timing protocol above with Go 1.27.5, 12 logical CPUs,
+the same checkpoint and a three-token warmup. Run the parent
+(`9e52a4ccd`), candidate, candidate and parent in separate processes.
+Time one greedy output per request. Report both runs in milliseconds.
+
+| Input | Parent ms | Revised ms | Ratio of means |
+| --- | --- | --- | --- |
+| 32 | 2881, 2532 | 1957, 1956 | 1.38× |
+| 128 | 6057, 5886 | 4252, 4252 | 1.40× |
+| 192 | 10727, 10561 | 4954, 5675 | 2.00× |
+| 512 | 22557, 26817 | 8568, 9122 | 2.79× |
+
+All sampled IDs matched. The larger working set costs memory.
+Across each process's four requests, macOS `/usr/bin/time -l`
+reported peak footprints of 415 and 420 MB on the parent and
+603 and 597 MB on the revision. Maximum resident set size, which
+includes mapped model pages, rose from 13.93 to 14.11 GB.
+These measurements cover CPU generation on this model and host.
+
+At 514 tokens the CPU checkpoint test consumed 512 prompt rows,
+one additional row and the sampling token. The winner matched the
+serial decoder and full-vocabulary softmax total variation was
+6.41 × 10⁻¹⁰ rounded up.

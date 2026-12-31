@@ -15,6 +15,7 @@ import (
 
 type quantNemotronH struct {
 	context, dim, headDim int
+	cpuChunk              int
 	embedding             gguf.QuantTensor
 	head                  *nn.QuantLinear
 	norm                  *nn.RMSNorm
@@ -105,7 +106,7 @@ func loadQuantNemotronH(raw *gguf.RawFileHandle) (*quantNemotronH, error) {
 		cfg.N > math.MaxInt32/cfg.NGroups/2 || cfg.Intermediate > math.MaxInt32-2*cfg.NGroups*cfg.N {
 		return nil, fmt.Errorf("nlp: invalid Nemotron-H mixer geometry")
 	}
-	m := &quantNemotronH{dim: cfg.DModel}
+	m := &quantNemotronH{dim: cfg.DModel, cpuChunk: 128}
 	if m.context, err = metaPositiveInt(meta, prefix+"context_length"); err != nil {
 		return nil, err
 	}
@@ -216,6 +217,8 @@ func loadQuantNemotronH(raw *gguf.RawFileHandle) (*quantNemotronH, error) {
 				if width == 0 && used[i] > 0 {
 					width = ffn[i] / used[i]
 				}
+				// Larger routed batches amortize reading the expert bank.
+				m.cpuChunk = 512
 				layer.moe, err = weights.experts(p, m.dim, width, latentSize[0], sharedWidth[0],
 					totalExperts[0], used[i], normalize, scale)
 			}
@@ -454,24 +457,51 @@ func (m *nemotronHMoE) prefill(ctx *backend.Context, input, logits, out *tensor.
 		}
 	}
 	src := input.Contiguous().Storage().F32()
-	packed := make([]float32, rows*width)
 	results := make([][]float32, len(weights))
-	for id, slots := range routes {
-		if len(slots) == 0 {
-			continue
+	errs := make([]error, len(routes))
+	// Run independent experts concurrently on the CPU. Each worker
+	// reuses a buffer sized to its busiest expert. Slots have one writer
+	// and the final weighted sum retains the router's rank order.
+	work := 0
+	if ctx != nil && ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
+		if cpu, ok := backend.Get(backend.CPU); ok && ctx.Backend == cpu {
+			work = len(weights) * width
 		}
-		for i, slot := range slots {
-			start := slot / m.topK * width
-			copy(packed[i*width:], src[start:start+width])
+	}
+	// Each projection can also fan out internally. Bound the number
+	// of concurrent batches and their live intermediate tensors.
+	groups := min(len(routes), 12)
+	parallelChunks(groups, work, func(first, last int) {
+		lo, hi := first*len(routes)/groups, last*len(routes)/groups
+		peak := 0
+		for _, slots := range routes[lo:hi] {
+			peak = max(peak, len(slots))
 		}
-		batch := tensor.WrapFloat32(tensor.Shape{len(slots), width}, packed[:len(slots)*width])
-		y, err := m.experts[id].forward(ctx, batch)
+		packed := make([]float32, peak*width)
+		for id := lo; id < hi; id++ {
+			slots := routes[id]
+			if len(slots) == 0 {
+				continue
+			}
+			for i, slot := range slots {
+				start := slot / m.topK * width
+				copy(packed[i*width:], src[start:start+width])
+			}
+			batch := tensor.WrapFloat32(tensor.Shape{len(slots), width}, packed[:len(slots)*width])
+			y, err := m.experts[id].forward(ctx, batch)
+			if err != nil {
+				errs[id] = err
+				return
+			}
+			values := y.Contiguous().Storage().F32()
+			for i, slot := range slots {
+				results[slot] = values[i*width:][:width]
+			}
+		}
+	})
+	for _, err := range errs {
 		if err != nil {
 			return err
-		}
-		values := y.Contiguous().Storage().F32()
-		for i, slot := range slots {
-			results[slot] = values[i*width:][:width]
 		}
 	}
 	dst := out.Storage().F32()
@@ -609,7 +639,9 @@ func (m *quantNemotronH) Generate(prompt []int, maxNew int, sampler TokenSampler
 	// Keep the sampling row on the normal single-token decode path.
 	chunk := 1
 	switch ctx.Backend.Name() {
-	case backend.CPU, backend.CPUQ8K:
+	case backend.CPU:
+		chunk = m.cpuChunk
+	case backend.CPUQ8K:
 		chunk = 128
 	}
 	for part := range slices.Chunk(prompt[:len(prompt)-1], chunk) {

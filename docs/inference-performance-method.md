@@ -2272,6 +2272,15 @@ Compare complete output and response time in both cases.
      A shared bit width alone does not predict the best batch tile.
      [Lightning Q4 projections](nvidia-models.md#lightning-q4-projections).
 
+222. For routed prefill, measure how often a prompt revisits each
+     expert bank. Sweep prompt chunk sizes with serial expert dispatch
+     first. Hold the chunk fixed and sweep concurrent expert groups.
+     Include the cost of parallelism inside each projection. Bound
+     scratch by the busiest expert in each group and report peak
+     memory alongside latency. Check the first token beyond a full
+     chunk against serial logits, KV and recurrent state.
+     [Lightning CPU scheduling](nvidia-models.md#lightning-cpu-scheduling).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
