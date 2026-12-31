@@ -109,10 +109,14 @@ func SequenceLogProbs(ctx *backend.Context, logits *tensor.Tensor, targets []int
 }
 
 func canFuseCPU(ctx *backend.Context, op backend.Op, logits *tensor.Tensor) bool {
-	if ctx.Backend == nil || ctx.HasOpBackendOverrides() {
+	if !logits.IsContiguous() && (op != backend.OpTokenLogProbs || logits.Strides()[1] != 1 || logits.Strides()[0] < logits.Shape()[1]) {
 		return false
 	}
-	if !logits.IsContiguous() && (op != backend.OpTokenLogProbs || logits.Strides()[1] != 1 || logits.Strides()[0] < logits.Shape()[1]) {
+	return canFuseHost(ctx, op, logits.Dtype())
+}
+
+func canFuseHost(ctx *backend.Context, op backend.Op, dt tensor.Dtype) bool {
+	if ctx.Backend == nil || ctx.HasOpBackendOverrides() {
 		return false
 	}
 	if ctx.Recorder != nil {
@@ -125,7 +129,7 @@ func canFuseCPU(ctx *backend.Context, op backend.Op, logits *tensor.Tensor) bool
 	if !ok {
 		return false
 	}
-	// The registered BLAS provider delegates these loss operations and
+	// The registered BLAS provider delegates these operations and
 	// their backward passes to CPU through ordinary backend dispatch.
 	if ctx.Backend != cpu {
 		blas, registered := backend.Get(backend.BLAS)
@@ -133,6 +137,6 @@ func canFuseCPU(ctx *backend.Context, op backend.Op, logits *tensor.Tensor) bool
 			return false
 		}
 	}
-	_, ok = cpu.Kernel(op, logits.Dtype())
+	_, ok = cpu.Kernel(op, dt)
 	return ok
 }

@@ -190,6 +190,9 @@ const (
 
 	OpTiedProjection // hidden [tokens,width] times the transpose of a [vocab,width] embedding
 
+	OpGLA         // gated linear attention: Q,K,V,gate → output
+	OpGLABackward // Q,K,V,gate,dOutput → dQ,dK,dV,dGate
+
 	numOps
 )
 
@@ -314,6 +317,8 @@ var opName = [...]string{
 	OpGKD:                                 "gkd",
 	OpGKDBackward:                         "gkd_backward",
 	OpTiedProjection:                      "tied_projection",
+	OpGLA:                                 "gla",
+	OpGLABackward:                         "gla_backward",
 }
 
 // String implements fmt.Stringer.

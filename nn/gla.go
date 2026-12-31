@@ -26,6 +26,9 @@ import (
 // q, k are [seq, d_k]; v is [seq, d_v]; gate α is [seq, d_k] (the caller computes it,
 // e.g. σ(x·W_α); the module is projection-agnostic like the other attention cores).
 // The result is [seq, d_v], differentiable w.r.t. q, k, v and gate.
+// On CPU and BLAS tapes the fused recurrence recomputes state rows during
+// backward. Single-token inputs, explicit routes, anomaly detection and
+// custom recorders retain the individual operations.
 func GatedLinearAttention(ctx *backend.Context, q, k, v, gate *tensor.Tensor) (*tensor.Tensor, error) {
 	for _, t := range []*tensor.Tensor{q, k, v, gate} {
 		if t.Ndim() != 2 {
@@ -50,15 +53,25 @@ func GatedLinearAttention(ctx *backend.Context, q, k, v, gate *tensor.Tensor) (*
 		return ex(backend.OpSlice, backend.SliceAttrs{Axis: 0, Start: i, End: i + 1}, t)
 	}
 	dv := v.Shape()[1]
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
+	// The first step has no gate input on the composite tape. Keep
+	// that behavior for single-token sequences and preserve explicit
+	// routing, custom recorders and intermediate anomaly checks.
+	if (ctx.Recorder != nil || q.Dtype() == tensor.F32) && seq > 1 && dk > 0 && dv > 0 &&
+		q.Dtype() == k.Dtype() && q.Dtype() == v.Dtype() && q.Dtype() == gate.Dtype() && canFuseHost(ctx, backend.OpGLA, q.Dtype()) {
+		return ex(backend.OpGLA, nil, q, k, v, gate)
+	}
 	// Fused typed-F64 inference path: the per-step recurrence otherwise dispatches ~6
 	// backend ops + tiny-tensor allocs per timestep (O(seq) dispatch/alloc overhead on
 	// [d_k,d_v] state). Run it on raw []float64 with the state S reused in place (kda.go /
-	// ssd.go / retention.go idiom). Gated on ctx.Recorder==nil (inference): training keeps
-	// the dispatch loop so autograd taping is unchanged. Bit-identical: backend
+	// ssd.go / retention.go idiom). Gated on ctx.Recorder==nil (inference): ordinary CPU
+	// training uses the fused operation above. Bit-identical: backend
 	// Mul/Add/MatMul are plain ascending-order f64 loops, reproduced op-for-op (the only
 	// reorders are commutative scalar muls; the state add keeps scaled first; the output
 	// dot sums over the key dim ascending; no FMA). Non-F64/non-contiguous falls through.
-	if ctx.Recorder == nil {
+	if ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
 		if qs, ks, vs, gs := flatF64(q), flatF64(k), flatF64(v), flatF64(gate); qs != nil && ks != nil && vs != nil && gs != nil {
 			out := tensor.NewOn(ctx.Device(), q.Dtype(), tensor.Shape{seq, dv})
 			os := flatF64(out)
