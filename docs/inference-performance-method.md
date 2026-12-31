@@ -2072,6 +2072,11 @@ Compare complete output and response time in both cases.
      policy to catch answer leakage through hidden states. Budget
      both average and refresh-step latency before adding storage.
      [HorizonKV feasibility on M2 Pro](perf-notes-horizonkv.md).
+193. Move the end of a shared header inside a KV page while
+     keeping total prompt lengths fixed. Count both copied
+     and recomputed rows. Exhaust the page pool to check that
+     requests receive credit only for committed copies.
+     [Nested prompts with partial header pages](perf-notes-calibration.md#nested-prompts-with-partial-header-pages).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

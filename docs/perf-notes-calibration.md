@@ -12627,3 +12627,70 @@ zero-based pass, length and client indices.
 | 8B | 0 | 88 | 4 |
 | 8B | 1 | 112 | 5 |
 | 8B | 1 | 112 | 6 |
+
+## Nested prompts with partial header pages
+
+At `c8c68f16d`, the [cold header planner](#nested-groups-behind-a-cold-header)
+required an exact page boundary. An otherwise identical
+prompt tree could repeat work just because the common
+header ended 12 rows into a page. Use the existing private
+tail copy for each chain leader. When no page is available,
+the decoder reports how far the copy actually got. The
+leader computes the remaining rows from that position.
+
+On M2 Pro with Go 1.27.5, prequeue eight Qwen3-4B clients
+in two interleaved chains. Increase the header from 64 to
+76 tokens and shorten each suffix by 12. Keep the final
+sampling row separate. Across five benchmark iterations,
+the leader work reached the minimum of one header plus
+the two longest suffixes.
+
+| Shortest prefix | Parent rows | Revised rows | Parent ms | Revised ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 120 | 320 | 170 | 631.8 | 328.1 |
+| 144 | 320 | 218 | 614.4 | 422.6 |
+| 184 | 448 | 298 | 882.2 | 546.2 |
+
+```sh
+go test -race ./nlp/gpu -run '^TestNestedPrompt' -count=10
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^TestDenseNestedPartialHeader$' -count=1 -v
+GOAI_TEST_DENSE_Q4_K="$MODEL" go test ./nlp/gpu -run '^$' -bench '^BenchmarkDenseNestedPartialHeader$' -benchtime=5x
+```
+
+All 200 cache counts and greedy decisions agreed with the
+expected reuse and independent inference across Qwen3-4B,
+Qwen3-8B, Phi-4-mini, Granite-4.2-3B and Qwen2.5-Coder-7B
+Q4_K_M. Maximum total variation was 0.001536. Separately,
+with no spare pages, a 48-row header credited 32 rows to
+each leader and left 59 of 91 rows for each to compute.
+
+Repeat the cold header HTTP protocol with 76 header tokens
+and suffix lengths 32, 40, 44, 48, 60, 64, 76, 80, 96 and
+112 in one pass per process. Use parent, revision, revision,
+parent order. The median time until every client saw text
+fell from 572.3 to 462.8 ms on 4B and from 882.5 to 694.0 ms
+on 8B. Burst completion fell from 646.1 to 536.6 ms and
+1008.7 to 818.6 ms respectively.
+
+Of 320 paired texts, 319 matched. On 8B at suffix length
+64, client 6 produced a different first token in the first
+revised run. Replaying on CPU favored the parent's token
+5640 by 0.000456 logits over 48510. Forcing 48510 and then
+continuing greedily reproduced the other text exactly.
+The reverse-order pair agreed.
+
+For automatic calibration use the same suffix sweep with
+header lengths 40, 47, 63, 72, 76, 80, 87, 95, 111 and 124
+respectively. Run revision, parent, parent, revision with
+a fresh calibration directory per process. All selected
+16 slots and F16 KV. All 320 paired texts matched.
+
+Across the two orders, median time until every client saw
+text fell from 549.6 to 482.2 ms on 4B and from 882.1 to
+807.8 ms on 8B. The earliest client improved from 475.4
+to 331.9 ms and 757.6 to 562.0 ms respectively. The first
+8B revision process selected a 256-row prompt limit while
+the parent selected 512. In reverse order both selected
+512, and last first text fell from 904.1 to 844.3 ms.
+These results cover related requests in a burst. Unrelated
+requests still use the ordinary scheduler.

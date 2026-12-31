@@ -292,14 +292,15 @@ func (b *batchIteration) planNestedPrompts(running []*scheduledBatchRequest, fir
 }
 
 // A newly computed header can still connect several nested chains.
-// Fork its full pages to each chain leader. Followers can copy their
-// complete prefix from the leader once its prompt has run.
+// Fork the header to each chain leader. If the private tail cannot
+// be copied, the leader starts at the last committed page boundary.
+// Followers can then copy their complete prefix from the leader.
 func (b *batchIteration) planHeaderChains(running []*scheduledBatchRequest, first, last int) bool {
 	if last-first < 4 {
 		return false
 	}
 	header := slices.Min(b.prefixShared[first+1 : last])
-	if header < sharedPromptBlock || header%sharedPromptBlock != 0 {
+	if header < sharedPromptBlock {
 		return false
 	}
 	var source *scheduledBatchRequest
