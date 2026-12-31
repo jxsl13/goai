@@ -2,8 +2,9 @@
 
 package classic
 
-func pcaAccumulate(data []float64, stride int, block *[4][pcaTallLimit]float64, first, last int) {
-	a, b, c, e := &block[0], &block[1], &block[2], &block[3]
+const nativeGram4 = false
+
+func accumulateGram4(data []float64, stride int, a, b, c, e []float64, first, last int) {
 	for i := first; i < last; i++ {
 		dst := data[i*stride : i*stride+i+1]
 		v0, v1, v2, v3 := a[i], b[i], c[i], e[i]

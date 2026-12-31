@@ -49,3 +49,7 @@ func pcaTall(x [][]float64, mean []float64, k int) ([]float64, [][]float64) {
 	}
 	return linalg.SymEigTop(cov, k)
 }
+
+func pcaAccumulate(data []float64, stride int, block *[4][pcaTallLimit]float64, first, last int) {
+	accumulateGram4(data, stride, block[0][:], block[1][:], block[2][:], block[3][:], first, last)
+}

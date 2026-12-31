@@ -4,7 +4,7 @@
 
 // Four centered observations, applied in order. The temporary covariance
 // stride is padded to four columns. Only the lower triangle is retained.
-TEXT ·pcaAccumulate4(SB), NOSPLIT, $0-64
+TEXT ·gram4Kernel(SB), NOSPLIT, $0-64
 	MOVD data+0(FP), R0
 	MOVD a+8(FP), R1
 	MOVD b+16(FP), R2
