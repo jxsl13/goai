@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reduced Muon workspace and tiled mixed gradient reads. Constructor allocation for a 4096 × 16 adapter fell from 3.01 to 1.51 MiB. [Muon measurements](docs/benchmarking.md#muon-workspace-on-apple-m2-pro-2027-01-01)
+
 - Accelerated SAM perturbation and restore. With fixed gradients and AdamW, a 1024 × 1024 BF16 update fell from 23.67 to 1.61 ms on eight M2 Pro workers. [SAM measurements](docs/benchmarking.md#mixed-sam-on-apple-m2-pro-2027-01-01)
 
 - Accelerated Lookahead initialization and synchronization. Five AdamW steps and one sync on 1024 × 1024 FP16 weights fell from 10.88 to 1.47 ms on eight M2 Pro workers. [Lookahead measurements](docs/benchmarking.md#lookahead-on-apple-m2-pro-2027-01-01)

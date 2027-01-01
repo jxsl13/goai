@@ -39,7 +39,7 @@ type Muon struct {
 // Newton-Schulz iteration. Muon.Step may process parameters concurrently, so
 // each parameter receives an independent workspace that is reused across steps.
 type muonNSScratch struct {
-	x, xt, out, a, a2, bm, bx *tensor.Tensor
+	x, xt, a, bm, bx *tensor.Tensor
 }
 
 // MuonOption configures a Muon optimizer (functional-options idiom, §C12).
@@ -95,11 +95,11 @@ func NewMuon(params []*tensor.Tensor, lr float64, opts ...MuonOption) *Muon {
 	m.ns = make([]muonNSScratch, len(params))
 	for i, p := range params {
 		m.buf[i] = make([]float64, p.Numel())
-		// The update direction is per-parameter scratch with a shape fixed at construction, so it
-		// belongs beside the momentum buffer rather than being remade on every step.
-		m.dir[i] = make([]float64, p.Numel())
+		// The direction is consumed before the first product. Reuse its
+		// storage for the transpose and product rather than retaining a copy.
 		if p.Ndim() == 2 {
 			m.ns[i].resize(p.Shape()[0], p.Shape()[1])
+			m.dir[i] = m.ns[i].bx.Storage().F64()
 		}
 	}
 	return m
@@ -157,33 +157,18 @@ func (mu *Muon) stepParam(pi int, p, g *tensor.Tensor) error {
 	beta := mu.Momentum
 	dir := mu.dir[pi] // reused across steps; every entry is written below before it is read
 	buf := mu.buf[pi]
-	// Typed FLAT access: for a 2-D contiguous tensor logical (r,c) is flat index i, so replace the
-	// per-element AtF64(Unravel(i))/SetF64 — a divmod + virtual dispatch each — with a direct
-	// typed-slice read/write (PS1005). BIT-IDENTICAL: same values in the same order. g is read-only so
-	// Contiguous() (a no-op for an already-flat grad) is safe; p is written in place only when it is
-	// directly flat-writable (contiguous + offset 0, detected by Contiguous() returning it unchanged).
-	//
-	// The typed path must be selected by DTYPE, not assumed. Storage.F64() panics on any other
-	// dtype, so an unconditional F64() here made Muon crash outright on F32 parameters — the dtype
-	// the accessors it replaced handled transparently. Each branch reproduces exactly what
-	// AtF64/SetF64 did for that dtype (widen on read, round on write), which is what keeps the
-	// substitution bit-identical; anything not directly typed falls back to those accessors.
-	gc := g.Contiguous()
-	switch gs := gc.Storage(); gs.Dtype() {
-	case tensor.F64:
-		gf := gs.F64()
-		for i := range dir {
-			mu.accum(dir, buf, i, gf[i], beta)
+	if gf := flatF64(g); gf != nil {
+		for i, v := range gf {
+			mu.accum(dir, buf, i, v, beta)
 		}
-	case tensor.F32:
-		gf := gs.F32()
-		for i := range dir {
-			mu.accum(dir, buf, i, float64(gf[i]), beta)
+	} else if gf := flatF32(g); gf != nil {
+		for i, v := range gf {
+			mu.accum(dir, buf, i, float64(v), beta)
 		}
-	default:
-		for i := range dir {
-			mu.accum(dir, buf, i, gc.AtF64(tensor.Unravel(i, gc.Shape())...), beta)
-		}
+	} else if g.Dtype() == tensor.F64 {
+		muonGather[float64](mu, g, dir, buf)
+	} else {
+		muonGather[float32](mu, g, dir, buf)
 	}
 	o, err := newtonSchulz5WithScratch(dir, R, C, mu.NSSteps, &mu.ns[pi])
 	if err != nil {
@@ -191,16 +176,23 @@ func (mu *Muon) stepParam(pi int, p, g *tensor.Tensor) error {
 	}
 	scale := math.Sqrt(math.Max(1, float64(R)/float64(C)))
 	wd := 1 - mu.LR*mu.WeightDecay
-	if ps := p.Storage(); p.Contiguous() == p && ps.Dtype() == tensor.F64 {
-		pf := ps.F64()
+	if pf := flatF64(p); pf != nil {
 		for i := range o {
-			pf[i] = pf[i]*wd - mu.LR*scale*o[i] // decoupled wd + orthogonal step
+			pf[i] = pf[i]*wd - mu.LR*scale*o[i]
 		}
-	} else if ps := p.Storage(); p.Contiguous() == p && ps.Dtype() == tensor.F32 {
-		pf := ps.F32()
+	} else if pf := flatF32(p); pf != nil {
 		for i := range o {
-			// float32(float64(x)*…) is precisely AtF64-then-SetF64 on F32 storage.
 			pf[i] = float32(float64(pf[i])*wd - mu.LR*scale*o[i])
+		}
+	} else if p.IsContiguous() {
+		var tile [stepTile]float32
+		for lo := 0; lo < len(o); lo += stepTile {
+			hi := min(len(o), lo+stepTile)
+			weights := loadStepTile(p, lo, hi, tile[:hi-lo])
+			for i, x := range weights {
+				weights[i] = float32(float64(x)*wd - mu.LR*scale*o[lo+i])
+			}
+			storeStepTile(p, lo, hi, weights)
 		}
 	} else {
 		for i := range o {
@@ -210,6 +202,29 @@ func (mu *Muon) stepParam(pi int, p, g *tensor.Tensor) error {
 		}
 	}
 	return nil
+}
+
+// Gather only a bounded gradient tile. The input need not be materialized
+// as a contiguous tensor, even when it is a transposed projection.
+func muonGather[T float32 | float64](mu *Muon, g *tensor.Tensor, dir, buf []float64) {
+	var tile [stepTile]T
+	dense, cols := g.IsContiguous(), g.Shape()[1]
+	for lo := 0; lo < len(dir); {
+		hi := min(len(dir), lo+stepTile)
+		var grad []T
+		if dense {
+			grad = loadStepTile(g, lo, hi, tile[:hi-lo])
+		} else {
+			col := lo % cols
+			hi = min(hi, lo+(cols-col))
+			grad = tile[:hi-lo]
+			loadStepRow(grad, g, lo/cols, col)
+		}
+		for i, v := range grad {
+			mu.accum(dir, buf, lo+i, float64(v), mu.Momentum)
+		}
+		lo = hi
+	}
 }
 
 // accum folds one gradient element into the momentum buffer and the search direction. It is a
@@ -247,17 +262,27 @@ func resizeF64Tensor(t *tensor.Tensor, rows, cols int) *tensor.Tensor {
 }
 
 func (s *muonNSScratch) resize(rows, cols int) {
-	r, cc := rows, cols
-	if rows > cols {
-		r, cc = cols, rows
-		s.out = resizeF64Tensor(s.out, rows, cols)
-	}
+	r, cc := min(rows, cols), max(rows, cols)
 	s.x = resizeF64Tensor(s.x, r, cc)
-	s.xt = resizeF64Tensor(s.xt, cc, r)
 	s.a = resizeF64Tensor(s.a, r, r)
-	s.a2 = resizeF64Tensor(s.a2, r, r)
+	// A² is consumed elementwise to form B, so B can overwrite it.
 	s.bm = resizeF64Tensor(s.bm, r, r)
-	s.bx = resizeF64Tensor(s.bx, r, cc)
+	// The temporary transpose is dead once A is formed. Reuse its
+	// backing store for B·X and, after the last iteration, the tall output.
+	prev := s.bx
+	s.bx = resizeF64Tensor(prev, r, cc)
+	if s.xt == nil || prev != s.bx {
+		var err error
+		if muonGramView(r, cc) {
+			// The backend reads X rows directly as the right operand.
+			s.xt, err = s.x.Transpose(0, 1)
+		} else {
+			s.xt, err = s.bx.Reshape(tensor.Shape{cc, r})
+		}
+		if err != nil {
+			panic(err)
+		}
+	}
 }
 
 func newtonSchulz5WithScratch(x []float64, rows, cols, steps int, scratch *muonNSScratch) ([]float64, error) {
@@ -285,21 +310,25 @@ func newtonSchulz5WithScratch(x []float64, rows, cols, steps int, scratch *muonN
 	// reuses it across optimizer steps; the standalone helper gets an ephemeral workspace. The
 	// shared backend GEMM writes into these caller-owned tensors, combining its persistent worker
 	// pool and architecture-specific kernels with zero large per-step allocations.
-	xt := scratch.xt.Storage().F64()
+	var xt []float64
+	if scratch.xt.Storage() != scratch.x.Storage() {
+		xt = scratch.xt.Storage().F64()
+	}
 	A := scratch.a.Storage().F64()
-	A2 := scratch.a2.Storage().F64()
 	bm := scratch.bm.Storage().F64()
 	bx := scratch.bx.Storage().F64()
 	for range steps {
-		transposeFlatInto(xt, X, r, cc)
+		if xt != nil {
+			transposeFlatInto(xt, X, r, cc)
+		}
 		if err := ops.MatMulInto(scratch.a, scratch.x, scratch.xt); err != nil { // X·Xᵀ [r,r]
 			return nil, err
 		}
-		if err := ops.MatMulInto(scratch.a2, scratch.a, scratch.a); err != nil { // A·A [r,r]
+		if err := ops.MatMulInto(scratch.bm, scratch.a, scratch.a); err != nil { // A·A [r,r]
 			return nil, err
 		}
 		for i := range bm {
-			bm[i] = b*A[i] + c*A2[i]
+			bm[i] = b*A[i] + c*bm[i]
 		}
 		if err := ops.MatMulInto(scratch.bx, scratch.bm, scratch.x); err != nil { // (bA+cA²)·X [r,cc]
 			return nil, err
@@ -309,7 +338,7 @@ func newtonSchulz5WithScratch(x []float64, rows, cols, steps int, scratch *muonN
 		}
 	}
 	if transposed {
-		X = transposeFlatInto(scratch.out.Storage().F64(), X, r, cc)
+		X = transposeFlatInto(bx, X, r, cc)
 	}
 	return X, nil
 }
@@ -407,9 +436,15 @@ func transposeFlatInto(out, x []float64, r, c int) []float64 {
 	} else {
 		out = out[:r*c]
 	}
-	for i := range r {
-		for j := range c {
-			out[j*r+i] = x[i*c+j]
+	// Keep destination cache lines resident for tall and wide projections.
+	const block = 32
+	for col := 0; col < c; col += block {
+		end := min(c, col+block)
+		for i := range r {
+			row := x[i*c+col : i*c+end]
+			for j, v := range row {
+				out[(col+j)*r+i] = v
+			}
 		}
 	}
 	return out
