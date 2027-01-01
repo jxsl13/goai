@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Vectorized corrected MARS updates on ARM64. A clipped 1024 × 1024 FP32 step on one M2 Pro worker fell from 4.16 to 2.78 ms. [MARS vector measurements](docs/benchmarking.md#arm64-mars-updates-on-apple-m2-pro-2027-01-01)
+
 - Accelerated MARS and removed the persistent corrected-gradient buffer for dense updates. A 1024 × 1024 FP16 step fell from 19.74 to 0.57 ms on eight M2 Pro workers. [MARS measurements](docs/benchmarking.md#mixed-mars-training-on-apple-m2-pro-2027-01-01)
 
 - Vectorized Sophia optimizer and curvature updates on ARM64. A single-worker FP32 step on a 1024 × 1024 matrix fell from 1.90 to 0.66 ms on M2 Pro. [Sophia vector measurements](docs/benchmarking.md#arm64-sophia-updates-on-apple-m2-pro-2027-01-01)
