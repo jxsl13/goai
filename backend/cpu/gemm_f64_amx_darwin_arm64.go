@@ -76,9 +76,6 @@ func runF64AMX(x []float64, stride int, featureMajor bool, m, k, n int, projecti
 	})
 }
 
-//go:noescape
-func packF64AMXTranspose(dst, src *float64, width, features, stride int)
-
 // Pack width adjacent output rows or columns into contiguous feature rows.
 func packF64AMXPanel(dst, src []float64, start, width, features, stride int, featureMajor bool) {
 	if featureMajor {
@@ -91,7 +88,7 @@ func packF64AMXPanel(dst, src []float64, start, width, features, stride int, fea
 		// Complete a cache-sized span before advancing to the next features.
 		const featuresPerBlock = 128
 		for p := 0; p < features; p += featuresPerBlock {
-			packF64AMXTranspose(&dst[p*width], &src[start*stride+p], width, min(features-p, featuresPerBlock), stride)
+			bf16amx.PackTransposeF64(&dst[p*width], &src[start*stride+p], width, min(features-p, featuresPerBlock), stride)
 		}
 		return
 	}
