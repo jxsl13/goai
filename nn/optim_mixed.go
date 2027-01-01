@@ -13,6 +13,7 @@ import (
 // both inputs fit exactly, and FP64 tiles when either input requires it.
 type mixedUpdate struct {
 	adam   *adamF64Coefficients
+	mix    *adEMAMixUpdate
 	sf     *scheduleFreeUpdate
 	sophia *Sophia
 	mars   *marsUpdate
@@ -61,7 +62,7 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 	// Even rank-16 adapters have enough independent moment updates
 	// to amortize a few workers below the dense optimizer threshold.
 	const grain = 1 << 14
-	if (u.adam != nil || u.lion != nil || u.sf != nil || u.sophia != nil || u.mars != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
+	if (u.adam != nil || u.lion != nil || u.sf != nil || u.sophia != nil || u.mars != nil || u.mix != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
 		parallel.Rows((n+grain-1)/grain, func(lo, hi int) { body(lo*grain, min(hi*grain, n)) })
 		return
 	}
@@ -188,6 +189,8 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		m = u.m[base : base+len(p)]
 	}
 	switch {
+	case u.mix != nil:
+		adEMAMixTile(p, g, m, u.mix.slow[base:base+len(p)], u.v[base:base+len(p)], u.mix)
 	case u.mars != nil:
 		marsTile(p, g, m, u.v[base:base+len(p)], u.mars.prev[base:base+len(p)], u.mars)
 	case u.sophia != nil:

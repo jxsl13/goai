@@ -15,6 +15,51 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed AdEMAMix on Apple M2 Pro, 2027-01-01
+
+Index reconstruction and offset calculations took 33% of CPU samples
+in a 1024 × 1024 BF16 step. Workers now update fast and slow momentum,
+variance and weights in one pass over bounded tiles. Transposed gradients
+use the existing blocked gather. The native FP32 and FP64 loops remain
+unchanged because their original ARM64 rounding can differ from the
+scalar fallback by one bit in the slow momentum.
+
+Median milliseconds per warmed step, previous GoAI → new GoAI. T marks a
+transposed gradient. Torch columns show eager PyTorch 2.12.1 with reusable
+buffers and FP64 / native state. Native uses FP32 except for FP64 weights.
+GoAI retains FP64 state.
+
+| Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.806 → 0.134 | 0.214 / 0.115 | 0.821 → 0.071 | 0.597 / 0.479 |
+| F32 | F16 | 1024 × 1024 | 12.304 → 2.248 | 3.641 / 1.670 | 12.274 → 0.371 | 1.761 / 0.863 |
+| F32 | BF16 | 1024 × 1024 | 12.878 → 2.167 | 3.636 / 1.670 | 13.071 → 0.361 | 1.729 / 0.908 |
+| F16 | F16 | 1024 × 1024 | 15.646 → 2.406 | 3.626 / 1.945 | 15.851 → 0.391 | 1.713 / 1.037 |
+| BF16 | BF16 | 1024 × 1024 | 15.184 → 2.402 | 3.943 / 2.045 | 15.279 → 0.391 | 1.738 / 1.022 |
+| BF16 | F32 | 1024 × 1024 | 14.205 → 2.317 | 3.954 / 1.912 | 14.254 → 0.380 | 1.763 / 0.940 |
+| F64 | BF16 | 1024 × 1024 | 13.005 → 2.236 | 3.363 / 3.360 | 13.135 → 0.380 | 1.572 / 1.558 |
+| F32 | F32 | 1024 × 1024 | 2.486 → 2.481 | 3.645 / 1.529 | 0.489 → 0.408 | 1.761 / 0.788 |
+| F32 | F32 | 512 × 512 T | 3.152 → 0.650 | 0.985 / 0.898 | 3.083 → 0.171 | 0.866 / 0.666 |
+| F32 | BF16 | 512 × 512 T | 3.288 → 0.680 | 0.985 / 0.539 | 3.322 → 0.162 | 0.837 / 0.644 |
+
+On eight workers, FP16 improved 40.54× over prior GoAI and beat the
+faster Torch control by 2.65×. The rank-16 adapter beat that control by
+6.78×. On one worker, the native FP32 state control won eight cases.
+The unchanged dense FP32 timing shows run variation. These results cover
+CPU optimizer steps only. Fused implementations and full training runs
+require separate measurements.
+
+Build pure Go test binaries with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/after ./nn` and repeat for
+`/tmp/before` with `nn/ademamix.go` and `nn/optim_mixed.go` from
+`070153241`, keeping the new benchmark. Run
+`python3 internal/benchcompare/ademamix_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-ademamix-20270101/timings.csv)
+cover eight alternating rounds with one warmup, six timed steps, learning
+rate 1/1024 and weight decay 0.01. All ten weight buffers matched the
+previous GoAI byte for byte after seven steps. Maximum absolute error
+against the FP64 Torch control was 3.34e-16 or less.
+
 ## Mixed D-Adaptation on Apple M2 Pro, 2027-01-01
 
 Index reconstruction and offset calculations took a third of the sampled
