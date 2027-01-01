@@ -20,6 +20,10 @@ import (
 // In plain terms: an honest error estimate that uses every row for testing once,
 // for about the price of a few fits.
 //
+// Tall, well-conditioned designs can use a Cholesky solve. If the factor
+// is poorly conditioned or a row has high leverage, the method uses
+// centered Householder QR instead.
+//
 // It errors on collinear features, and when they become collinear without one of
 // the rows.
 func (m *LinearRegression) LeaveOneOut(x [][]float64, y []float64) ([]float64, error) {
@@ -31,15 +35,31 @@ func (m *LinearRegression) LeaveOneOut(x [][]float64, y []float64) ([]float64, e
 	if n < d+2 {
 		return nil, fmt.Errorf("classic: LinearRegression.LeaveOneOut needs at least %d rows for %d features, got %d", d+2, d, n)
 	}
+	if n >= 128 && d >= 2 && d <= pressMax && n >= 8*d && n <= 65536 {
+		if out := pressGram(x, y, d); out != nil {
+			return out, nil
+		}
+	}
+	return pressQR(x, y, d)
+}
+
+func pressQR(x [][]float64, y []float64, d int) ([]float64, error) {
+	n := len(x)
 	// Centering replaces the intercept, whose share of every leverage is 1/n.
 	centered := tensor.New(tensor.F64, tensor.Shape{n, d})
 	data := centered.Storage().F64()
-	for i, row := range x {
-		copy(data[i*d:], row)
-	}
-	centerColumns(data, d)
+	centerDesign(data, x, d)
 	residual := append([]float64(nil), y...)
-	centerColumns(residual, 1)
+	for range 2 {
+		var mean float64
+		for _, v := range residual {
+			mean += v
+		}
+		mean /= float64(n)
+		for i := range residual {
+			residual[i] -= mean
+		}
+	}
 	basis, triangle, err := linalg.QR(centered)
 	if err != nil {
 		return nil, err
@@ -76,25 +96,34 @@ func (m *LinearRegression) LeaveOneOut(x [][]float64, y []float64) ([]float64, e
 	return residual, nil
 }
 
-// centerColumns subtracts the mean of each column from row-major data.
-func centerColumns(data []float64, width int) {
-	mean := make([]float64, width)
-	// The second pass removes the rounding error of the first means.
-	for range 2 {
-		clear(mean)
-		for i := 0; i < len(data); i += width {
-			for j, v := range data[i:][:width] {
-				mean[j] += v
-			}
+// Accumulate the correction for the second centering pass while
+// copying into QR storage. Preserve the order of both column sums.
+func centerDesign(data []float64, x [][]float64, d int) {
+	mean, correction := make([]float64, d), make([]float64, d)
+	first := pcaSumPrefix(mean, x)
+	for _, r := range x[first:] {
+		for j, v := range r {
+			mean[j] += v
 		}
-		for j := range mean {
-			mean[j] /= float64(len(data) / width)
+	}
+	for j := range mean {
+		mean[j] /= float64(len(x))
+	}
+	for i, r := range x {
+		dst := data[i*d:][:d]
+		for j, v := range r[:d] {
+			u := v - mean[j]
+			dst[j] = u
+			correction[j] += u
 		}
-		for i := 0; i < len(data); i += width {
-			row := data[i:][:width]
-			for j, m := range mean {
-				row[j] -= m
-			}
+	}
+	for j := range correction {
+		correction[j] /= float64(len(x))
+	}
+	for i := range x {
+		dst := data[i*d:][:d]
+		for j, v := range correction {
+			dst[j] -= v
 		}
 	}
 }

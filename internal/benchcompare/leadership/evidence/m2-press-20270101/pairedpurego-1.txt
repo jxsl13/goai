@@ -1,0 +1,160 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   57037	      2919 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	    5503	     39336 ns/op	   53136 B/op	      16 allocs/op
+BenchmarkPRESS/medium       	     192	    883499 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/tall         	      60	   3203569 ns/op	 2528560 B/op	      18 allocs/op
+BenchmarkPRESS/wide         	      20	   7897488 ns/op	 2652912 B/op	      18 allocs/op
+BenchmarkPRESS/odd          	      81	   2332940 ns/op	 1939632 B/op	      18 allocs/op
+BenchmarkPRESS/large        	       7	  21660417 ns/op	13726320 B/op	      18 allocs/op
+BenchmarkPRESS/offset       	     222	    745887 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/correlated   	     218	    756499 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/leverage     	     229	    726755 ns/op	  636208 B/op	      18 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   65883	      2780 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	   15111	     11251 ns/op	    3748 B/op	       8 allocs/op
+BenchmarkPRESS/medium       	    1292	    133421 ns/op	   14212 B/op	       8 allocs/op
+BenchmarkPRESS/tall         	     328	    530766 ns/op	   38788 B/op	       8 allocs/op
+BenchmarkPRESS/wide         	      67	   2488388 ns/op	  103076 B/op	       8 allocs/op
+BenchmarkPRESS/odd          	     272	    596583 ns/op	   30436 B/op	       8 allocs/op
+BenchmarkPRESS/large        	      19	   8378629 ns/op	  109732 B/op	       8 allocs/op
+BenchmarkPRESS/offset       	     213	    816810 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/correlated   	     207	    795367 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/leverage     	     199	    848570 ns/op	  650580 B/op	      27 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   64486	      2724 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	   15304	     11057 ns/op	    3748 B/op	       8 allocs/op
+BenchmarkPRESS/medium       	    1282	    139290 ns/op	   14212 B/op	       8 allocs/op
+BenchmarkPRESS/tall         	     330	    511210 ns/op	   38788 B/op	       8 allocs/op
+BenchmarkPRESS/wide         	      68	   2494437 ns/op	  103076 B/op	       8 allocs/op
+BenchmarkPRESS/odd          	     289	    580741 ns/op	   30436 B/op	       8 allocs/op
+BenchmarkPRESS/large        	      19	   8245493 ns/op	  109732 B/op	       8 allocs/op
+BenchmarkPRESS/offset       	     202	    801622 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/correlated   	     201	    809200 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/leverage     	     206	    812973 ns/op	  650580 B/op	      27 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   54921	      3372 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	    4924	     35483 ns/op	   53136 B/op	      16 allocs/op
+BenchmarkPRESS/medium       	     236	    711278 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/tall         	      64	   2596484 ns/op	 2528560 B/op	      18 allocs/op
+BenchmarkPRESS/wide         	      28	   5892068 ns/op	 2652912 B/op	      18 allocs/op
+BenchmarkPRESS/odd          	      93	   1874946 ns/op	 1939632 B/op	      18 allocs/op
+BenchmarkPRESS/large        	       8	  19201240 ns/op	13726320 B/op	      18 allocs/op
+BenchmarkPRESS/offset       	     274	    606029 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/correlated   	     267	    622745 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/leverage     	     272	    615675 ns/op	  636208 B/op	      18 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   60433	      2756 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	    5893	     29775 ns/op	   53136 B/op	      16 allocs/op
+BenchmarkPRESS/medium       	     270	    622674 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/tall         	      68	   2635658 ns/op	 2528560 B/op	      18 allocs/op
+BenchmarkPRESS/wide         	      27	   6015860 ns/op	 2652912 B/op	      18 allocs/op
+BenchmarkPRESS/odd          	      92	   1895688 ns/op	 1939632 B/op	      18 allocs/op
+BenchmarkPRESS/large        	       8	  19508578 ns/op	13726320 B/op	      18 allocs/op
+BenchmarkPRESS/offset       	     271	    612886 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/correlated   	     273	    614413 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/leverage     	     273	    614916 ns/op	  636208 B/op	      18 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   68560	      2433 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	   16572	     10148 ns/op	    3748 B/op	       8 allocs/op
+BenchmarkPRESS/medium       	    1317	    128194 ns/op	   14212 B/op	       8 allocs/op
+BenchmarkPRESS/tall         	     331	    500215 ns/op	   38788 B/op	       8 allocs/op
+BenchmarkPRESS/wide         	      69	   2410540 ns/op	  103076 B/op	       8 allocs/op
+BenchmarkPRESS/odd          	     297	    564543 ns/op	   30436 B/op	       8 allocs/op
+BenchmarkPRESS/large        	      20	   7947042 ns/op	  109732 B/op	       8 allocs/op
+BenchmarkPRESS/offset       	     250	    665624 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/correlated   	     253	    664458 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/leverage     	     234	    716399 ns/op	  650580 B/op	      27 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   70245	      2385 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	   16806	      9992 ns/op	    3748 B/op	       8 allocs/op
+BenchmarkPRESS/medium       	    1335	    126415 ns/op	   14212 B/op	       8 allocs/op
+BenchmarkPRESS/tall         	     337	    496730 ns/op	   38788 B/op	       8 allocs/op
+BenchmarkPRESS/wide         	      69	   2409009 ns/op	  103076 B/op	       8 allocs/op
+BenchmarkPRESS/odd          	     294	    567002 ns/op	   30436 B/op	       8 allocs/op
+BenchmarkPRESS/large        	      20	   7997712 ns/op	  109732 B/op	       8 allocs/op
+BenchmarkPRESS/offset       	     252	    663982 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/correlated   	     254	    661088 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/leverage     	     237	    707801 ns/op	  650580 B/op	      27 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   61287	      2716 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	    5971	     28990 ns/op	   53136 B/op	      16 allocs/op
+BenchmarkPRESS/medium       	     277	    605511 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/tall         	      69	   2465114 ns/op	 2528560 B/op	      18 allocs/op
+BenchmarkPRESS/wide         	      28	   5882463 ns/op	 2652912 B/op	      18 allocs/op
+BenchmarkPRESS/odd          	      93	   1864883 ns/op	 1939632 B/op	      18 allocs/op
+BenchmarkPRESS/large        	       8	  18991531 ns/op	13726320 B/op	      18 allocs/op
+BenchmarkPRESS/offset       	     276	    602304 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/correlated   	     279	    598796 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/leverage     	     279	    601608 ns/op	  636208 B/op	      18 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   61612	      2704 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	    6007	     28526 ns/op	   53136 B/op	      16 allocs/op
+BenchmarkPRESS/medium       	     277	    605764 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/tall         	      69	   2465338 ns/op	 2528560 B/op	      18 allocs/op
+BenchmarkPRESS/wide         	      27	   5889142 ns/op	 2652912 B/op	      18 allocs/op
+BenchmarkPRESS/odd          	      93	   1881790 ns/op	 1939632 B/op	      18 allocs/op
+BenchmarkPRESS/large        	       8	  19023427 ns/op	13726320 B/op	      18 allocs/op
+BenchmarkPRESS/offset       	     273	    606630 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/correlated   	     279	    599102 ns/op	  636208 B/op	      18 allocs/op
+BenchmarkPRESS/leverage     	     279	    600468 ns/op	  636208 B/op	      18 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkPRESS/tiny         	   70536	      2381 ns/op	    3744 B/op	      14 allocs/op
+BenchmarkPRESS/small        	   16828	      9991 ns/op	    3748 B/op	       8 allocs/op
+BenchmarkPRESS/medium       	    1336	    126397 ns/op	   14212 B/op	       8 allocs/op
+BenchmarkPRESS/tall         	     338	    496153 ns/op	   38788 B/op	       8 allocs/op
+BenchmarkPRESS/wide         	      69	   2407511 ns/op	  103076 B/op	       8 allocs/op
+BenchmarkPRESS/odd          	     296	    566308 ns/op	   30436 B/op	       8 allocs/op
+BenchmarkPRESS/large        	      20	   7977717 ns/op	  109732 B/op	       8 allocs/op
+BenchmarkPRESS/offset       	     252	    665539 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/correlated   	     253	    663865 ns/op	  650400 B/op	      25 allocs/op
+BenchmarkPRESS/leverage     	     235	    723613 ns/op	  650580 B/op	      27 allocs/op
+PASS
