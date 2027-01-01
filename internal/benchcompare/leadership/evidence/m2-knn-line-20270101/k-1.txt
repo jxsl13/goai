@@ -1,0 +1,144 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNLine/one/Fit     	     345	    385452 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/one/Predict 	    2436	     57253 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/line/Fit    	     366	    389502 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/line/Predict         	    1096	    131568 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/lineL1/Fit           	     368	    389463 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/lineL1/Predict       	     876	    165413 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkKNNLine/ordered/Fit          	     405	    354869 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/ordered/Predict      	     386	    373343 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkKNNLine/ties/Fit             	     718	    198056 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/ties/Predict         	      66	   2165564 ns/op	    8312 B/op	       3 allocs/op
+BenchmarkKNNLine/sixty/Fit            	     369	    388436 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/sixty/Predict        	      57	   2455584 ns/op	    8329 B/op	       3 allocs/op
+BenchmarkKNNLine/hundred/Fit          	      49	   2959258 ns/op	  573608 B/op	    4105 allocs/op
+BenchmarkKNNLine/hundred/Predict      	      43	   3238438 ns/op	    4260 B/op	       3 allocs/op
+BenchmarkKNNLine/wideVote/Fit         	   14296	     10067 ns/op	   33016 B/op	       6 allocs/op
+BenchmarkKNNLine/wideVote/Predict     	      27	   4792015 ns/op	    3580 B/op	       3 allocs/op
+BenchmarkKNNLine/small/Fit            	   19576	      7335 ns/op	    4648 B/op	      41 allocs/op
+BenchmarkKNNLine/small/Predict        	    1320	    108924 ns/op	    4208 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNLine/one/Fit     	     536	    256751 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/one/Predict 	    2948	     50843 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/line/Fit    	     568	    245189 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/line/Predict         	    1881	     77830 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/lineL1/Fit           	     610	    231084 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/lineL1/Predict       	    1626	     90680 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/ordered/Fit          	     764	    187533 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/ordered/Predict      	    1970	     72694 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/ties/Fit             	     915	    157075 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/ties/Predict         	    1908	     77495 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/sixty/Fit            	     600	    235012 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/sixty/Predict        	     678	    212940 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkKNNLine/hundred/Fit          	     612	    233168 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/hundred/Predict      	    1045	    138352 ns/op	    4208 B/op	       3 allocs/op
+BenchmarkKNNLine/wideVote/Fit         	    3352	     39378 ns/op	  108120 B/op	       9 allocs/op
+BenchmarkKNNLine/wideVote/Predict     	    1873	     76895 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkKNNLine/small/Fit            	   98702	      1444 ns/op	    3648 B/op	       9 allocs/op
+BenchmarkKNNLine/small/Predict        	    4963	     28486 ns/op	    4208 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNLine/one/Fit     	     554	    263037 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/one/Predict 	    2810	     52183 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/line/Fit    	     552	    257803 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/line/Predict         	    1918	     76596 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/lineL1/Fit           	     592	    239522 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/lineL1/Predict       	    1624	     90982 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/ordered/Fit          	     750	    190192 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/ordered/Predict      	    1860	     77289 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/ties/Fit             	     892	    158860 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/ties/Predict         	    1912	     77654 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/sixty/Fit            	     586	    240436 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/sixty/Predict        	     670	    215296 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkKNNLine/hundred/Fit          	     594	    241342 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/hundred/Predict      	    1046	    137804 ns/op	    4208 B/op	       3 allocs/op
+BenchmarkKNNLine/wideVote/Fit         	    3378	     39449 ns/op	  108120 B/op	       9 allocs/op
+BenchmarkKNNLine/wideVote/Predict     	    1869	     77234 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkKNNLine/small/Fit            	   99919	      1427 ns/op	    3648 B/op	       9 allocs/op
+BenchmarkKNNLine/small/Predict        	    4935	     28920 ns/op	    4208 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNLine/one/Fit     	     345	    407834 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/one/Predict 	    2451	     56696 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/line/Fit    	     368	    390392 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/line/Predict         	    1094	    132412 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/lineL1/Fit           	     367	    392193 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/lineL1/Predict       	     866	    167144 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkKNNLine/ordered/Fit          	     404	    355360 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/ordered/Predict      	     385	    374519 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkKNNLine/ties/Fit             	     734	    196947 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/ties/Predict         	      66	   2167165 ns/op	    8312 B/op	       3 allocs/op
+BenchmarkKNNLine/sixty/Fit            	     364	    392118 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/sixty/Predict        	      57	   2469272 ns/op	    8329 B/op	       3 allocs/op
+BenchmarkKNNLine/hundred/Fit          	      49	   2961325 ns/op	  573608 B/op	    4105 allocs/op
+BenchmarkKNNLine/hundred/Predict      	      43	   3248102 ns/op	    4260 B/op	       3 allocs/op
+BenchmarkKNNLine/wideVote/Fit         	   14190	     10125 ns/op	   33016 B/op	       6 allocs/op
+BenchmarkKNNLine/wideVote/Predict     	      28	   4804430 ns/op	    3493 B/op	       3 allocs/op
+BenchmarkKNNLine/small/Fit            	   19668	      7299 ns/op	    4648 B/op	      41 allocs/op
+BenchmarkKNNLine/small/Predict        	    1320	    106635 ns/op	    4208 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNLine/one/Fit     	     384	    374915 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/one/Predict 	    2604	     54279 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/line/Fit    	     384	    375099 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/line/Predict         	    1149	    125698 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/lineL1/Fit           	     384	    374070 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/lineL1/Predict       	     903	    160392 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkKNNLine/ordered/Fit          	     432	    335327 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/ordered/Predict      	     404	    356551 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkKNNLine/ties/Fit             	     769	    193306 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/ties/Predict         	      64	   2078457 ns/op	    8312 B/op	       3 allocs/op
+BenchmarkKNNLine/sixty/Fit            	     384	    372750 ns/op	  411952 B/op	       9 allocs/op
+BenchmarkKNNLine/sixty/Predict        	      60	   2346655 ns/op	    8328 B/op	       3 allocs/op
+BenchmarkKNNLine/hundred/Fit          	      51	   2829409 ns/op	  573608 B/op	    4105 allocs/op
+BenchmarkKNNLine/hundred/Predict      	      44	   3105488 ns/op	    4258 B/op	       3 allocs/op
+BenchmarkKNNLine/wideVote/Fit         	   14821	      9707 ns/op	   33016 B/op	       6 allocs/op
+BenchmarkKNNLine/wideVote/Predict     	      30	   4627175 ns/op	    3336 B/op	       3 allocs/op
+BenchmarkKNNLine/small/Fit            	   20533	      6995 ns/op	    4648 B/op	      41 allocs/op
+BenchmarkKNNLine/small/Predict        	    1375	    104323 ns/op	    4208 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNLine/one/Fit     	     564	    253753 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/one/Predict 	    3002	     49635 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/line/Fit    	     568	    242417 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/line/Predict         	    1891	     78112 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/lineL1/Fit           	     602	    236657 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/lineL1/Predict       	    1560	     91102 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/ordered/Fit          	     757	    187852 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/ordered/Predict      	    1962	     72992 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/ties/Fit             	     906	    157302 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/ties/Predict         	    1906	     77906 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkKNNLine/sixty/Fit            	     589	    241755 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/sixty/Predict        	     678	    213514 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkKNNLine/hundred/Fit          	     597	    233867 ns/op	  434496 B/op	       9 allocs/op
+BenchmarkKNNLine/hundred/Predict      	    1044	    138516 ns/op	    4208 B/op	       3 allocs/op
+BenchmarkKNNLine/wideVote/Fit         	    3398	     38739 ns/op	  108120 B/op	       9 allocs/op
+BenchmarkKNNLine/wideVote/Predict     	    1870	     76970 ns/op	    1136 B/op	       3 allocs/op
+BenchmarkKNNLine/small/Fit            	  100542	      1411 ns/op	    3648 B/op	       9 allocs/op
+BenchmarkKNNLine/small/Predict        	    5064	     27602 ns/op	    4208 B/op	       3 allocs/op
+PASS

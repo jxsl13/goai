@@ -39,15 +39,16 @@ def fit_time(build, rounds):
 
 
 def compare(args, directory):
+    suite = "KNNLine" if args.line else "KNNWorkload"
     env = dict(os.environ, GOAI_KNN_WORKLOAD_DIR=str(directory), GOMAXPROCS=str(args.workers))
-    subprocess.run([args.binary, "-test.run=^TestExportKNNWorkloads$"], env=env,
+    subprocess.run([args.binary, f"-test.run=^TestExport{suite}s$"], env=env,
                    stdout=subprocess.DEVNULL, check=True)
     ops = "(Predict|Fit)" if args.include_fit else "Predict"
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", f"-test.bench=^BenchmarkKNNWorkload$/.*/^{ops}$",
+        [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{suite}$/.*/^{ops}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], env=env, text=True)
     times = {}
-    for name, op, ns in re.findall(r"^BenchmarkKNNWorkload/(\w+)/(Predict|Fit)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", raw, re.M):
+    for name, op, ns in re.findall(rf"^Benchmark{suite}/(\w+)/(Predict|Fit)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", raw, re.M):
         times.setdefault((name, op), []).append(float(ns))
     writer = csv.writer(sys.stdout, lineterminator="\n")
     header = ["case", "n", "d", "queries", "k", "p", "workers", "go_ns", "scipy_ns", "sklearn_auto_ns"]
@@ -96,6 +97,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--line", action="store_true", help="compare single-feature search")
     parser.add_argument("--include-fit", action="store_true", help="also measure classifier and index construction")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
