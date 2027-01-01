@@ -1,0 +1,165 @@
+pre
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4189	     97266 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    3638	    107709 ns/op	    8329 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     35406 ns/op	    8439 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     40546 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   17844	     23586 ns/op	    8598 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4225	     99891 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    3842	    100135 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38606 ns/op	    8444 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	    9878	     41800 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   18169	     23323 ns/op	    8561 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    3992	    105112 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    3984	    113958 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	    9926	     41786 ns/op	    8443 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	    9950	     44496 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19992	     21015 ns/op	    8532 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4215	     90021 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4371	     97479 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     37503 ns/op	    8438 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     41837 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19521	     21705 ns/op	    8539 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4809	     87100 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4458	     94075 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38820 ns/op	    8433 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     46306 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19507	     22121 ns/op	    8540 B/op	       4 allocs/op
+PASS
+pre
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4512	     90289 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4273	     97226 ns/op	    8329 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     36537 ns/op	    8440 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     42011 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   20270	     20850 ns/op	    8536 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4718	     86597 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4479	     94070 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38739 ns/op	    8435 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     41917 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   18757	     23598 ns/op	    8549 B/op	       4 allocs/op
+PASS
+pre
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    3832	    100359 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    3652	    108309 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     37136 ns/op	    8437 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     42280 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19869	     20943 ns/op	    8542 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4700	     89236 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4290	     94380 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38458 ns/op	    8435 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     41782 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19347	     21661 ns/op	    8540 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4956	     86451 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4575	     93525 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38529 ns/op	    8437 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     42077 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19054	     22065 ns/op	    8549 B/op	       4 allocs/op
+PASS
+pre
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4371	     90508 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4180	     98620 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     37111 ns/op	    8442 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     42099 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   20272	     20711 ns/op	    8530 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4048	     89496 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4453	     93707 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38787 ns/op	    8435 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	    9758	     42333 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   18868	     22207 ns/op	    8549 B/op	       4 allocs/op
+PASS
+pre
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4808	     87203 ns/op	    8329 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4460	     94150 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     38108 ns/op	    8436 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     41692 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   19477	     21546 ns/op	    8528 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    4497	     86341 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4506	     92859 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     37545 ns/op	    8439 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     43833 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   17470	     24023 ns/op	    8566 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/distinct/forest-12         	    2391	    160463 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/forestReg-12      	    4194	    134443 ns/op	    8328 B/op	       5 allocs/op
+BenchmarkQueryReuse/distinct/gmm-12            	   10000	     41012 ns/op	    8449 B/op	       4 allocs/op
+BenchmarkQueryReuse/distinct/boost-12          	   10000	     69593 ns/op	    8336 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/nb-12             	   17857	     24277 ns/op	    8545 B/op	       4 allocs/op
+PASS

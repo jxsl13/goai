@@ -1,0 +1,160 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 2374098	        75.90 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 2245830	        80.16 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 1615080	       112.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	  687919	       260.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	  369637	       486.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	  163126	      1097 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 1610952	       119.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  301828	       754.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	  353419	       505.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	  513148	       349.4 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 4151430	        43.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 4913115	        36.67 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 3860703	        45.60 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	 1482788	       121.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	 4754839	        37.94 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	 2309769	        77.76 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 2653209	        64.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  220281	       839.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	 1574289	       116.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	 1619587	       110.1 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 4162654	        43.18 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 4855240	        36.74 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 4010188	        45.57 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	 1448490	       127.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	 4353552	        42.85 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	 1999515	        91.45 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 2503531	        71.31 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  184280	       969.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	 1353494	       129.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	 1711718	       105.2 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 2352990	        76.45 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 2317687	        77.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 1660980	       108.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	  761689	       250.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	  377658	       473.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	  167289	      1076 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 1639489	       109.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  296137	       578.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	  363559	       476.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	  536558	       334.8 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 2383899	        75.44 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 2348288	        76.85 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 1659350	       108.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	  761085	       245.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	  380595	       473.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	  168963	      1062 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 1638177	       109.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  306174	       571.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	  380264	       473.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	  537412	       335.0 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 4345560	        41.42 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 5136729	        35.37 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 3971485	        44.84 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	 1498090	       120.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	 4871640	        36.97 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	 2370164	        76.74 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 2925986	        60.99 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  223504	       813.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	 1619216	       111.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	 1709715	       105.3 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 4280508	        42.42 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 4952157	        35.85 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 4001826	        45.01 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	 1498687	       120.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	 4866535	        36.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	 2372646	        75.80 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 3026538	        59.48 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  220916	       814.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	 1622242	       111.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	 1711077	       105.3 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 2386990	        75.38 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 2348493	        76.63 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 1660176	       108.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	  704156	       251.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	  379916	       472.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	  199584	       901.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 1637167	       109.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  306147	       579.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	  381328	       472.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	  527433	       344.5 ns/op	       0 B/op	       0 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 2321289	        78.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 2309883	        79.01 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 1602783	       111.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	  756633	       251.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	  376352	       583.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	   91144	      1933 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 1385288	       122.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  281682	       597.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	  365358	       492.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	  515457	       351.1 ns/op	       0 B/op	       0 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryDetection/one         	 4266454	        42.16 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/few         	 5073279	        35.54 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/mixed       	 3999784	        46.47 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/wide        	 1285478	       142.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/constant    	 2991859	        50.49 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/sparse      	 1912726	        85.81 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffled    	 2902251	        61.27 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/shuffledSparse         	  226042	       874.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/varying                	 1504086	       117.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkQueryDetection/distinct               	 1597827	       110.4 ns/op	       0 B/op	       0 allocs/op
+PASS
