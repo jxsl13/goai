@@ -1,0 +1,120 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    14           9189762 ns/op         7674997 B/op        482 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    13           9602971 ns/op         7705720 B/op        507 allocs/op
+BenchmarkSparseBoost/topics/reg-12                     6          23777180 ns/op        26950613 B/op        513 allocs/op
+BenchmarkSparseBoost/topics/cls-12                     6          23522903 ns/op        26982602 B/op        507 allocs/op
+BenchmarkSparseBoost/wide/reg-12                       3          44110972 ns/op        51286232 B/op        513 allocs/op
+BenchmarkSparseBoost/wide/cls-12                       3          46884417 ns/op        51301149 B/op        493 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                  6          21316694 ns/op        13511066 B/op        958 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                  6          20826611 ns/op        13522680 B/op        855 allocs/op
+BenchmarkSparseBoost/sample/reg-12                     7          18467077 ns/op        10345436 B/op        491 allocs/op
+BenchmarkSparseBoost/sample/cls-12                     7          18396911 ns/op        10361160 B/op        486 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     20           7033027 ns/op         1208349 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     19           7096785 ns/op         1225205 B/op        318 allocs/op
+BenchmarkSparseBoost/control/reg-12                   31           4662327 ns/op         1792945 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   30           4843592 ns/op         1800949 B/op        459 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    24           5688892 ns/op         1711255 B/op        235 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    25           5732667 ns/op         1671382 B/op        246 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    16           8086648 ns/op         2154767 B/op        234 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    20           6815935 ns/op         2110625 B/op        243 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      36           3984181 ns/op          875749 B/op        229 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      32           4435971 ns/op          947640 B/op        232 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 27           5105225 ns/op          864364 B/op        423 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 14           9601729 ns/op          952163 B/op        387 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    38           3722583 ns/op          924497 B/op        233 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    40           3542306 ns/op          955361 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     19           6987300 ns/op         1208366 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     20           7004419 ns/op         1225212 B/op        318 allocs/op
+BenchmarkSparseBoost/control/reg-12                   34           4150797 ns/op         1792982 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   32           4349147 ns/op         1800941 B/op        459 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    24           5772219 ns/op         1640750 B/op        234 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    24           5832012 ns/op         1703649 B/op        246 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    16           8093089 ns/op         2129175 B/op        234 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    20           6850621 ns/op         2110742 B/op        243 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      36           3965286 ns/op          857824 B/op        229 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      32           4370719 ns/op          949750 B/op        232 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 27           5119941 ns/op          898870 B/op        423 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 14           9698071 ns/op         1039660 B/op        389 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    38           3757348 ns/op          968045 B/op        234 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    40           3550992 ns/op          919408 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     20           6991348 ns/op         1208352 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     20           6959540 ns/op         1225206 B/op        318 allocs/op
+BenchmarkSparseBoost/control/reg-12                   33           4150154 ns/op         1792967 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   32           4393014 ns/op         1800939 B/op        459 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    14           9229321 ns/op         7675053 B/op        482 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    14           9635911 ns/op         7705805 B/op        509 allocs/op
+BenchmarkSparseBoost/topics/reg-12                     6          23858736 ns/op        26950674 B/op        513 allocs/op
+BenchmarkSparseBoost/topics/cls-12                     6          23657264 ns/op        26982672 B/op        508 allocs/op
+BenchmarkSparseBoost/wide/reg-12                       3          43849542 ns/op        51286120 B/op        512 allocs/op
+BenchmarkSparseBoost/wide/cls-12                       3          46916472 ns/op        51301181 B/op        493 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                  6          20962694 ns/op        13511026 B/op        957 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                  6          20815583 ns/op        13522626 B/op        854 allocs/op
+BenchmarkSparseBoost/sample/reg-12                     7          18413161 ns/op        10345416 B/op        490 allocs/op
+BenchmarkSparseBoost/sample/cls-12                     7          18512030 ns/op        10361112 B/op        485 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     20           6964010 ns/op         1208367 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     20           7038596 ns/op         1225219 B/op        318 allocs/op
+BenchmarkSparseBoost/control/reg-12                   32           4358950 ns/op         1792940 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   31           4611722 ns/op         1800954 B/op        459 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    15           9283228 ns/op         7674144 B/op        481 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    14           9781461 ns/op         7705779 B/op        508 allocs/op
+BenchmarkSparseBoost/topics/reg-12                     5          24062667 ns/op        26950593 B/op        512 allocs/op
+BenchmarkSparseBoost/topics/cls-12                     6          23461576 ns/op        26982605 B/op        507 allocs/op
+BenchmarkSparseBoost/wide/reg-12                       3          44036597 ns/op        51286120 B/op        512 allocs/op
+BenchmarkSparseBoost/wide/cls-12                       3          46788458 ns/op        51301138 B/op        493 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                  6          21072986 ns/op        13510973 B/op        957 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                  6          20552611 ns/op        13522581 B/op        854 allocs/op
+BenchmarkSparseBoost/sample/reg-12                     7          18416702 ns/op        10345390 B/op        491 allocs/op
+BenchmarkSparseBoost/sample/cls-12                     7          18535440 ns/op        10361256 B/op        487 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     20           6988933 ns/op         1208354 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     19           7002107 ns/op         1225197 B/op        318 allocs/op
+BenchmarkSparseBoost/control/reg-12                   33           4415790 ns/op         1792952 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   31           4655382 ns/op         1800938 B/op        459 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    24           5705113 ns/op         1594265 B/op        233 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    25           5761245 ns/op         1653607 B/op        246 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    16           8100112 ns/op         2160065 B/op        234 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    20           6832471 ns/op         2110721 B/op        243 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      36           3975127 ns/op          863799 B/op        229 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      32           4427294 ns/op          927483 B/op        232 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 26           5124970 ns/op          905894 B/op        423 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 14           9617134 ns/op          936813 B/op        387 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    38           3731931 ns/op          937963 B/op        233 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    40           3532255 ns/op          917721 B/op        232 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     20           6940677 ns/op         1208348 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     20           6957229 ns/op         1225204 B/op        318 allocs/op
+BenchmarkSparseBoost/control/reg-12                   34           4109477 ns/op         1792941 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   32           4334436 ns/op         1800930 B/op        459 allocs/op
+PASS
