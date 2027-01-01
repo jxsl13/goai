@@ -160,3 +160,31 @@ func ExampleQMatMulF32GroupInto() {
 	fmt.Println(gguf.QMatMulF32GroupInto([][]float32{make([]float32, 1)}, x, weights))
 	// Output: false
 }
+
+func ExampleQMatMulDecodeRows() {
+	const n, k = 1, 256
+	input := tensor.New(tensor.F32, tensor.Shape{2, k})
+	weights, err := gguf.Quantize(tensor.New(tensor.F32, tensor.Shape{n, k}), gguf.Q4_K)
+	if err != nil {
+		panic(err)
+	}
+	if y, ok := gguf.QMatMulDecodeRows(input, weights, gguf.Q4_K, n, k); ok {
+		fmt.Println(y.Storage().F32())
+		return
+	}
+	// Preserve decode arithmetic on platforms without a matching kernel.
+	var result []float32
+	for i := range input.Shape()[0] {
+		row, err := input.Slice(0, i, i+1)
+		if err != nil {
+			panic(err)
+		}
+		y, err := gguf.QMatMul(row, weights, gguf.Q4_K, n, k)
+		if err != nil {
+			panic(err)
+		}
+		result = append(result, y.Storage().F32()...)
+	}
+	fmt.Println(result)
+	// Output: [0 0]
+}

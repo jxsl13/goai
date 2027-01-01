@@ -7894,3 +7894,107 @@ The scheduling decision depends on which prompts reach the
 queue together. It cannot interrupt a pass already submitted
 to Metal. These results cover mixed cold bursts and do not
 predict a speedup for a lone request.
+
+## Qwen3.5 CPU projections
+
+This comparison covers the ordinary ARM64 CPU backend. CPUQ8K,
+Metal and custom backends keep their previous dispatch. In the
+Go benchmark binary register CPU and the reference backend only.
+The optional CPUQ8K backend can otherwise change the default
+projection selection.
+
+### Preserve single-token arithmetic
+
+On Qwen3.5 2B Q4_K_M a single run at 32 prompt tokens took
+1307 ms on the parent. Allowing unrestricted matrix batching
+took 147 ms but failed both dense and routed multi-token
+verification. Running separate token projections concurrently
+took 673 ms. A Go SIMD trial with four input rows and the
+original reduction order took 577 ms. These individual readings
+guided the kernel selection. Use the repeated measurements
+below for the end-to-end comparison.
+
+For eligible Q4_K, Q5_K and Q6_K projections, decode one weight
+row into worker scratch and share it across the prompt. The
+ARM64 kernel keeps four independent FP32 accumulation chains
+for each of four input rows. In Q6_K blocks, visit the even
+16-feature bands before the odd bands in each half. Reduce each
+256-feature subtotal in FP32 before adding to the ordered FP64
+row sum. Repeat the last valid row to fill a partial tile and
+store only valid results. In the initial screen two inputs took
+79 ms versus 67 ms on the parent, so Qwen uses the batch path
+from four rows through the existing 32-row limit.
+
+The dense Q4_K gate and up matrices use the same dot order as
+the paired single-row implementation. Use the CPU activation
+kernel only for widths divisible by eight. Fall back to the
+original row path for unsupported layouts, nonfinite projection
+results, recording and backend overrides.
+
+### CPU timing protocol
+
+Compare with `471972028` using Go 1.27.5 on M2 Pro, cgo and SIMD
+enabled and 12 logical CPUs. Use the same Qwen3.5 2B Q4_K_M
+file for llama.cpp build 10566 with eight CPU threads and GPU
+offload disabled. Repeat the [monitored comparison](nvidia-models.md#short-cpu-comparison)
+twice with identical input IDs, warming each process with three
+tokens. Report median milliseconds to one greedy token over
+four processes. GoAI creates fresh state inside generation.
+llama.cpp clears its context before timing.
+
+| Input | Parent | Revision | llama.cpp | Parent / revision |
+| --- | --- | --- | --- | --- |
+| 2 | 68.5 | 67.5 | 26 | 1.01× |
+| 3 | 96.5 | 96.5 | 34 | 1.00× |
+| 4 | 125.5 | 82 | 34 | 1.53× |
+| 8 | 241 | 122 | 53.5 | 1.98× |
+| 16 | 467.5 | 206.5 | 99 | 2.26× |
+| 31 | 863.5 | 383 | 176 | 2.25× |
+| 32 | 880.5 | 385 | 171 | 2.29× |
+| 33 | 915.5 | 413.5 | 189 | 2.21× |
+| 64 | 1750.5 | 759.5 | 345 | 2.30× |
+| 128 | 3567.5 | 1526.5 | 684 | 2.34× |
+
+Both GoAI revisions and llama.cpp selected the same token at each length. llama.cpp
+still led at every tested length. The 2- and 3-token controls
+kept the original GoAI path.
+
+### Additional CPU controls
+
+Repeat with four lengths in parent, revision, revision, parent
+order. Use the 2B file with cgo and SIMD disabled and the 9B
+Q4_K_M file with cgo and SIMD enabled. Both processes per build
+agreed on all greedy IDs. Mean milliseconds follow.
+
+| Input | 2B parent | 2B revised | 9B parent | 9B revised |
+| --- | --- | --- | --- | --- |
+| 4 | 128.5 | 89 | 455.5 | 342.5 |
+| 8 | 248.5 | 135.5 | 888 | 542.5 |
+| 32 | 930.5 | 451 | 3490 | 1834 |
+| 64 | 1854 | 885.5 | 6975 | 3734.5 |
+
+For 2048 outputs and 2048 features, compare one batch with 32
+individual calls to `QMatMul` in the same SIMD binary. Median
+microseconds across three 250 ms measurements went from 3411
+to 1319 for Q4_K, 4275 to 1299 for Q5_K and 3195 to 1279 for
+Q6_K. These measurements include allocating the result tensors.
+The batched path uses one decoded weight row per worker and
+materializes the gate and up activations for a dense feed-forward
+block. Median process peak footprint across the four 2B SIMD
+runs was about 129 MB versus 130 MB on the parent.
+
+### Verify exact results
+
+Use token IDs `5 + (193*i) % 1900` for zero-based positions.
+Run 2, 3, 4, 5, 8, 15, 16, 17, 31, 32, 33 and 65 inputs with
+four greedy outputs each. On the 2B and 9B Q4_K_M checkpoints,
+all 96 full-vocabulary score vectors matched the parent bit
+for bit. Separately compare the key, value, convolution and
+recurrent state and all score bits after batches of 3, 4, 7,
+32 and 1 input rows against serial steps on each checkpoint.
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
+GOEXPERIMENT=simd go test ./nlp -run '^TestQwen35CPU(FFN|Checkpoint)Rows$' -count=1 -v
+GOEXPERIMENT=simd go test ./format/gguf -run 'QMatMulDecodeRows' -bench BenchmarkQMatMulDecodeRows -benchtime=250ms -count=3
+```
