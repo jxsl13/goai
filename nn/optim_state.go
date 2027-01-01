@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/jxsl13/goai/format/safetensors"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -129,7 +130,7 @@ func (w *stateWriter) buf(name string, i int, shape tensor.Shape, data []float64
 	if data == nil {
 		return
 	}
-	w.m[stateKey(name, i)] = tensor.FromFloat64(shape, append([]float64(nil), data...))
+	w.m[stateKey(name, i)] = tensor.FromFloat64(shape, data)
 }
 
 func (w *stateWriter) done() map[string]*tensor.Tensor { return w.m }
@@ -139,15 +140,18 @@ func (w *stateWriter) done() map[string]*tensor.Tensor { return w.m }
 // wrong-configuration checkpoint). It latches the first error; callers check once
 // via finish, having staged their writes so nothing is mutated before then.
 type stateReader struct {
-	src  map[string]*tensor.Tensor
-	used map[string]bool
-	err  error
+	src      map[string]*tensor.Tensor
+	used     map[string]bool
+	copies   []stateCopy
+	elements int
+	largest  int
+	err      error
 }
 
 // newStateReader validates the parameter count up front — the single most likely
 // structural mismatch after a model rebuild.
 func newStateReader(src map[string]*tensor.Tensor, nParams int) *stateReader {
-	r := &stateReader{src: src, used: make(map[string]bool, len(src))}
+	r := &stateReader{src: src, used: make(map[string]bool, len(src)), copies: make([]stateCopy, 0, len(src))}
 	got, ok := r.scalar("param_count")
 	if !ok {
 		return r
@@ -168,7 +172,7 @@ func (r *stateReader) fail(err error) {
 // scalar reads a 1-element scalar tensor.
 func (r *stateReader) scalar(name string) (float64, bool) {
 	t, ok := r.src[name]
-	if !ok {
+	if !ok || t == nil {
 		r.fail(fmt.Errorf("missing key %q", name))
 		return 0, false
 	}
@@ -180,7 +184,7 @@ func (r *stateReader) scalar(name string) (float64, bool) {
 	return t.AtF64(tensor.Unravel(0, t.Shape())...), true
 }
 
-// buf reads one per-parameter buffer into dst, requiring the recorded shape to
+// buf schedules one per-parameter copy, requiring the recorded shape to
 // match want exactly. A nil dst means "this optimizer has no such buffer" — the
 // key must then be absent, which the unknown-key sweep in finish enforces.
 func (r *stateReader) buf(name string, i int, want tensor.Shape, dst []float64) {
@@ -189,7 +193,7 @@ func (r *stateReader) buf(name string, i int, want tensor.Shape, dst []float64) 
 	}
 	k := stateKey(name, i)
 	t, ok := r.src[k]
-	if !ok {
+	if !ok || t == nil {
 		r.fail(fmt.Errorf("missing key %q (parameter %d)", k, i))
 		return
 	}
@@ -200,9 +204,25 @@ func (r *stateReader) buf(name string, i int, want tensor.Shape, dst []float64) 
 			k, t.Shape(), i, want))
 		return
 	}
-	//perfscan:ignore PS1001 per-element AtF64 in checkpoint LoadState; one-time cold path
-	for j := range dst {
-		dst[j] = t.AtF64(tensor.Unravel(j, t.Shape())...)
+	if len(dst) != t.Numel() {
+		r.fail(fmt.Errorf("key %q: optimizer buffer has %d values, need %d", k, len(dst), t.Numel()))
+		return
+	}
+	r.copies = append(r.copies, stateCopy{t, dst})
+	r.elements += len(dst)
+	r.largest = max(r.largest, len(dst))
+}
+
+type stateCopy struct {
+	src *tensor.Tensor
+	dst []float64
+}
+
+func (r *stateReader) copyRange(lo, hi int) {
+	for _, c := range r.copies[lo:hi] {
+		if len(c.dst) > 0 {
+			restoreStateBuffer(c.dst, c.src)
+		}
 	}
 }
 
@@ -223,6 +243,15 @@ func (r *stateReader) finish() error {
 		sort.Strings(extra)
 		return fmt.Errorf("unknown key(s) in optimizer state: %v "+
 			"(checkpoint was written by a different optimizer or configuration)", extra)
+	}
+	// Copy only after every key and shape has passed validation. The
+	// private optimizer buffers never alias the caller's checkpoint.
+	// A large matrix already splits across rows. When the checkpoint
+	// contains only smaller tensors, partition the independent copies.
+	if r.elements >= parStepMinElems && r.largest < parStepMinElems {
+		parallel.Rows(len(r.copies), r.copyRange)
+	} else {
+		r.copyRange(0, len(r.copies))
 	}
 	return nil
 }
@@ -246,23 +275,12 @@ func (s *SGD) State() map[string]*tensor.Tensor {
 // identical-structure requirement.
 func (s *SGD) LoadState(st map[string]*tensor.Tensor) error {
 	r := newStateReader(st, len(s.Params))
-	staged := make([][]float64, len(s.Params))
-	for i, p := range s.Params {
-		if s.vel != nil {
-			//perfscan:ignore PS2008,PS3064 alloc in SGD LoadState; checkpoint load one-time | staged rows in SGD LoadState; checkpoint one-time
-			staged[i] = make([]float64, p.Numel())
-			r.buf("vel", i, p.Shape(), staged[i])
+	if s.vel != nil {
+		for i, p := range s.Params {
+			r.buf("vel", i, p.Shape(), s.vel[i])
 		}
 	}
-	if err := r.finish(); err != nil {
-		return err
-	}
-	for i := range staged {
-		if staged[i] != nil {
-			copy(s.vel[i], staged[i])
-		}
-	}
-	return nil
+	return r.finish()
 }
 
 // --- Adam / AdamW ---
@@ -285,24 +303,14 @@ func (a *Adam) State() map[string]*tensor.Tensor {
 func (a *Adam) LoadState(st map[string]*tensor.Tensor) error {
 	r := newStateReader(st, len(a.Params))
 	t, _ := r.scalar("t")
-	m := make([][]float64, len(a.Params))
-	v := make([][]float64, len(a.Params))
 	for i, p := range a.Params {
-		//perfscan:ignore PS2008,PS3064 alloc in Adam LoadState; checkpoint one-time | row make in Adam LoadState; checkpoint one-time
-		m[i] = make([]float64, p.Numel())
-		//perfscan:ignore PS2008,PS3064 alloc in Adam LoadState; checkpoint one-time | row make in Adam LoadState; checkpoint one-time
-		v[i] = make([]float64, p.Numel())
-		r.buf("m", i, p.Shape(), m[i])
-		r.buf("v", i, p.Shape(), v[i])
+		r.buf("m", i, p.Shape(), a.m[i])
+		r.buf("v", i, p.Shape(), a.v[i])
 	}
 	if err := r.finish(); err != nil {
 		return err
 	}
 	a.t = int(t)
-	for i := range m {
-		copy(a.m[i], m[i])
-		copy(a.v[i], v[i])
-	}
 	return nil
 }
 
@@ -321,19 +329,10 @@ func (l *Lion) State() map[string]*tensor.Tensor {
 // LoadState restores Lion's momentum buffers.
 func (l *Lion) LoadState(st map[string]*tensor.Tensor) error {
 	r := newStateReader(st, len(l.Params))
-	m := make([][]float64, len(l.Params))
 	for i, p := range l.Params {
-		//perfscan:ignore PS2008,PS3064 alloc in Lion LoadState; checkpoint one-time | row make in Lion LoadState; checkpoint one-time
-		m[i] = make([]float64, p.Numel())
-		r.buf("m", i, p.Shape(), m[i])
+		r.buf("m", i, p.Shape(), l.m[i])
 	}
-	if err := r.finish(); err != nil {
-		return err
-	}
-	for i := range m {
-		copy(l.m[i], m[i])
-	}
-	return nil
+	return r.finish()
 }
 
 // --- Muon ---
@@ -352,19 +351,10 @@ func (mu *Muon) State() map[string]*tensor.Tensor {
 // LoadState restores Muon's momentum buffers.
 func (mu *Muon) LoadState(st map[string]*tensor.Tensor) error {
 	r := newStateReader(st, len(mu.Params))
-	b := make([][]float64, len(mu.Params))
 	for i, p := range mu.Params {
-		//perfscan:ignore PS2008,PS3064 alloc in Muon LoadState; checkpoint one-time | row make in Muon LoadState; checkpoint one-time
-		b[i] = make([]float64, p.Numel())
-		r.buf("buf", i, p.Shape(), b[i])
+		r.buf("buf", i, p.Shape(), mu.buf[i])
 	}
-	if err := r.finish(); err != nil {
-		return err
-	}
-	for i := range b {
-		copy(mu.buf[i], b[i])
-	}
-	return nil
+	return r.finish()
 }
 
 // --- Adafactor ---
@@ -398,46 +388,22 @@ func (a *Adafactor) State() map[string]*tensor.Tensor {
 // moment and step counter.
 func (a *Adafactor) LoadState(st map[string]*tensor.Tensor) error {
 	r := newStateReader(st, len(a.Params))
-	rr := make([][]float64, len(a.Params))
-	cc := make([][]float64, len(a.Params))
-	vv := make([][]float64, len(a.Params))
-	mm := make([][]float64, len(a.Params))
 	t, _ := r.scalar("t")
 	for i, p := range a.Params {
 		if p.Ndim() == 2 {
-			//perfscan:ignore PS2008,PS3064 alloc in Adafactor LoadState; checkpoint one-time | row make in Adafactor LoadState; checkpoint one-time
-			rr[i] = make([]float64, p.Shape()[0])
-			//perfscan:ignore PS2008,PS3064 alloc in Adafactor LoadState; checkpoint one-time | row make in Adafactor LoadState; checkpoint one-time
-			cc[i] = make([]float64, p.Shape()[1])
-			r.buf("r", i, tensor.Shape{p.Shape()[0]}, rr[i])
-			r.buf("c", i, tensor.Shape{p.Shape()[1]}, cc[i])
+			r.buf("r", i, tensor.Shape{p.Shape()[0]}, a.r[i])
+			r.buf("c", i, tensor.Shape{p.Shape()[1]}, a.c[i])
 		} else {
-			//perfscan:ignore PS2008,PS3064 alloc in Adafactor LoadState; checkpoint one-time | row make in Adafactor LoadState; checkpoint one-time
-			vv[i] = make([]float64, p.Numel())
-			r.buf("v", i, p.Shape(), vv[i])
+			r.buf("v", i, p.Shape(), a.v[i])
 		}
 		if a.m != nil {
-			//perfscan:ignore PS2008,PS3064 alloc in Adafactor LoadState; checkpoint one-time | row make in Adafactor LoadState; checkpoint one-time
-			mm[i] = make([]float64, p.Numel())
-			r.buf("m", i, p.Shape(), mm[i])
+			r.buf("m", i, p.Shape(), a.m[i])
 		}
 	}
 	if err := r.finish(); err != nil {
 		return err
 	}
 	a.t = int(t)
-	for i := range a.Params {
-		if rr[i] != nil {
-			copy(a.r[i], rr[i])
-			copy(a.c[i], cc[i])
-		}
-		if vv[i] != nil {
-			copy(a.v[i], vv[i])
-		}
-		if mm[i] != nil {
-			copy(a.m[i], mm[i])
-		}
-	}
 	return nil
 }
 
