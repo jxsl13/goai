@@ -188,3 +188,43 @@ func TestForestSparseTileReuse(t *testing.T) {
 		}
 	}
 }
+
+// Repeated bootstrap draws count toward minimum leaf size even if
+// only one distinct row represents a whole child.
+func TestForestSparseWeightedCuts(t *testing.T) {
+	x := gmmRows(64, 129)
+	y := make([]int, len(x))
+	for i, r := range x {
+		y[i] = i % 3
+		r[0] = float64(i%4) - 1
+		r[128] = float64(i%3 + 1)
+		for j := 1; j < 128; j++ {
+			if (i+j)%7 == 0 {
+				r[j] = float64(i%5) - 2
+			}
+		}
+	}
+	columns := newForestColumns(olsCSR(x))
+	for _, criterion := range []Criterion{Gini, Entropy} {
+		for _, features := range []int{12, 64, 128, 129} {
+			cfg := defaultTreeConfig(false)
+			cfg.maxFeatures, cfg.minSamplesLeaf, cfg.criterion = features, 5, criterion
+			b := columns.builder(cfg, y, 3)
+			for round := range 10 {
+				sample := make([]int, len(x))
+				for j := range sample {
+					sample[j] = (round + min(j/5, 6)*7) % len(x)
+				}
+				seed := uint64(91 + round)
+				rows, labels := new(gatherBuf).take(x, y, sample)
+				ref := cartBuilder{x: rows, yi: labels, nClasses: 3, cfg: cfg, rng: &lcg{state: seed}}
+				want := ref.buildForestTree(len(x), 129)
+				got := b.build(sample, seed)
+				if !slices.Equal(got, want) || ref.rng.state != b.rng.state {
+					t.Fatalf("round %d criterion %v features %d: changed weighted split", round, criterion, features)
+				}
+			}
+			b.release()
+		}
+	}
+}

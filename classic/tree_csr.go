@@ -185,7 +185,7 @@ func (b *cartBuilder) growSparseTree(idx []int, data, tmp []cartEntry, depth int
 			end++
 		}
 		if end >= b.cfg.minSamplesLeaf && lower-float64(end)*gainPerRow <= best.cost {
-			b.sweepSparse(rest[:end], n, totalSq, &best)
+			b.sweepSparse(rest[:end], n, totalSq, &best, nil, end)
 		}
 		if b.optimalGini(best.cost, n) {
 			break
@@ -241,30 +241,40 @@ func (b *cartBuilder) growSparseTree(idx []int, data, tmp []cartEntry, depth int
 // Sweep negative entries from the left and positive entries from the
 // right. This skips the entire zero run. A column with no missing
 // values uses one forward sweep, including the cut across zero.
-func (b *cartBuilder) sweepSparse(col []cartEntry, n int, totalSq float64, best *cartSparseSplit) {
+func (b *cartBuilder) sweepSparse(col []cartEntry, n int, totalSq float64, best *cartSparseSplit, weights []int, stored int) {
 	minLeaf := max(1, b.cfg.minSamplesLeaf)
 	for side := 0; side < 2; side++ {
 		reverse := side == 1
-		if reverse && (len(col) == n || col[len(col)-1].value < 0) {
+		if reverse && (stored == n || col[len(col)-1].value < 0) {
 			return
 		}
 		clear(b.leftCnt)
 		small, large := 0., totalSq
-		for h := 0; h < len(col) && h < n-minLeaf; h++ {
+		p := 0
+		for h := 0; h < len(col) && p < n-minLeaf; h++ {
 			i := h
 			if reverse {
 				i = len(col) - 1 - h
 			}
 			e := col[i]
-			if len(col) < n && (e.value > 0) != reverse {
+			if stored < n && (e.value > 0) != reverse {
 				break
 			}
 			c := b.yi[e.row]
 			old := b.leftCnt[c]
-			small += float64(2*old + 1)
-			large += float64(1 - 2*(b.totCnt[c]-old))
-			b.leftCnt[c]++
-			p := h + 1
+			// All copies have the same value and cannot be split. Update
+			// the integer squared counts for the whole run at once.
+			w := 1
+			if weights != nil {
+				w = weights[e.row]
+			}
+			p += w
+			if p > n-minLeaf {
+				break
+			}
+			small += float64(w) * float64(2*old+w)
+			large += float64(w) * float64(w-2*(b.totCnt[c]-old))
+			b.leftCnt[c] += w
 			if p < minLeaf {
 				continue
 			}
@@ -274,7 +284,7 @@ func (b *cartBuilder) sweepSparse(col []cartEntry, n int, totalSq float64, best 
 				if i > 0 && col[i-1].value > 0 {
 					a = col[i-1].value
 				}
-			} else if i+1 < len(col) && (len(col) == n || col[i+1].value < 0) {
+			} else if i+1 < len(col) && (stored == n || col[i+1].value < 0) {
 				z = col[i+1].value
 			}
 			if z-a <= featureThreshold {

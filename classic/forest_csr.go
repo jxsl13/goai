@@ -3,6 +3,7 @@ package classic
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"sort"
 	"sync"
@@ -184,11 +185,11 @@ func (c *forestColumns) column(f int) []cartEntry {
 
 type sparseForestBuilder struct {
 	cartBuilder
-	columns     *forestColumns
-	counts      []int
-	entries     []cartEntry
-	nodes       forestTree
-	permutation map[int]int
+	columns          *forestColumns
+	counts, position []int
+	entries          []cartEntry
+	nodes            forestTree
+	permutation      map[int]int
 }
 
 func (c *forestColumns) builder(cfg cartConfig, yi []int, classes int) *sparseForestBuilder {
@@ -200,11 +201,11 @@ func (c *forestColumns) builder(cfg cartConfig, yi []int, classes int) *sparseFo
 	sc.totCnt = grownTo(sc.totCnt, classes)
 	sc.leftCnt = grownTo(sc.leftCnt, classes)
 	sc.sortBuf = grownTo(sc.sortBuf, n)
-	clear(sc.sortBuf)
+	sc.idxBuf = grownTo(sc.idxBuf, n)
 	sc.sparseEntries = grownTo(sc.sparseEntries, n)
 	b := &sparseForestBuilder{
 		cartBuilder: cartBuilder{cfg: cfg, yi: yi, nClasses: classes, rng: &lcg{}, totCnt: sc.totCnt, leftCnt: sc.leftCnt, scratch: sc},
-		columns:     c, counts: sc.sortBuf, entries: sc.sparseEntries, nodes: sc.nodes,
+		columns:     c, counts: sc.sortBuf, position: sc.idxBuf, entries: sc.sparseEntries, nodes: sc.nodes,
 	}
 	if cfg.maxFeatures < c.d {
 		sc.featSub = grownTo(sc.featSub, cfg.maxFeatures)
@@ -234,7 +235,20 @@ func (b *sparseForestBuilder) release() {
 func (b *sparseForestBuilder) build(idx []int, seed uint64) forestTree {
 	b.rng.state = nonzero(seed)
 	b.nodes = append(b.nodes[:0], forestNode{})
-	root := b.grow(idx, 0)
+	// Compact bootstrap draws in place. Positions are one-based so
+	// zero can denote samples absent from this tree.
+	clear(b.position)
+	unique := idx[:0]
+	for _, i := range idx {
+		if b.position[i] == 0 {
+			unique = append(unique, i)
+			b.position[i] = len(unique)
+			b.counts[i] = 1
+		} else {
+			b.counts[i]++
+		}
+	}
+	root := b.grow(unique, 1, len(idx), 0)
 	b.nodes[0] = root
 	return slices.Clone(b.nodes)
 }
@@ -261,7 +275,23 @@ func (b *sparseForestBuilder) features() []int {
 			b.featPool[i] = i
 			b.featPool[v] = v
 		}
-		slices.Sort(b.featSub)
+		// The draw has no duplicates. Enumerate set bits in ascending
+		// feature order to preserve split tie breaks without sorting.
+		if d <= 4096 && len(b.featSub) >= 12 && d <= 128*len(b.featSub) {
+			var selected [64]uint64
+			for _, f := range b.featSub {
+				selected[f/64] |= 1 << uint(f%64)
+			}
+			h := 0
+			for j, word := range selected[:(d+63)/64] {
+				for ; word != 0; word &= word - 1 {
+					b.featSub[h] = 64*j + bits.TrailingZeros64(word)
+					h++
+				}
+			}
+		} else {
+			slices.Sort(b.featSub)
+		}
 		return b.featSub
 	}
 	clear(b.permutation)
@@ -282,30 +312,35 @@ func (b *sparseForestBuilder) features() []int {
 	return b.featSub
 }
 
-func (b *sparseForestBuilder) grow(idx []int, depth int) forestNode {
-	n := len(idx)
-	pred, imp := b.classifyCounts(idx)
+func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
+	clear(b.totCnt)
+	for _, i := range idx {
+		b.totCnt[b.yi[i]] += b.counts[i]
+	}
+	pred := mostVotes(b.totCnt)
+	imp := b.impurityCounts(b.totCnt, n)
 	leaf := forestNode{value: float64(pred)}
 	if b.stop(n, depth, imp) {
 		return leaf
 	}
-	for _, i := range idx {
-		b.counts[i]++
-	}
 	lower, gainPerRow, totalSq := b.sparseBounds(n, imp)
 	feat, thr, cost := -1, 0., math.Inf(1)
 	for _, f := range b.features() {
+		// A node owns a contiguous range in the unique-row permutation.
+		// Filter the sorted posting once, leaving multiplicity in counts.
 		col := b.entries[:0]
+		stored := 0
 		for _, e := range b.columns.column(f) {
-			for range b.counts[e.row] {
+			if uint(b.position[e.row]-base) < uint(len(idx)) {
 				col = append(col, e)
+				stored += b.counts[e.row]
 			}
 		}
-		if len(col) < b.cfg.minSamplesLeaf || lower-float64(len(col))*gainPerRow > cost {
+		if stored < b.cfg.minSamplesLeaf || lower-float64(stored)*gainPerRow > cost {
 			continue
 		}
 		best := cartSparseSplit{cost: cost}
-		b.sweepSparse(col, n, totalSq, &best)
+		b.sweepSparse(col, n, totalSq, &best, b.counts, stored)
 		if best.col != nil {
 			feat, thr, cost = f, best.threshold, best.cost
 			if b.optimalGini(cost, n) {
@@ -313,32 +348,38 @@ func (b *sparseForestBuilder) grow(idx []int, depth int) forestNode {
 			}
 		}
 	}
-	// Repurpose multiplicities as side flags for the chosen split.
-	// Only mark rows on the opposite side from the implicit zeros.
-	mid := 0
-	if feat >= 0 {
-		for _, e := range b.columns.column(feat) {
-			if (e.value <= thr) != (thr >= 0) && b.counts[e.row] != 0 {
-				b.counts[e.row] = -1
-			}
-		}
-		for h, i := range idx {
-			if (b.counts[i] < 0) != (thr >= 0) {
-				idx[mid], idx[h] = i, idx[mid]
-				mid++
-			}
-		}
-	}
-	for _, i := range idx {
-		b.counts[i] = 0
-	}
 	if feat < 0 {
 		return leaf
 	}
+	// Move only the stored rows on the side opposite the implicit
+	// zeros. Update both positions after each swap so other feature
+	// lists need no partitioning, even when bootstrap rows repeat.
+	mid, leftN := 0, 0
+	if thr >= 0 {
+		mid, leftN = len(idx), n
+	}
+	for _, e := range b.columns.column(feat) {
+		pos := b.position[e.row] - base
+		if uint(pos) >= uint(len(idx)) || (e.value <= thr) == (thr >= 0) {
+			continue
+		}
+		dst := mid
+		if thr >= 0 {
+			mid--
+			dst = mid
+			leftN -= b.counts[e.row]
+		} else {
+			mid++
+			leftN += b.counts[e.row]
+		}
+		idx[dst], idx[pos] = idx[pos], idx[dst]
+		b.position[idx[dst]] = base + dst
+		b.position[idx[pos]] = base + pos
+	}
 	slot := len(b.nodes)
 	b.nodes = append(b.nodes, forestNode{}, forestNode{})
-	left := b.grow(idx[:mid], depth+1)
-	right := b.grow(idx[mid:], depth+1)
+	left := b.grow(idx[:mid], base, leftN, depth+1)
+	right := b.grow(idx[mid:], base+mid, n-leftN, depth+1)
 	b.nodes[slot], b.nodes[slot+1] = left.at(slot), right.at(slot+1)
 	return forestNode{left: uint32(slot), feature: uint32(feat), value: thr}
 }
