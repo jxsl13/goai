@@ -268,6 +268,28 @@ func IRFFT2(spectrum *tensor.Tensor, width int, norm backend.FFTNorm) (*tensor.T
 	return eagerA(backend.OpIRFFT2, backend.FFT2Attrs{Width: width, Norm: norm}, spectrum)
 }
 
+// RFFT2Into writes [RFFT2] into a reusable contiguous output with zero
+// offset, matching dtype and shape [..., H, W/2+1, 2]. The CPU backend
+// writes directly and copies overlapping input before starting the FFT.
+// Other backends may allocate a temporary result.
+func RFFT2Into(out, x *tensor.Tensor, norm backend.FFTNorm) error {
+	if x == nil {
+		return fmt.Errorf("ops: RFFT2Into needs a real input")
+	}
+	return backend.ExecuteInto(backend.NewContext(), backend.OpRFFT2, []*tensor.Tensor{x}, []*tensor.Tensor{out}, backend.FFT2Attrs{Norm: norm})
+}
+
+// IRFFT2Into writes [IRFFT2] into a reusable contiguous output with zero
+// offset, matching dtype and shape [..., H, width]. The CPU backend
+// writes directly and copies overlapping input before starting the FFT.
+// Other backends may allocate a temporary result.
+func IRFFT2Into(out, spectrum *tensor.Tensor, width int, norm backend.FFTNorm) error {
+	if spectrum == nil {
+		return fmt.Errorf("ops: IRFFT2Into needs a packed spectrum")
+	}
+	return backend.ExecuteInto(backend.NewContext(), backend.OpIRFFT2, []*tensor.Tensor{spectrum}, []*tensor.Tensor{out}, backend.FFT2Attrs{Width: width, Norm: norm})
+}
+
 // Softmax applies the numerically stable softmax over the last axis.
 func Softmax(x *tensor.Tensor) (*tensor.Tensor, error) { return eager(backend.OpSoftmax, x) }
 

@@ -2,6 +2,8 @@ package realfft
 
 import (
 	"math/cmplx"
+	"slices"
+	"unsafe"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
@@ -11,20 +13,41 @@ import (
 // between the two separable passes.
 func Transform(dev tensor.Device, g Geometry, parallelize bool) *tensor.Tensor {
 	out := tensor.NewOn(dev, g.Input.Dtype(), g.Output)
+	TransformInto(out, g, parallelize)
+	return out
+}
+
+// TransformInto writes to a validated contiguous offset-zero destination.
+// The two-dimensional passes can overwrite overlapping input before
+// reading its last row, including when a later range guard falls back.
+func TransformInto(out *tensor.Tensor, g Geometry, parallelize bool) {
 	if g.Planes == 0 {
-		return out
+		return
 	}
 	x := g.Input.Contiguous()
 	switch x.Dtype() {
 	case tensor.F32:
-		if image32(g, x.Storage().F32(), out.Storage().F32(), parallelize) {
-			return out
+		dst := out.Storage().F32()[:out.Numel()]
+		src := fftInput(x.Storage().F32()[:x.Numel()], dst)
+		if !image32(g, src, dst, parallelize) {
+			transform(g, src, dst, parallelize)
 		}
-		transform(g, x.Storage().F32(), out.Storage().F32(), parallelize)
 	case tensor.F64:
-		transform(g, x.Storage().F64(), out.Storage().F64(), parallelize)
+		dst := out.Storage().F64()[:out.Numel()]
+		src := fftInput(x.Storage().F64()[:x.Numel()], dst)
+		transform(g, src, dst, parallelize)
 	}
-	return out
+}
+
+// Independently wrapped slices can alias even when their tensor
+// storage objects differ. Compare only the logical elements, including
+// the last element of each nonempty slice.
+func fftInput[T float32 | float64](src, dst []T) []T {
+	if uintptr(unsafe.Pointer(&src[0])) <= uintptr(unsafe.Pointer(&dst[len(dst)-1])) &&
+		uintptr(unsafe.Pointer(&dst[0])) <= uintptr(unsafe.Pointer(&src[len(src)-1])) {
+		return slices.Clone(src)
+	}
+	return src
 }
 
 type imagePlan struct {

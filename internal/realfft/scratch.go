@@ -2,14 +2,13 @@ package realfft
 
 import (
 	"math/bits"
-	"sync"
 	"sync/atomic"
 )
 
 // The first axis overwrites every frequency read by the second. Keep
-// at most one idle plane buffer per size class, less than 16 MiB total.
+// at most one idle plane buffer per size class, less than 32 MiB total.
 // A concurrent transform never waits for a buffer or sees a live one.
-var planeBuffers [20]atomic.Pointer[[]complex128]
+var planeBuffers [21]atomic.Pointer[[]complex128]
 
 func acquirePlane(n int) (*[]complex128, int) {
 	class := bits.Len(uint(n - 1))
@@ -29,16 +28,19 @@ func releasePlane(buf *[]complex128, class int) {
 	}
 }
 
-// Worker buffers are overwritten before use. Pool small power-of-two
-// classes across both passes so repeated images do not allocate scratch
-// per band. Larger buffers are left to the caller's lifetime.
-var workerBuffers [13]sync.Pool
+// Keep up to 16 idle buffers per size across collections, under
+// 2 MiB total. Contended transforms can allocate without waiting.
+// Each axis pass overwrites the scratch before reading it.
+var workerBuffers [13][16]atomic.Pointer[[]complex128]
 
 func acquireWorker(n int) (*[]complex128, int) {
 	class := bits.Len(uint(n - 1))
 	if class < len(workerBuffers) {
-		if buf := workerBuffers[class].Get(); buf != nil {
-			return buf.(*[]complex128), class
+		slots := &workerBuffers[class]
+		for i := range slots {
+			if buf := slots[i].Load(); buf != nil && slots[i].CompareAndSwap(buf, nil) {
+				return buf, class
+			}
 		}
 		n = 1 << class
 	}
@@ -48,6 +50,11 @@ func acquireWorker(n int) (*[]complex128, int) {
 
 func releaseWorker(buf *[]complex128, class int) {
 	if class < len(workerBuffers) {
-		workerBuffers[class].Put(buf)
+		slots := &workerBuffers[class]
+		for i := range slots {
+			if slots[i].Load() == nil && slots[i].CompareAndSwap(nil, buf) {
+				return
+			}
+		}
 	}
 }
