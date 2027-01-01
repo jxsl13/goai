@@ -153,6 +153,10 @@ func (a *AdEMAMix) Step(grad GradFn) error {
 				continue
 			}
 		}
+		u := mixedUpdate{mix: &adEMAMixUpdate{a, m2, ibc1, ibc2}, m: m1, v: v}
+		if u.run(p, g) {
+			continue
+		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		for i := range p.Numel() {
 			idx := tensor.Unravel(i, p.Shape())
@@ -171,4 +175,28 @@ func (a *AdEMAMix) Step(grad GradFn) error {
 		}
 	}
 	return nil
+}
+
+type adEMAMixUpdate struct {
+	opt        *AdEMAMix
+	slow       []float64
+	ibc1, ibc2 float64
+}
+
+// Keep all three moment streams in FP64. Only the fast momentum and
+// variance are bias corrected, and only the final weight is narrowed.
+func adEMAMixTile[T float32 | float64](p, g []T, m1, m2, v []float64, u *adEMAMixUpdate) {
+	a := u.opt
+	b1, b2, b3 := a.Beta1, a.Beta2, a.Beta3
+	lr, wd, alpha, eps := a.LR, a.WeightDecay, a.Alpha, a.Eps
+	for i, x := range p {
+		gv, pv := float64(g[i]), float64(x)
+		m1[i] = b1*m1[i] + float64((1-b1)*gv)
+		m2[i] = b3*m2[i] + float64((1-b3)*gv)
+		v[i] = b2*v[i] + float64((1-b2)*gv*gv)
+		m1hat := m1[i] * u.ibc1
+		vhat := v[i] * u.ibc2
+		upd := (m1hat + alpha*m2[i]) / (math.Sqrt(vhat) + eps)
+		p[i] = T(pv - lr*(upd+wd*pv))
+	}
 }
