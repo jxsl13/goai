@@ -115,6 +115,9 @@ func (a *AdEMAMix) Step(grad GradFn) error {
 		if pf := flatF64(p); pf != nil {
 			if gf := flatF64(g); gf != nil {
 				parStep(len(gf), func(lo, hi int) {
+					if !optimizerStorageOverlaps(p, g) {
+						lo += adEMAMixPrefix(pf[lo:hi], gf[lo:hi], m1[lo:hi], m2[lo:hi], v[lo:hi], a, ibc1, ibc2, true)
+					}
 					for i := lo; i < hi; i++ {
 						gv := gf[i]
 						//perfscan:ignore PS3084 invariant (1-beta) subtract, ~6pct of sqrt-dominated body, ALU-free
@@ -135,6 +138,9 @@ func (a *AdEMAMix) Step(grad GradFn) error {
 		} else if pf := flatF32(p); pf != nil {
 			if gf := flatF32(g); gf != nil {
 				parStep(len(gf), func(lo, hi int) {
+					if !optimizerStorageOverlaps(p, g) {
+						lo += adEMAMixPrefix(pf[lo:hi], gf[lo:hi], m1[lo:hi], m2[lo:hi], v[lo:hi], a, ibc1, ibc2, true)
+					}
 					for i := lo; i < hi; i++ {
 						gv := float64(gf[i])
 						//perfscan:ignore PS3084 invariant subtract, F32 fast path, negligible vs sqrt
@@ -189,7 +195,9 @@ func adEMAMixTile[T float32 | float64](p, g []T, m1, m2, v []float64, u *adEMAMi
 	a := u.opt
 	b1, b2, b3 := a.Beta1, a.Beta2, a.Beta3
 	lr, wd, alpha, eps := a.LR, a.WeightDecay, a.Alpha, a.Eps
-	for i, x := range p {
+	start := adEMAMixPrefix(p, g, m1, m2, v, a, u.ibc1, u.ibc2, false)
+	for i := start; i < len(p); i++ {
+		x := p[i]
 		gv, pv := float64(g[i]), float64(x)
 		m1[i] = b1*m1[i] + float64((1-b1)*gv)
 		m2[i] = b3*m2[i] + float64((1-b3)*gv)

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Vectorized native and mixed AdEMAMix updates on ARM64. A 1024 × 1024 FP32 step fell from 2.49 to 1.03 ms on one M2 Pro worker. [AdEMAMix vector measurements](docs/benchmarking.md#arm64-ademamix-on-apple-m2-pro-2027-01-01)
+
 - Accelerated mixed AdEMAMix and transposed gradient updates. A 1024 × 1024 FP16 step fell from 15.85 to 0.39 ms on eight M2 Pro workers. [AdEMAMix measurements](docs/benchmarking.md#mixed-ademamix-on-apple-m2-pro-2027-01-01)
 
 - Accelerated D-Adapted Adam with mixed precision and transposed gradients. A 1024 × 1024 BF16 step with FP32 gradients fell from 8.59 to 0.61 ms on eight M2 Pro workers. [D-Adaptation measurements](docs/benchmarking.md#mixed-d-adaptation-on-apple-m2-pro-2027-01-01)
