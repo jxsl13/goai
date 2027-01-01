@@ -11,6 +11,7 @@ import tempfile
 from time import perf_counter_ns
 
 import numpy as np
+from scipy.sparse import csr_matrix
 from sklearn.cluster import DBSCAN
 from threadpoolctl import threadpool_limits
 
@@ -53,6 +54,8 @@ def compare(args, directory):
     workload = "BinaryDBSCAN" if args.binary_features else "DBSCANWorkload"
     if args.line:
         workload = "LineDBSCAN"
+    if args.csr:
+        workload = "DBSCANCSR"
     env = dict(os.environ, GOAI_DBSCAN_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, f"-test.run=^TestExport{workload}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
@@ -84,7 +87,9 @@ def compare(args, directory):
             np.testing.assert_array_equal(core, flags)
             writer.writerow([name, args.workers, "faiss", median(times[name]), ns,
                              int(core.sum()), int((labels == -1).sum())])
-        for algorithm in ("auto", "ball_tree", "kd_tree", "brute"):
+        if args.csr:
+            x = csr_matrix(x)
+        for algorithm in (("brute",) if args.csr else ("auto", "ball_tree", "kd_tree", "brute")):
             def fit():
                 return DBSCAN(eps=eps, min_samples=int(minimum), algorithm=algorithm,
                               metric=("euclidean", "manhattan")[int(metric)],
@@ -103,6 +108,7 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--csr", action="store_true", help="use preconverted sparse inputs")
     mode.add_argument("--line", action="store_true", help="compare single-feature fits")
     mode.add_argument("--binary-features", action="store_true",
                         help="compare binary fixtures with FAISS and scikit-learn")
