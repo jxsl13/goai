@@ -2376,6 +2376,13 @@ Compare complete output and response time in both cases.
      test both sides of each tile boundary. Measure peak memory
      again after reusing the widened input buffer.
      [IQ4_XS strict prompt batches](perf-notes-omlx.md#iq4_xs-strict-prompt-batches).
+235. Sweep both sides of any latency jump in a comparison runtime.
+     Disable just the suspected backend and repeat with identical
+     token IDs. Retain the faster control and record both results.
+     For a kernel that rereads activations, calculate the live
+     bytes per worker and test both matrix orientations. Measure
+     dynamic scheduling separately from cache reuse.
+     [IQ4_XS channel tiles](perf-notes-omlx.md#iq4_xs-channel-tiles).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

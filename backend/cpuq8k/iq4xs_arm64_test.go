@@ -5,7 +5,9 @@ package cpuq8k
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -122,5 +124,61 @@ func TestIQ4XSStrictFFN(t *testing.T) {
 				t.Fatalf("row %d column %d mismatch", i, j)
 			}
 		}
+	}
+}
+
+// Exercise multiple 32-channel tiles plus a partial tile, and a partial
+// four-row tile. Compare to the original single-row reduction at each limit.
+func TestIQ4XSChannelTiles(t *testing.T) {
+	const rows, n, k = 7, 1027, 1024
+	raw := iqWeights(n, k, 41)
+	x := tensor.New(tensor.F32, tensor.Shape{rows, k})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Sin(.017 * float64(i)))
+	}
+	want := make([]float32, 0, rows*n)
+	for i := range rows {
+		row, err := x.Slice(0, i, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := gguf.QMatMul(row, raw, gguf.IQ4_XS, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, y.Storage().F32()[:n]...)
+	}
+	previous := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(previous)
+	for _, limit := range []int{1, 2, 3, previous} {
+		runtime.GOMAXPROCS(limit)
+		got, err := iqBatch(x, raw, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range want {
+			if math.Float32bits(got.Storage().F32()[i]) != math.Float32bits(v) {
+				t.Fatalf("limit %d, row %d, channel %d differs", limit, i/n, i%n)
+			}
+		}
+	}
+}
+
+func BenchmarkIQ4XSChannelTiles(b *testing.B) {
+	for _, shape := range [][2]int{{12288, 4096}, {4096, 12288}} {
+		n, k := shape[0], shape[1]
+		b.Run(fmt.Sprintf("n%d-k%d", n, k), func(b *testing.B) {
+			raw := iqWeights(n, k, 41)
+			x := tensor.New(tensor.F32, tensor.Shape{32, k})
+			for i := range x.Storage().F32() {
+				x.Storage().F32()[i] = float32(math.Sin(.017 * float64(i)))
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := iqBatch(x, raw, n, k); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
