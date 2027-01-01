@@ -246,7 +246,8 @@ type gbmBuilder struct {
 	maxDepth int
 	minLeaf  int
 	master   [][]int   // presorted [0..n) by each feature (built once, immutable)
-	cols     [][]int   // per-round working columns; cols[f][start:end] = node samples sorted by f
+	work     [][]int   // writable columns for partitions and subsamples
+	cols     [][]int   // current columns; cols[f][start:end] = node samples sorted by f
 	part     []int     // stable-partition scratch (len n)
 	goLeft   []uint8   // one for a sample in the left child
 	inSet    []bool    // membership of a round's subsample (len n)
@@ -278,38 +279,44 @@ func newGBMBuilder(x [][]float64, n, d, maxDepth, minLeaf int) *gbmBuilder {
 	mbase := make([]int, n*d)
 	b.distinct = make([]bool, d)
 	b.xt = make([]float64, n*d)
-	var rk, rtk []uint64
-	var rti []int
-	if n >= gbmRadixCutoff {
-		rk, rtk, rti = make([]uint64, n), make([]uint64, n), make([]int, n)
-	}
-	for f := 0; f < d; f++ {
-		col := mbase[f*n : f*n+n : f*n+n]
-		xf := b.xt[f*n : f*n+n : f*n+n]
-		for i := range col {
-			col[i] = i
-			xf[i] = x[i][f]
-		}
+	// Each band owns its radix scratch. Limit total scratch to 32 MiB
+	// or one band for very large matrices.
+	bands := min(runtime.GOMAXPROCS(0), d, max(1, n*d/(1<<15)), max(1, (32<<20)/24/n))
+	parallel.Rows(bands, func(lo, hi int) {
+		var rk, rtk []uint64
+		var rti []int
 		if n >= gbmRadixCutoff {
-			gbmRadixByKey(col, xf, rk, rtk, rti)
-		} else {
-			//perfscan:ignore PS3002,PS6009 trivial membership reset loop, not a sort | resource-only; trivial reset loop
-			sort.Slice(col, func(a, c int) bool { return xf[col[a]] < xf[col[c]] })
+			rk, rtk, rti = make([]uint64, n), make([]uint64, n), make([]int, n)
 		}
-		b.distinct[f] = true
-		for i := 1; i < n; i++ {
-			if !(xf[col[i-1]] < xf[col[i]]) {
-				b.distinct[f] = false
-				break
+		for f := lo * d / bands; f < hi*d/bands; f++ {
+			col := mbase[f*n : f*n+n : f*n+n]
+			xf := b.xt[f*n : f*n+n : f*n+n]
+			for i := range col {
+				col[i] = i
+				xf[i] = x[i][f]
 			}
+			if n >= gbmRadixCutoff {
+				gbmRadixByKey(col, xf, rk, rtk, rti)
+			} else {
+				//perfscan:ignore PS3002,PS6009 trivial membership reset loop, not a sort | resource-only; trivial reset loop
+				sort.Slice(col, func(a, c int) bool { return xf[col[a]] < xf[col[c]] })
+			}
+			b.distinct[f] = true
+			for i := 1; i < n; i++ {
+				if !(xf[col[i-1]] < xf[col[i]]) {
+					b.distinct[f] = false
+					break
+				}
+			}
+			b.master[f] = col
 		}
-		b.master[f] = col
-	}
+	})
 	cbase := make([]int, n*d)
 	b.cols = make([][]int, d)
 	for f := 0; f < d; f++ {
 		b.cols[f] = cbase[f*n : f*n+n : f*n+n]
 	}
+	b.work = b.cols
 	b.goLeft = make([]uint8, n)
 	b.inSet = make([]bool, n)
 	b.factors = make([]float64, n)
@@ -326,15 +333,14 @@ func newGBMBuilder(x [][]float64, n, d, maxDepth, minLeaf int) *gbmBuilder {
 
 // fit grows one weak-learner tree over the round's sample set idx using the
 // current b.y target. It seeds the working columns from the presorted master
-// (a copy when idx is the full sample, else an order-preserving filter).
+// (a read-only view for full rounds, else an order-preserving filter).
 func (b *gbmBuilder) fit(idx []int) *gbmTree {
 	m := len(idx)
 	b.full = m == b.n
 	if b.full {
-		for f := 0; f < b.d; f++ {
-			copy(b.cols[f][:m], b.master[f])
-		}
+		b.cols = b.master
 	} else {
+		b.cols = b.work
 		for _, i := range idx {
 			b.inSet[i] = true
 		}
@@ -421,6 +427,8 @@ func (b *gbmBuilder) bestSplit(start, end int, total float64) gbmSplit {
 func (b *gbmBuilder) scanFeatures(f0, f1, start, end int, total float64) gbmSplit {
 	n := end - start
 	best := gbmSplit{}
+	var limit float64
+	slack := math.Abs(total) * float64(n) * 0x1p-42
 	for f := f0; f < f1; f++ {
 		ids := b.cols[f][start:end]
 		values := b.xt[f*b.n : (f+1)*b.n]
@@ -432,10 +440,20 @@ func (b *gbmBuilder) scanFeatures(f0, f1, start, end int, total float64) gbmSpli
 			if left < b.minLeaf || (!distinct && values[ids[left-1]] == values[ids[left]]) {
 				continue
 			}
+			// Use the same conservative bound as the histogram scan. Only
+			// skip a candidate if rounding cannot make it a winner.
+			gap := math.Abs(leftSum*float64(n)-total*float64(left)) + slack
+			if gap*gap < limit*float64(left)*float64(n-left) {
+				continue
+			}
 			diff := leftSum/float64(left) - (total-leftSum)/float64(n-left)
 			gain := b.factors[left] * diff * diff
 			if gain > best.gain {
 				best.gain = gain
+				limit = 0
+				if n <= 1<<30 && gain >= 0x1p-900 && gain <= 0x1p900 {
+					limit = gain * float64(n) * (1 - 0x1p-40)
+				}
 				cut = left
 			}
 		}
@@ -460,28 +478,32 @@ func (b *gbmBuilder) partition(start, end, feat int, thr float64, terminal bool)
 		b.goLeft[id] = left
 		mid += int(left)
 	}
+	// The first split writes directly from the immutable presort into
+	// the work columns. Deeper splits partition those columns in place.
+	src := b.cols
+	b.cols = b.work
 	if terminal || max(mid-start, end-mid) < 2*b.minLeaf {
-		b.partitionFeatures(0, 1, start, end, b.part)
+		b.partitionFeatures(src, 0, 1, start, end, b.part)
 		return mid
 	}
 	nw := min(len(b.partW), b.d*(end-start)/(gbmSplitParWork/2))
 	if nw <= 1 {
-		b.partitionFeatures(0, b.d, start, end, b.part)
+		b.partitionFeatures(src, 0, b.d, start, end, b.part)
 		return mid
 	}
 	parallel.Rows(nw, func(lo, hi int) {
 		for c := lo; c < hi; c++ {
-			b.partitionFeatures(c*b.d/nw, (c+1)*b.d/nw, start, end, b.partW[c])
+			b.partitionFeatures(src, c*b.d/nw, (c+1)*b.d/nw, start, end, b.partW[c])
 		}
 	})
 	return mid
 }
 
-func (b *gbmBuilder) partitionFeatures(f0, f1, start, end int, part []int) {
+func (b *gbmBuilder) partitionFeatures(src [][]int, f0, f1, start, end int, part []int) {
 	for f := f0; f < f1; f++ {
 		col := b.cols[f][start:end]
 		left, right := 0, 0
-		for _, id := range col {
+		for _, id := range src[f][start:end] {
 			// The unused store is overwritten before it can be read.
 			col[left] = id
 			part[right] = id

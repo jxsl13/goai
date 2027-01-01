@@ -54,8 +54,11 @@ func (c discreteGBMCase) data() ([][]float64, []int, []float64) {
 	return x, labels, y
 }
 
-func (c discreteGBMCase) fit(t testing.TB, x [][]float64, labels []int, y []float64, cls bool) (*GradientBoostingClassifier, *GradientBoostingRegressor) {
+func (c discreteGBMCase) fit(t testing.TB, x [][]float64, labels []int, y []float64, cls, exact bool) (*GradientBoostingClassifier, *GradientBoostingRegressor) {
 	opts := []GBMOption{WithGBMHistogram(255), WithGBMNEstimators(24), WithGBMMaxDepth(3), WithGBMSeed(17)}
+	if exact {
+		opts = opts[1:]
+	}
 	if cls {
 		m := NewGradientBoostingClassifier(append(opts, WithGBMNewtonLeaves())...)
 		if err := m.Fit(x[:c.n], labels[:c.n]); err != nil {
@@ -70,13 +73,15 @@ func (c discreteGBMCase) fit(t testing.TB, x [][]float64, labels []int, y []floa
 	return nil, m
 }
 
-func BenchmarkDiscreteGBM(b *testing.B) {
+func BenchmarkDiscreteGBM(b *testing.B) { benchmarkDiscreteGBM(b, false) }
+func BenchmarkExactGBM(b *testing.B)    { benchmarkDiscreteGBM(b, true) }
+func benchmarkDiscreteGBM(b *testing.B, exact bool) {
 	for _, c := range discreteGBMCases {
 		x, l, y := c.data()
 		for _, kind := range []string{"cls", "reg"} {
 			b.Run(c.name+"/"+kind, func(b *testing.B) {
 				for b.Loop() {
-					c.fit(b, x, l, y, kind == "cls")
+					c.fit(b, x, l, y, kind == "cls", exact)
 				}
 			})
 		}
@@ -85,6 +90,7 @@ func BenchmarkDiscreteGBM(b *testing.B) {
 
 func TestExportDiscreteGBM(t *testing.T) {
 	dir := os.Getenv("GOAI_DISCRETE_GBM")
+	exact := os.Getenv("GOAI_GBM_EXACT") == "1"
 	if dir == "" {
 		t.Skip("set GOAI_DISCRETE_GBM for comparisons")
 	}
@@ -105,7 +111,7 @@ func TestExportDiscreteGBM(t *testing.T) {
 		}
 		write(y)
 		for _, cls := range []bool{true, false} {
-			a, b := c.fit(t, x, l, y, cls)
+			a, b := c.fit(t, x, l, y, cls, exact)
 			var trees []*gbmTree
 			var loss, pred []float64
 			if cls {

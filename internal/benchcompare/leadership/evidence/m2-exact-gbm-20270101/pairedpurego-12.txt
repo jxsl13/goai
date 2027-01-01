@@ -1,0 +1,120 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkExactGBM/flags/cls-12         	       4	  27451562 ns/op	 7040460 B/op	     972 allocs/op
+BenchmarkExactGBM/flags/reg-12         	       4	  26507052 ns/op	 7004056 B/op	     916 allocs/op
+BenchmarkExactGBM/odd/cls-12           	       4	  25613927 ns/op	 6710924 B/op	     953 allocs/op
+BenchmarkExactGBM/odd/reg-12           	       4	  25456219 ns/op	 6691768 B/op	     916 allocs/op
+BenchmarkExactGBM/sparse/cls-12        	       2	  77267625 ns/op	25593404 B/op	     894 allocs/op
+BenchmarkExactGBM/sparse/reg-12        	       2	  74221542 ns/op	25568824 B/op	     863 allocs/op
+BenchmarkExactGBM/dense/cls-12         	       3	  43930875 ns/op	12990360 B/op	     945 allocs/op
+BenchmarkExactGBM/dense/reg-12         	       3	  44148333 ns/op	12973304 B/op	     915 allocs/op
+BenchmarkExactGBM/ordinal/cls-12       	       4	  26635198 ns/op	 7037772 B/op	     969 allocs/op
+BenchmarkExactGBM/ordinal/reg-12       	       4	  26090604 ns/op	 7004072 B/op	     916 allocs/op
+BenchmarkExactGBM/bytes/cls-12         	       4	  30918656 ns/op	 7037756 B/op	     969 allocs/op
+BenchmarkExactGBM/bytes/reg-12         	       4	  31773979 ns/op	 7004016 B/op	     915 allocs/op
+BenchmarkExactGBM/continuous/cls-12    	       5	  23666950 ns/op	 7037764 B/op	     969 allocs/op
+BenchmarkExactGBM/continuous/reg-12    	       5	  23943708 ns/op	 7004030 B/op	     915 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkExactGBM/flags/cls-12         	       8	  13056323 ns/op	  835712 B/op	     580 allocs/op
+BenchmarkExactGBM/flags/reg-12         	       8	  12661620 ns/op	  801187 B/op	     519 allocs/op
+BenchmarkExactGBM/odd/cls-12           	      12	   9718955 ns/op	  722805 B/op	     622 allocs/op
+BenchmarkExactGBM/odd/reg-12           	      12	   9451094 ns/op	  703374 B/op	     566 allocs/op
+BenchmarkExactGBM/sparse/cls-12        	       6	  16904007 ns/op	 2311912 B/op	     610 allocs/op
+BenchmarkExactGBM/sparse/reg-12        	       6	  16736340 ns/op	 2294041 B/op	     563 allocs/op
+BenchmarkExactGBM/dense/cls-12         	       6	  17003243 ns/op	 1244533 B/op	     714 allocs/op
+BenchmarkExactGBM/dense/reg-12         	       6	  17032257 ns/op	 1227389 B/op	     666 allocs/op
+BenchmarkExactGBM/ordinal/cls-12       	       6	  18385702 ns/op	 7727517 B/op	    1004 allocs/op
+BenchmarkExactGBM/ordinal/reg-12       	       6	  17859701 ns/op	 7693552 B/op	     939 allocs/op
+BenchmarkExactGBM/bytes/cls-12         	       5	  23990367 ns/op	 7727403 B/op	     997 allocs/op
+BenchmarkExactGBM/bytes/reg-12         	       4	  29802625 ns/op	 7693612 B/op	     940 allocs/op
+BenchmarkExactGBM/continuous/cls-12    	       6	  18409417 ns/op	 7727413 B/op	    1000 allocs/op
+BenchmarkExactGBM/continuous/reg-12    	       6	  17630521 ns/op	 7693589 B/op	     939 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkExactGBM/flags/cls-12         	       8	  12934505 ns/op	  835758 B/op	     580 allocs/op
+BenchmarkExactGBM/flags/reg-12         	       8	  12658443 ns/op	  800496 B/op	     518 allocs/op
+BenchmarkExactGBM/odd/cls-12           	      12	   9771490 ns/op	  722772 B/op	     621 allocs/op
+BenchmarkExactGBM/odd/reg-12           	      12	   9578500 ns/op	  703807 B/op	     566 allocs/op
+BenchmarkExactGBM/sparse/cls-12        	       6	  17927625 ns/op	 2311930 B/op	     610 allocs/op
+BenchmarkExactGBM/sparse/reg-12        	       6	  18099035 ns/op	 2293189 B/op	     562 allocs/op
+BenchmarkExactGBM/dense/cls-12         	       6	  17216194 ns/op	 1244546 B/op	     715 allocs/op
+BenchmarkExactGBM/dense/reg-12         	       6	  16980604 ns/op	 1227408 B/op	     666 allocs/op
+BenchmarkExactGBM/ordinal/cls-12       	       6	  18509083 ns/op	 7727461 B/op	    1003 allocs/op
+BenchmarkExactGBM/ordinal/reg-12       	       6	  18192174 ns/op	 7693570 B/op	     939 allocs/op
+BenchmarkExactGBM/bytes/cls-12         	       5	  24321392 ns/op	 7727265 B/op	     997 allocs/op
+BenchmarkExactGBM/bytes/reg-12         	       5	  23400092 ns/op	 7693432 B/op	     938 allocs/op
+BenchmarkExactGBM/continuous/cls-12    	       6	  18180701 ns/op	 7727381 B/op	    1002 allocs/op
+BenchmarkExactGBM/continuous/reg-12    	       6	  17466708 ns/op	 7693496 B/op	     939 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkExactGBM/flags/cls-12         	       4	  27338875 ns/op	 7041770 B/op	     974 allocs/op
+BenchmarkExactGBM/flags/reg-12         	       4	  26505334 ns/op	 7005354 B/op	     917 allocs/op
+BenchmarkExactGBM/odd/cls-12           	       4	  26125416 ns/op	 6710924 B/op	     953 allocs/op
+BenchmarkExactGBM/odd/reg-12           	       4	  25938667 ns/op	 6691796 B/op	     916 allocs/op
+BenchmarkExactGBM/sparse/cls-12        	       2	  79086292 ns/op	25590744 B/op	     891 allocs/op
+BenchmarkExactGBM/sparse/reg-12        	       2	  76165833 ns/op	25568824 B/op	     863 allocs/op
+BenchmarkExactGBM/dense/cls-12         	       3	  43727167 ns/op	12990338 B/op	     945 allocs/op
+BenchmarkExactGBM/dense/reg-12         	       3	  43889625 ns/op	12973341 B/op	     915 allocs/op
+BenchmarkExactGBM/ordinal/cls-12       	       4	  26464000 ns/op	 7037752 B/op	     969 allocs/op
+BenchmarkExactGBM/ordinal/reg-12       	       4	  26039427 ns/op	 7003992 B/op	     915 allocs/op
+BenchmarkExactGBM/bytes/cls-12         	       4	  31738177 ns/op	 7037768 B/op	     969 allocs/op
+BenchmarkExactGBM/bytes/reg-12         	       4	  31407125 ns/op	 7003960 B/op	     915 allocs/op
+BenchmarkExactGBM/continuous/cls-12    	       5	  24170717 ns/op	 7037764 B/op	     969 allocs/op
+BenchmarkExactGBM/continuous/reg-12    	       5	  23397742 ns/op	 7004027 B/op	     915 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkExactGBM/flags/cls-12         	       4	  26885177 ns/op	 7040436 B/op	     972 allocs/op
+BenchmarkExactGBM/flags/reg-12         	       4	  26526708 ns/op	 7004024 B/op	     916 allocs/op
+BenchmarkExactGBM/odd/cls-12           	       4	  25488104 ns/op	 6710968 B/op	     953 allocs/op
+BenchmarkExactGBM/odd/reg-12           	       5	  24970300 ns/op	 6691819 B/op	     916 allocs/op
+BenchmarkExactGBM/sparse/cls-12        	       2	  78511604 ns/op	25593476 B/op	     895 allocs/op
+BenchmarkExactGBM/sparse/reg-12        	       2	  76813146 ns/op	25568936 B/op	     864 allocs/op
+BenchmarkExactGBM/dense/cls-12         	       3	  44239944 ns/op	12990338 B/op	     945 allocs/op
+BenchmarkExactGBM/dense/reg-12         	       3	  44453389 ns/op	12973378 B/op	     915 allocs/op
+BenchmarkExactGBM/ordinal/cls-12       	       4	  26288177 ns/op	 7037772 B/op	     969 allocs/op
+BenchmarkExactGBM/ordinal/reg-12       	       4	  25655865 ns/op	 7004024 B/op	     916 allocs/op
+BenchmarkExactGBM/bytes/cls-12         	       4	  30775896 ns/op	 7037748 B/op	     969 allocs/op
+BenchmarkExactGBM/bytes/reg-12         	       4	  30182271 ns/op	 7003960 B/op	     915 allocs/op
+BenchmarkExactGBM/continuous/cls-12    	       5	  23774425 ns/op	 7037742 B/op	     969 allocs/op
+BenchmarkExactGBM/continuous/reg-12    	       5	  23039917 ns/op	 7003982 B/op	     915 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkExactGBM/flags/cls-12         	       8	  13117234 ns/op	  836373 B/op	     581 allocs/op
+BenchmarkExactGBM/flags/reg-12         	       8	  12746458 ns/op	  800550 B/op	     518 allocs/op
+BenchmarkExactGBM/odd/cls-12           	      12	   9740000 ns/op	  722808 B/op	     622 allocs/op
+BenchmarkExactGBM/odd/reg-12           	      12	   9561160 ns/op	  703326 B/op	     566 allocs/op
+BenchmarkExactGBM/sparse/cls-12        	       6	  17220632 ns/op	 2311025 B/op	     609 allocs/op
+BenchmarkExactGBM/sparse/reg-12        	       6	  16992174 ns/op	 2293149 B/op	     562 allocs/op
+BenchmarkExactGBM/dense/cls-12         	       6	  17297514 ns/op	 1244594 B/op	     715 allocs/op
+BenchmarkExactGBM/dense/reg-12         	       6	  17029993 ns/op	 1227389 B/op	     666 allocs/op
+BenchmarkExactGBM/ordinal/cls-12       	       6	  18570382 ns/op	 7727514 B/op	    1004 allocs/op
+BenchmarkExactGBM/ordinal/reg-12       	       6	  18197118 ns/op	 7693482 B/op	     939 allocs/op
+BenchmarkExactGBM/bytes/cls-12         	       5	  24219733 ns/op	 7727361 B/op	     996 allocs/op
+BenchmarkExactGBM/bytes/reg-12         	       5	  23459450 ns/op	 7693563 B/op	     939 allocs/op
+BenchmarkExactGBM/continuous/cls-12    	       6	  18240021 ns/op	 7728318 B/op	    1004 allocs/op
+BenchmarkExactGBM/continuous/reg-12    	       6	  17027458 ns/op	 7693477 B/op	     938 allocs/op
+PASS

@@ -526,6 +526,9 @@ func newGBMGrower(c gbmConfig, x [][]float64, n, d int) gbmGrower {
 		b.newton = c.newton
 		return b
 	}
+	if b := newPairGrower(c, x, n, d); b != nil {
+		return b
+	}
 	b := newGBMBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf)
 	b.newton = c.newton
 	return b
