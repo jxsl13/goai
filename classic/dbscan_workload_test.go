@@ -56,6 +56,66 @@ var lineWorkloads = []densityWorkload{
 	{"crowded", 8192, 1, .01, DBSCANEuclidean},
 }
 
+var sparseDensityCases = []densityWorkload{
+	{"localL2", 2048, 256, .39, DBSCANEuclidean},
+	{"localL1", 2048, 256, .8, DBSCANManhattan},
+	{"wideL2", 2048, 1024, .39, DBSCANEuclidean},
+	{"wideL1", 1024, 1024, .8, DBSCANManhattan},
+	{"overlap", 2049, 384, .67, DBSCANEuclidean},
+	{"many", 4096, 128, .39, DBSCANEuclidean},
+	{"smallNorm", 1536, 256, .4, DBSCANEuclidean},
+	{"scattered", 2048, 512, .45, DBSCANEuclidean},
+	{"popular", 2048, 512, .45, DBSCANEuclidean},
+}
+
+func (w densityWorkload) sparseData() [][]float64 {
+	x := gmmRows(w.n, w.d)
+	rng := rand.New(rand.NewPCG(917, 43))
+	for i, r := range x {
+		g := i % min(w.d/2, 128)
+		r[g] = 1 + .08*rng.NormFloat64()
+		if w.name == "overlap" {
+			r[g] = .45 + .03*rng.NormFloat64()
+			r[g+128] = .42 + .03*rng.NormFloat64()
+			r[g+256] = .5 + .03*rng.NormFloat64()
+			continue
+		}
+		if w.name == "smallNorm" && i%5 == 0 {
+			r[g] = 0
+		}
+		if w.name == "popular" {
+			r[w.d-1] = 1
+		}
+		if w.name == "scattered" {
+			r[g] = 0
+		}
+		for range 5 {
+			j := w.d/2 + rng.IntN(w.d/2)
+			scale := .12
+			if w.name == "scattered" {
+				scale = .35
+			}
+			r[j] = scale * rng.NormFloat64()
+		}
+	}
+	return x
+}
+func BenchmarkSparseDensity(b *testing.B) {
+	for _, w := range sparseDensityCases {
+		x := w.sparseData()
+		b.Run(w.name, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := w.model().Fit(x); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+func TestExportSparseDensity(t *testing.T) {
+	exportDensity(t, sparseDensityCases, func(w densityWorkload) [][]float64 { return w.sparseData() }, (*DBSCAN).Fit)
+}
+
 func (w densityWorkload) data() [][]float64 {
 	if w.d != 1 || w.name == "blobs" {
 		x, _ := spatialData(w.n, w.d)
@@ -100,17 +160,21 @@ func benchmarkDensity(b *testing.B, cases []densityWorkload) {
 	}
 }
 
-func TestExportLineDBSCAN(t *testing.T)     { exportDensity(t, lineWorkloads) }
-func TestExportDBSCANWorkload(t *testing.T) { exportDensity(t, densityWorkloads) }
-func exportDensity(t *testing.T, cases []densityWorkload) {
+func TestExportLineDBSCAN(t *testing.T) {
+	exportDensity(t, lineWorkloads, densityWorkload.data, (*DBSCAN).Fit)
+}
+func TestExportDBSCANWorkload(t *testing.T) {
+	exportDensity(t, densityWorkloads, densityWorkload.data, (*DBSCAN).Fit)
+}
+func exportDensity(t *testing.T, cases []densityWorkload, dataFor func(densityWorkload) [][]float64, fit func(*DBSCAN, [][]float64) ([]int, error)) {
 	dir := os.Getenv("GOAI_DBSCAN_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_DBSCAN_DIR to export fixtures")
 	}
 	for _, w := range cases {
-		x := w.data()
+		x := dataFor(w)
 		m := w.model()
-		labels, err := m.Fit(x)
+		labels, err := fit(m, x)
 		if err != nil {
 			t.Fatal(err)
 		}

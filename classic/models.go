@@ -612,7 +612,7 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 	if d >= 96 && d <= binaryMaxFeatures && n >= 256 && maxIter > 1 {
 		if sparse := lloydCompress(x, centers); sparse != nil {
 			sparse.lloyd(centers, labels, maxIter)
-			releaseLloydRows(sparse)
+			releaseCompressedRows(sparse)
 			return centers, labels, nil
 		}
 	}

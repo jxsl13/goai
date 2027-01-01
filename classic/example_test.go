@@ -181,3 +181,17 @@ func ExampleKMeansCSR() {
 	fmt.Println(labels, centers)
 	// Output: [0 0 1 1] [[0.5 0] [0 9]]
 }
+
+// Empty rows are points at the origin.
+func ExampleDBSCAN_FitCSR() {
+	x := classic.CSR{
+		Cols: 2, RowPtr: []int{0, 0, 1, 2, 3, 4}, ColInd: []int{0, 1, 1, 0}, Values: []float64{.1, 8, 8.1, 12},
+	}
+	m := classic.NewDBSCAN(classic.WithDBSCANEps(.25), classic.WithDBSCANMinSamples(2))
+	labels, err := m.FitCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels, m.CoreSampleIndices())
+	// Output: [0 0 1 1 -1] [0 1 2 3]
+}

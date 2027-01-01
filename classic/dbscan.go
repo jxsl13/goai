@@ -216,6 +216,13 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 	if d >= 32 && m.fitBinary(x, labels, eps2) {
 		return
 	}
+	if n >= 256 && d >= 96 && d <= binaryMaxFeatures && !math.IsNaN(m.cfg.eps) {
+		if sparse := compressSparseRows(x); sparse != nil {
+			m.fitCSR(*sparse, labels)
+			releaseCompressedRows(sparse)
+			return
+		}
+	}
 	if n >= 256 && d == 2 {
 		if grid := newPlaneGrid(x, m.cfg.eps); grid != nil {
 			grid.fit(x, m, labels, eps2)
