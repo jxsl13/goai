@@ -1,18 +1,18 @@
 #include "textflag.h"
 
-// V0..V15 keep four independent FP32 chains for each of four inputs.
-// V16..V19 are shared weights. V20..V23 hold one activation band.
+// V0..V15 keep four FP32 chains per output, in row-major order.
+// V16..V23 hold two weight bands. V26..V29 load each activation
+// band once and multiply it by both weights.
 // Reduce after each 256-weight block and add the subtotals to V24..V25
 // in FP64, preserving the single-input kernels' rounding boundaries.
-TEXT ·dotStrict4(SB), NOSPLIT, $0-64
-	MOVD a+0(FP), R0
-	MOVD b+8(FP), R1
-	MOVD c+16(FP), R2
-	MOVD d+24(FP), R3
-	MOVD w+32(FP), R4
-	MOVD order+40(FP), R5
-	MOVD out+48(FP), R6
-	MOVD blocks+56(FP), R7
+TEXT ·dotDecode2x2(SB), NOSPLIT, $0-56
+	MOVD x0+0(FP), R0
+	MOVD x1+8(FP), R1
+	MOVD w0+16(FP), R2
+	MOVD w1+24(FP), R3
+	MOVD order+32(FP), R5
+	MOVD out+40(FP), R6
+	MOVD blocks+48(FP), R7
 	VEOR V24.B16, V24.B16, V24.B16
 	VEOR V25.B16, V25.B16, V25.B16
 block:
@@ -35,32 +35,30 @@ block:
 	MOVD ZR, R8
 band:
 	MOVBU (R5)(R8), R9
-	ADD R9<<6, R4, R10
-	VLD1 (R10), [V16.S4, V17.S4, V18.S4, V19.S4]
-	ADD R9<<6, R0, R10
-	VLD1 (R10), [V20.S4, V21.S4, V22.S4, V23.S4]
-	VFMLA V16.S4, V20.S4, V0.S4
-	VFMLA V17.S4, V21.S4, V1.S4
-	VFMLA V18.S4, V22.S4, V2.S4
-	VFMLA V19.S4, V23.S4, V3.S4
-	ADD R9<<6, R1, R10
-	VLD1 (R10), [V20.S4, V21.S4, V22.S4, V23.S4]
-	VFMLA V16.S4, V20.S4, V4.S4
-	VFMLA V17.S4, V21.S4, V5.S4
-	VFMLA V18.S4, V22.S4, V6.S4
-	VFMLA V19.S4, V23.S4, V7.S4
 	ADD R9<<6, R2, R10
-	VLD1 (R10), [V20.S4, V21.S4, V22.S4, V23.S4]
-	VFMLA V16.S4, V20.S4, V8.S4
-	VFMLA V17.S4, V21.S4, V9.S4
-	VFMLA V18.S4, V22.S4, V10.S4
-	VFMLA V19.S4, V23.S4, V11.S4
+	VLD1 (R10), [V16.S4, V17.S4, V18.S4, V19.S4]
 	ADD R9<<6, R3, R10
 	VLD1 (R10), [V20.S4, V21.S4, V22.S4, V23.S4]
-	VFMLA V16.S4, V20.S4, V12.S4
-	VFMLA V17.S4, V21.S4, V13.S4
-	VFMLA V18.S4, V22.S4, V14.S4
-	VFMLA V19.S4, V23.S4, V15.S4
+	ADD R9<<6, R0, R10
+	VLD1 (R10), [V26.S4, V27.S4, V28.S4, V29.S4]
+	VFMLA V16.S4, V26.S4, V0.S4
+	VFMLA V20.S4, V26.S4, V4.S4
+	VFMLA V17.S4, V27.S4, V1.S4
+	VFMLA V21.S4, V27.S4, V5.S4
+	VFMLA V18.S4, V28.S4, V2.S4
+	VFMLA V22.S4, V28.S4, V6.S4
+	VFMLA V19.S4, V29.S4, V3.S4
+	VFMLA V23.S4, V29.S4, V7.S4
+	ADD R9<<6, R1, R10
+	VLD1 (R10), [V26.S4, V27.S4, V28.S4, V29.S4]
+	VFMLA V16.S4, V26.S4, V8.S4
+	VFMLA V20.S4, V26.S4, V12.S4
+	VFMLA V17.S4, V27.S4, V9.S4
+	VFMLA V21.S4, V27.S4, V13.S4
+	VFMLA V18.S4, V28.S4, V10.S4
+	VFMLA V22.S4, V28.S4, V14.S4
+	VFMLA V19.S4, V29.S4, V11.S4
+	VFMLA V23.S4, V29.S4, V15.S4
 	ADD $1, R8, R8
 	CMP $16, R8
 	BNE band
@@ -87,7 +85,6 @@ band:
 	ADD $1024, R1, R1
 	ADD $1024, R2, R2
 	ADD $1024, R3, R3
-	ADD $1024, R4, R4
 	SUBS $1, R7, R7
 	BNE block
 	WORD $0x0e616b00 // FCVTN V0.2S, V24.2D

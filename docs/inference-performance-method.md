@@ -2355,6 +2355,12 @@ Compare complete output and response time in both cases.
      score bits before checking greedy continuations.
      [Qwen3.5 CPU projections](perf-notes-omlx.md#qwen35-cpu-projections).
 
+232. Hold the number of output cells and the reduction order fixed
+     while changing the shape of the register tile. Count the vectors
+     loaded per feature band. Check odd input and output tails together
+     with worker boundaries, and remeasure the smallest useful batch.
+     [Two-by-two ARM64 tile](perf-notes-omlx.md#two-by-two-arm64-tile).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

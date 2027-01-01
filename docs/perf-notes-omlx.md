@@ -7914,16 +7914,17 @@ original reduction order took 577 ms. These individual readings
 guided the kernel selection. Use the repeated measurements
 below for the end-to-end comparison.
 
-For eligible Q4_K, Q5_K and Q6_K projections, decode one weight
-row into worker scratch and share it across the prompt. The
-ARM64 kernel keeps four independent FP32 accumulation chains
-for each of four input rows. In Q6_K blocks, visit the even
+The first ARM64 kernel decoded one Q4_K, Q5_K or Q6_K weight
+row into worker scratch and shared it across the prompt.
+It kept four independent FP32 accumulation chains for each of
+four input rows. In Q6_K blocks, visit the even
 16-feature bands before the odd bands in each half. Reduce each
 256-feature subtotal in FP32 before adding to the ordered FP64
 row sum. Repeat the last valid row to fill a partial tile and
 store only valid results. In the initial screen two inputs took
-79 ms versus 67 ms on the parent, so Qwen uses the batch path
-from four rows through the existing 32-row limit.
+79 ms versus 67 ms on the parent, so that revision used the batch path
+from four rows through the existing 32-row limit. See the
+[new tile](#two-by-two-arm64-tile) for the updated threshold.
 
 The dense Q4_K gate and up matrices use the same dot order as
 the paired single-row implementation. Use the CPU activation
@@ -7998,3 +7999,68 @@ export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
 GOEXPERIMENT=simd go test ./nlp -run '^TestQwen35CPU(FFN|Checkpoint)Rows$' -count=1 -v
 GOEXPERIMENT=simd go test ./format/gguf -run 'QMatMulDecodeRows' -bench BenchmarkQMatMulDecodeRows -benchtime=250ms -count=3
 ```
+
+## Two-by-two ARM64 tile
+
+A CPU profile of 8, 32 and 128 inputs on Qwen3.5 2B Q4_K_M
+attributed 34% of samples to the four-input dot product.
+Unrolling the feature loop and replacing the first multiply-add
+with a multiply gave inconsistent results. Changing the tile
+shape reduced loads without changing the order of arithmetic.
+
+For each band of 16 features the original four-by-one tile
+loaded four activation vectors for each of four inputs plus
+four weight vectors. The two-by-two tile loads eight activation
+and eight weight vectors for the same four output cells.
+Each input serves two output columns. Worker scratch now holds
+two decoded weight rows, or 48 KiB at 6144 features. Align the
+worker split to two columns. Repeat a valid pointer on either
+odd edge and write only the requested cells. Qwen can use the
+kernel from two inputs onward.
+
+Repeat the [CPU timing protocol](#cpu-timing-protocol) on
+`23b010f6f` and the revision with the same Qwen3.5 2B Q4_K_M
+file. Use Go 1.27.5 with cgo and SIMD, 12 logical CPUs on
+M2 Pro and eight threads for llama.cpp. Repeat any process
+with detected concurrent test or compiler work. Each timing
+is the median of four processes in milliseconds.
+
+| Inputs | Parent | Revision | llama.cpp | Speedup over parent |
+| --- | --- | --- | --- | --- |
+| 2 | 71 | 61 | 28.5 | 1.16× |
+| 3 | 103 | 76.5 | 39 | 1.35× |
+| 4 | 90 | 74 | 38.5 | 1.22× |
+| 8 | 138 | 104 | 60.5 | 1.33× |
+| 16 | 232 | 167.5 | 104.5 | 1.39× |
+| 31 | 437.5 | 284.5 | 198 | 1.54× |
+| 32 | 444 | 287.5 | 193.5 | 1.54× |
+| 33 | 488.5 | 318 | 207 | 1.54× |
+| 64 | 820.5 | 570 | 388.5 | 1.44× |
+| 128 | 1739 | 1143.5 | 753.5 | 1.52× |
+
+The three implementations selected the same token at each length.
+llama.cpp had the lowest median throughout. Median peak process
+footprint was 129 MB on the parent and 130 MB on the revision.
+
+Repeat the [additional controls](#additional-cpu-controls) in
+parent, revision, revision, parent order. Use the 2B file without
+cgo or experimental SIMD and enable both for 9B. Both revisions
+produced the same greedy tokens. Mean milliseconds follow.
+
+| Input | 2B parent | 2B revision | 9B parent | 9B revision |
+| --- | --- | --- | --- | --- |
+| 4 | 83 | 79 | 378.5 | 344.5 |
+| 8 | 129 | 114 | 625.5 | 505 |
+| 32 | 416.5 | 321.5 | 1949.5 | 1523.5 |
+| 64 | 830 | 675.5 | 3755 | 2804.5 |
+
+The 9B controls varied more. For example, four inputs took
+426 and 331 ms on the parent and 393 and 296 ms on the revision.
+
+Repeat the [exact checks](#verify-exact-results), including a
+two-row batch before the 3, 4, 7, 32 and 1 row batches. All
+96 score vectors matched the parent bit for bit. Both model
+sizes matched serial execution on scores, keys, values,
+convolution history and DeltaNet state. The projection tests
+also exercise one, two and three output columns with three
+inputs to catch incorrect handling of either tile edge.

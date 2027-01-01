@@ -57,6 +57,36 @@ func TestQMatMulDecodeRows(t *testing.T) {
 	}
 }
 
+func TestQMatMulDecodeRowsTileEdges(t *testing.T) {
+	// Cross each edge of the two-input, two-column tile. Every input
+	// and weight row differs so an accidental duplicate is observable.
+	const k = 256
+	for _, n := range []int{1, 2, 3} {
+		raw, err := Quantize(tensor.WrapFloat32(tensor.Shape{n, k}, benchF32(n*k)), Q4_K)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := tensor.WrapFloat32(tensor.Shape{3, k}, benchF32(3*k))
+		out, ok := QMatMulDecodeRows(x, raw, Q4_K, n, k)
+		if !ok {
+			t.Fatalf("declined %d columns", n)
+		}
+		for i := range 3 {
+			row, err := x.Slice(0, i, i+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref, err := QMatMul(row, raw, Q4_K, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(out.Storage().F32()[i*n:][:n], ref.Storage().F32()[:n]) {
+				t.Fatalf("row %d differs at %d columns", i, n)
+			}
+		}
+	}
+}
+
 func BenchmarkQMatMulDecodeRows(b *testing.B) {
 	const n, k = 2048, 2048
 	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K} {
@@ -65,7 +95,7 @@ func BenchmarkQMatMulDecodeRows(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		for _, m := range []int{4, 32} {
+		for _, m := range []int{2, 3, 4, 32} {
 			x := tensor.WrapFloat32(tensor.Shape{m, k}, benchF32(m*k))
 			for _, mode := range []string{"serial", "batch"} {
 				b.Run(fmt.Sprintf("%v/%d/%s", qt, m, mode), func(b *testing.B) {

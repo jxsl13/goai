@@ -44,7 +44,7 @@ func TestQwen35CPUFFNRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, used := qwen35CPUFFN(ctx, x, ffn)
-		if used != (m >= 4 && m <= 32) {
+		if used != (m >= 2 && m <= 32) {
 			t.Fatalf("rows %d used=%v", m, used)
 		}
 		if !used {
@@ -91,7 +91,7 @@ func TestQwen35CPUCheckpointRows(t *testing.T) {
 	defer m.Close()
 	rows, serial := m.NewDecodeState(), m.NewDecodeState()
 	equal := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
-	for _, n := range []int{3, 4, 7, 32, 1} {
+	for _, n := range []int{2, 3, 4, 7, 32, 1} {
 		tokens := make([]int, n)
 		for i := range tokens {
 			tokens[i] = 5 + ((rows.Len()+i)*193)%1900

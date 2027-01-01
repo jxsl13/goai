@@ -174,12 +174,12 @@ func (m *QuantQwen35) newDecodeState(cacheRows int) *Qwen35DecodeState {
 	return st
 }
 
-// Use complete four-input tiles before paying for weight expansion.
-// Preserve single-row dispatch for small tails and custom backends.
+// A pair of rows fills the ARM64 tile. Keep custom and recorded
+// projections on their original dispatch path.
 func qwen35CPURows(ctx *backend.Context, x *tensor.Tensor) bool {
 	if ctx == nil || ctx.Backend == nil || ctx.Backend.Name() != backend.CPU ||
 		ctx.Recorder != nil || ctx.HasOpBackendOverrides() ||
-		x.Shape()[0] < 4 || x.Shape()[0] > qwen35PrefillRows {
+		x.Shape()[0] < 2 || x.Shape()[0] > qwen35PrefillRows {
 		return false
 	}
 	cpu, ok := backend.Get(backend.CPU)
