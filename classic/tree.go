@@ -1233,6 +1233,7 @@ func (b *cartBuilder) majority(idx []int) int {
 type DecisionTreeClassifier struct {
 	root     *cartNode
 	nodes    forestTree // root in prediction layout
+	levels   int        // number of levels including leaves, zero for compact traversal
 	classes  []int      // sorted distinct labels; leaf.predClass indexes into this
 	nFeature int
 	cfg      cartConfig
@@ -1270,7 +1271,7 @@ func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
 		b.initColumns(len(x), d)
 		m.root = b.build(0, len(x), 0)
 	}
-	m.nodes = compactTree(m.root, true)
+	m.nodes, m.levels = cartLayout(m.root, true)
 	m.classes = classes
 	m.nFeature = d
 	return nil
@@ -1288,7 +1289,7 @@ func (m *DecisionTreeClassifier) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
-	if len(x) < 64 {
+	if cartSerial(len(x), m.levels-1) {
 		m.predictRows(x, out)
 		return out, nil
 	}
@@ -1298,6 +1299,10 @@ func (m *DecisionTreeClassifier) Predict(x [][]float64) ([]int, error) {
 }
 
 func (m *DecisionTreeClassifier) predictRows(x [][]float64, out []int) {
+	if m.levels > 0 {
+		cartLevels(m.nodes, m.levels-1, x, out, m.classes)
+		return
+	}
 	if len(x) < 8 {
 		for i, row := range x {
 			out[i] = m.classes[int(m.nodes.predict(row))]
@@ -1323,6 +1328,7 @@ func (m *DecisionTreeClassifier) predictRows(x [][]float64, out []int) {
 type DecisionTreeRegressor struct {
 	root     *cartNode
 	nodes    forestTree // root in prediction layout
+	levels   int        // number of levels including leaves, zero for compact traversal
 	nFeature int
 	cfg      cartConfig
 }
@@ -1350,7 +1356,7 @@ func (m *DecisionTreeRegressor) Fit(x [][]float64, y []float64) error {
 	b := cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg, regBits: newRegressionBits(regressionCodes(x), len(x), d)}
 	b.initColumns(len(x), d)
 	m.root = b.build(0, len(x), 0)
-	m.nodes = compactTree(m.root, false)
+	m.nodes, m.levels = cartLayout(m.root, false)
 	m.nFeature = d
 	return nil
 }
@@ -1367,7 +1373,7 @@ func (m *DecisionTreeRegressor) Predict(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
-	if len(x) < 64 {
+	if cartSerial(len(x), m.levels-1) {
 		m.predictRows(x, out)
 		return out, nil
 	}
@@ -1377,6 +1383,10 @@ func (m *DecisionTreeRegressor) Predict(x [][]float64) ([]float64, error) {
 }
 
 func (m *DecisionTreeRegressor) predictRows(x [][]float64, out []float64) {
+	if m.levels > 0 {
+		cartLevels(m.nodes, m.levels-1, x, out, nil)
+		return
+	}
 	if len(x) < 8 {
 		for i, row := range x {
 			out[i] = m.nodes.predict(row)
