@@ -168,6 +168,7 @@ type knnSearch func(query []float64, scratch *knnScratch) []neighbour
 type knnIndex struct {
 	search knnSearch
 	packed *packedKNN
+	sparse *csrKNN
 }
 
 func newKNNSearch(x [][]float64, cfg knnConfig) knnIndex {
@@ -183,6 +184,21 @@ func newKNNSearch(x [][]float64, cfg knnConfig) knnIndex {
 }
 
 func newMetricKNNSearch(x [][]float64, cfg knnConfig) knnIndex {
+	if len(x) >= 256 && len(x[0]) >= 96 && len(x[0]) <= binaryMaxFeatures {
+		if a := compressSparseRows(x); a != nil {
+			index := newCSRNeighbors(*a, cfg)
+			fallback := sync.OnceValue(func() *ballTree { return newBallTree(x, ballMetricOf(cfg.metric), true) })
+			search := index.search
+			index.search = func(q []float64, s *knnScratch) []neighbour {
+				if result := search(q, s); result != nil {
+					return result
+				}
+				return fallback().kNNInto(q, cfg.k, &s.h)
+			}
+			return index
+		}
+	}
+
 	if search := newKDSearch(x, cfg); search != nil {
 		return knnIndex{search: search}
 	}
@@ -315,6 +331,10 @@ func knnParallelChunks(n int, body func(lo, hi int)) {
 // — the heap is truncated to zero length, the weights are written for all len(nb) entries, and
 // the scores are explicitly cleared.
 type knnScratch struct {
+	marks      []uint32
+	generation uint32
+	query      csrRow
+
 	h            knnHeap
 	queryCodes   []knnWord
 	packedScores []int32
@@ -365,9 +385,7 @@ func (index knnIndex) predictRows(x [][]float64, body func(i int, nb []neighbour
 			body(i, index.search(x[i], s), s)
 		}
 		// Don't pin the scratch of an unusually large k or class count.
-		if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 && cap(s.packedScores) <= 65536 {
-			knnScratchPool.Put(s)
-		}
+		s.release()
 	})
 }
 
@@ -420,16 +438,26 @@ func (m *KNNClassifier) sparseWinner(nb []neighbour, s *knnScratch) (int, bool) 
 	return best, true
 }
 
+func (m knnIndex) checkNeighbors(x [][]float64, d int) error {
+	for i, row := range x {
+		if len(row) != d {
+			return fmt.Errorf("classic: row %d width %d, want %d", i, len(row), d)
+		}
+		if m.sparse != nil && m.sparse.direct && !finiteQuery(row) {
+			return fmt.Errorf("classic: nonfinite query at row %d", i)
+		}
+	}
+	return nil
+}
+
 // Predict returns the predicted label for each row of X. It errors if called
 // before Fit or if a row's width does not match the training data.
 func (m *KNNClassifier) Predict(x [][]float64) ([]int, error) {
 	if !m.fitted {
 		return nil, fmt.Errorf("classic: KNNClassifier.Predict before Fit")
 	}
-	for i, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
-		}
+	if err := m.checkNeighbors(x, m.nFeat); err != nil {
+		return nil, err
 	}
 	out := make([]int, len(x))
 	if b := compactQueries(x); b != nil {
@@ -467,10 +495,8 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 	if !m.fitted {
 		return nil, fmt.Errorf("classic: KNNClassifier.PredictProba before Fit")
 	}
-	for i, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
-		}
+	if err := m.checkNeighbors(x, m.nFeat); err != nil {
+		return nil, err
 	}
 	out := make([][]float64, len(x))
 	width := len(m.classes)
@@ -481,18 +507,7 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 	}
 	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		p := data[i*width : (i+1)*width : (i+1)*width]
-		m.accumulate(p, nb, s)
-		var total float64
-		for _, v := range p {
-			total += v
-		}
-		if total > 0 {
-			for j := range p {
-				p[j] /= total
-			}
-		} else {
-			clear(p)
-		}
+		m.probability(p, nb, s)
 		out[i] = p
 	})
 	if b != nil {
@@ -504,6 +519,21 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 		b.release()
 	}
 	return out, nil
+}
+
+func (m *KNNClassifier) probability(p []float64, nb []neighbour, s *knnScratch) {
+	m.accumulate(p, nb, s)
+	var total float64
+	for _, v := range p {
+		total += v
+	}
+	if total > 0 {
+		for j := range p {
+			p[j] /= total
+		}
+	} else {
+		clear(p)
+	}
 }
 
 // Classes returns a copy of the sorted distinct labels seen during Fit; column j
@@ -570,10 +600,8 @@ func (m *KNNRegressor) Predict(x [][]float64) ([]float64, error) {
 	if !m.fitted {
 		return nil, fmt.Errorf("classic: KNNRegressor.Predict before Fit")
 	}
-	for i, row := range x {
-		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeat)
-		}
+	if err := m.checkNeighbors(x, m.nFeat); err != nil {
+		return nil, err
 	}
 	out := make([]float64, len(x))
 	if b := compactQueries(x); b != nil {

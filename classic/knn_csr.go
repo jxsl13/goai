@@ -1,0 +1,327 @@
+package classic
+
+import (
+	"fmt"
+	"math"
+	"slices"
+)
+
+type csrKNN struct {
+	x   CSR
+	cfg knnConfig
+	csrPostings
+	norms   []neighbour
+	longest int
+	direct  bool
+}
+
+func (s *knnScratch) release() {
+	if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 && cap(s.packedScores) <= 65536 && cap(s.marks) <= 65536 && cap(s.query.cols) <= 4096 {
+		knnScratchPool.Put(s)
+	}
+}
+
+func newCSRNeighbors(x CSR, cfg knnConfig) knnIndex {
+	p := &csrKNN{x: x, cfg: cfg, csrPostings: indexCSR(x), norms: make([]neighbour, len(x.RowPtr)-1)}
+	for i := range p.norms {
+		row := x.row(i)
+		p.longest = max(p.longest, len(row.cols))
+		p.norms[i] = neighbour{csrDistance(row, csrRow{}, cfg.metric == KNNManhattan, math.Inf(1)), i}
+	}
+	// Heapify in linear time. A lower bound at any node covers its
+	// entire subtree when we later examine disjoint rows.
+	for i := len(p.norms)/2 - 1; i >= 0; i-- {
+		v := p.norms[i]
+		j := i
+		for child := 2*j + 1; child < len(p.norms); child = 2*j + 1 {
+			if child+1 < len(p.norms) && p.norms[child+1].dist < p.norms[child].dist {
+				child++
+			}
+			if v.dist <= p.norms[child].dist {
+				break
+			}
+			p.norms[j] = p.norms[child]
+			j = child
+		}
+		p.norms[j] = v
+	}
+	return knnIndex{sparse: p, search: p.dense}
+}
+
+func (p *csrKNN) dense(row []float64, s *knnScratch) []neighbour {
+	q := &s.query
+	q.cols, q.vals = q.cols[:0], q.vals[:0]
+	if len(row) >= 96 && len(row) <= binaryMaxFeatures {
+		var scan olsRow
+		scan.scan(row, 0)
+		if scan.count >= 0 {
+			for _, col := range scan.cols[:scan.count] {
+				q.cols = append(q.cols, int(col))
+				q.vals = append(q.vals, row[col])
+			}
+			return p.nearest(*q, s)
+		}
+	}
+	for j, v := range row {
+		if v != 0 {
+			if !(math.Abs(v) < math.Inf(1)) {
+				return nil
+			}
+			q.cols = append(q.cols, j)
+			q.vals = append(q.vals, v)
+		}
+	}
+	return p.nearest(*q, s)
+}
+
+func (p *csrKNN) nearest(q csrRow, s *knnScratch) []neighbour {
+	n := len(p.norms)
+	h := &s.h
+	h.reset(p.cfg.k)
+	l1 := p.cfg.metric == KNNManhattan
+	if len(s.marks) < n {
+		s.marks = make([]uint32, n)
+	}
+	s.generation++
+	if s.generation == 0 {
+		clear(s.marks)
+		s.generation = 1
+	}
+	tag := s.generation
+	limit := math.Inf(1)
+	visit := func(i int) {
+		cost := csrDistance(p.x.row(i), q, l1, limit)
+		if cost > limit {
+			return
+		}
+		if l1 {
+			h.consider(neighbour{cost, i})
+			if h.full() {
+				limit = h.worst()
+			}
+		} else {
+			h.considerSquared(cost, i)
+			limit = h.squaredLimit
+		}
+	}
+	// Prefer a large query coordinate with a short posting list. Every
+	// unseen row pays at least the cost of omitting this coordinate.
+	pivot := -1
+	best := -1.
+	for j, v := range q.vals {
+		score := math.Abs(v) / float64(1+len(p.list(q.cols[j])))
+		if score > best {
+			best, pivot = score, j
+		}
+	}
+	budget := n
+	if pivot >= 0 {
+		ids := p.list(q.cols[pivot])
+		for _, i := range ids {
+			if s.marks[i] != tag {
+				s.marks[i] = tag
+				visit(i)
+			}
+		}
+		v := q.vals[pivot]
+		cost := math.Abs(v)
+		if !l1 {
+			cost = v * v
+		}
+		if cost > limit {
+			return h.ranked()
+		}
+		budget -= len(ids)
+	}
+	var norm float64
+	for j, col := range q.cols {
+		if j != pivot {
+			ids := p.list(col)
+			budget -= len(ids)
+			if budget < 0 {
+				for i := range n {
+					if s.marks[i] != tag {
+						visit(i)
+					}
+				}
+				return h.ranked()
+			}
+			for _, i := range ids {
+				if s.marks[i] != tag {
+					s.marks[i] = tag
+					visit(i)
+				}
+			}
+		}
+		v := q.vals[j]
+		if l1 {
+			norm += math.Abs(v)
+		} else {
+			norm += v * v
+		}
+		if norm > limit {
+			return h.ranked()
+		}
+	}
+	// Remaining rows are disjoint. Their costs are sums of the two norms
+	// in a different order. Bound rounding for at most 65536 terms, then
+	// verify surviving rows with the same ordered merge as overlapping rows.
+	// A depth-first traversal needs at most one pending sibling
+	// per bit of an int. Never prune on equality at the cutoff.
+	var pending [64]int
+	used := 1
+	for used > 0 {
+		used--
+		pos := pending[used]
+		r := p.norms[pos]
+		if r.dist > limit || (p.longest+len(q.cols) <= 65536 && norm+r.dist > limit*(1+1e-10)+1e-280) {
+			continue
+		}
+		if s.marks[r.idx] != tag {
+			visit(r.idx)
+		}
+		if child := 2*pos + 1; child < n {
+			if child+1 < n {
+				pending[used] = child + 1
+				used++
+			}
+			pending[used] = child
+			used++
+		}
+	}
+	return h.ranked()
+}
+
+func finiteQuery(row []float64) bool {
+	for _, v := range row {
+		if !(math.Abs(v) < math.Inf(1)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (cfg knnConfig) fitCSR(x CSR, n int) (knnIndex, error) {
+	if x.Cols < 1 || n < 1 || len(x.RowPtr)-1 != n || cfg.k < 1 || cfg.k > n {
+		return knnIndex{}, fmt.Errorf("classic: invalid CSR nearest-neighbor dimensions or k")
+	}
+	if _, err := x.validate(); err != nil {
+		return knnIndex{}, err
+	}
+	// A retained posting index must remain consistent with the training data.
+	x.RowPtr = slices.Clone(x.RowPtr)
+	x.ColInd = slices.Clone(x.ColInd)
+	x.Values = slices.Clone(x.Values)
+	index := newCSRNeighbors(x, cfg)
+	index.sparse.direct = true
+	return index, nil
+}
+
+// FitCSR fits a nearest-neighbor classifier on compressed sparse rows.
+// The index owns a copy of the input. Queries may be dense or CSR
+// and must have finite feature values.
+func (m *KNNClassifier) FitCSR(x CSR, y []int) error {
+	index, err := m.cfg.fitCSR(x, len(y))
+	if err != nil {
+		return err
+	}
+	m.classes, m.yi = encodeLabels(y)
+	m.knnIndex, m.nFeat, m.fitted = index, x.Cols, true
+	return nil
+}
+
+// FitCSR fits a nearest-neighbor regressor on compressed sparse rows.
+// The index copies the features and targets. Dense and CSR queries
+// must have finite feature values.
+func (m *KNNRegressor) FitCSR(x CSR, y []float64) error {
+	index, err := m.cfg.fitCSR(x, len(y))
+	if err != nil {
+		return err
+	}
+	m.y = slices.Clone(y)
+	m.knnIndex, m.nFeat, m.fitted = index, x.Cols, true
+	return nil
+}
+
+func (index knnIndex) checkCSR(x CSR, d int) error {
+	if index.search == nil {
+		return fmt.Errorf("classic: CSR prediction before Fit")
+	}
+	if x.Cols != d {
+		return fmt.Errorf("classic: CSR width %d, want %d", x.Cols, d)
+	}
+	_, err := x.validate()
+	return err
+}
+
+// Use one reusable dense row per worker for models fitted with an
+// index that needs dense input. No query batch is materialized.
+func (index knnIndex) csrRows(x CSR, body func(int, []neighbour, *knnScratch)) {
+	n := len(x.RowPtr) - 1
+	if n == 0 {
+		return
+	}
+	knnParallelChunks(n, func(lo, hi int) {
+		s := knnScratchPool.Get().(*knnScratch)
+		defer s.release()
+		if index.sparse != nil {
+			for i := lo; i < hi; i++ {
+				body(i, index.sparse.nearest(x.row(i), s), s)
+			}
+			return
+		}
+		row := make([]float64, x.Cols)
+		for i := lo; i < hi; i++ {
+			q := x.row(i)
+			for j, c := range q.cols {
+				row[c] = q.vals[j]
+			}
+			body(i, index.search(row, s), s)
+			for _, c := range q.cols {
+				row[c] = 0
+			}
+		}
+	})
+}
+
+// PredictCSR predicts a class label for each compressed sparse query.
+// Ties and weighting follow [KNNClassifier.Predict].
+func (m *KNNClassifier) PredictCSR(x CSR) ([]int, error) {
+	if err := m.checkCSR(x, m.nFeat); err != nil {
+		return nil, err
+	}
+	out := make([]int, len(x.RowPtr)-1)
+	m.csrRows(x, func(i int, nb []neighbour, s *knnScratch) { out[i] = m.vote(nb, s) })
+	return out, nil
+}
+
+// PredictProbaCSR returns vote shares in [KNNClassifier.Classes] order
+// for each compressed sparse query.
+func (m *KNNClassifier) PredictProbaCSR(x CSR) ([][]float64, error) {
+	if err := m.checkCSR(x, m.nFeat); err != nil {
+		return nil, err
+	}
+	n, width := len(x.RowPtr)-1, len(m.classes)
+	if n > math.MaxInt/8/width {
+		return nil, fmt.Errorf("classic: CSR probability matrix too large")
+	}
+	out := make([][]float64, n)
+	data := make([]float64, n*width)
+	m.csrRows(x, func(i int, nb []neighbour, s *knnScratch) {
+		row := data[i*width:][:width:width]
+		m.probability(row, nb, s)
+		out[i] = row
+	})
+	return out, nil
+}
+
+// PredictCSR predicts one target per compressed sparse query with
+// the same weights and tie order as [KNNRegressor.Predict].
+func (m *KNNRegressor) PredictCSR(x CSR) ([]float64, error) {
+	if err := m.checkCSR(x, m.nFeat); err != nil {
+		return nil, err
+	}
+	out := make([]float64, len(x.RowPtr)-1)
+	m.csrRows(x, func(i int, nb []neighbour, s *knnScratch) { out[i] = m.average(nb, s) })
+	return out, nil
+}
