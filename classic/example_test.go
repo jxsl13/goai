@@ -367,3 +367,17 @@ func ExampleGradientBoostingClassifier_FitCSR() {
 	fmt.Println(labels, probs[0] < probs[1])
 	// Output: [0 1 0 1] true
 }
+
+func ExampleGaussianMixture_FitCSR() {
+	x := classic.CSR{Cols: 3, RowPtr: []int{0, 1, 1, 2}, ColInd: []int{0, 2}, Values: []float64{3, 6}}
+	m := classic.NewGaussianMixture()
+	if err := m.FitCSR(x); err != nil {
+		panic(err)
+	}
+	labels := make([]int, 3)
+	if err := m.EvaluateCSRInto(nil, nil, labels, x); err != nil {
+		panic(err)
+	}
+	fmt.Println(m.Means[0], labels)
+	// Output: [1 0 2] [0 0 0]
+}

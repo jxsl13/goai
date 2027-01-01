@@ -1,0 +1,270 @@
+package classic
+
+import (
+	"fmt"
+	"math"
+	"math/rand"
+	"runtime"
+	"sort"
+
+	"github.com/jxsl13/goai/internal/parallel"
+)
+
+// FitCSR fits a diagonal Gaussian mixture to finite compressed rows.
+// Missing entries are zero. Model parameters and responsibilities are
+// dense, but the sample matrix stays compressed. Grouping zero terms
+// changes rounding and can change the local optimum compared with Fit.
+func (m *GaussianMixture) FitCSR(x CSR) error {
+	n, d, k := len(x.RowPtr)-1, x.Cols, m.cfg.k
+	if m.cfg.covariance != GMMDiag || n <= 0 || d <= 0 || k < 1 || k > n || !(m.cfg.regCovar >= 0) || math.IsInf(m.cfg.regCovar, 0) {
+		return fmt.Errorf("classic: gmm FitCSR requires diagonal covariance, valid dimensions and nonnegative finite regularization")
+	}
+	if d > math.MaxInt/8/((k+7)&^7) || n > math.MaxInt/8/k {
+		return fmt.Errorf("classic: gmm CSR parameters too large")
+	}
+	if _, err := x.validate(); err != nil {
+		return err
+	}
+	var labels []int
+	if k > 1 {
+		var err error
+		_, labels, err = KMeansCSR(x, gmmSeedsCSR(x, k, m.cfg.seed), 100)
+		if err != nil {
+			return err
+		}
+	}
+	next := GaussianMixture{cfg: m.cfg, nFeat: d, cov: gmmRows(k, d), invCov: gmmRows(k, d)}
+	next.initParameters(k, d)
+	resp := gmmRows(n, k)
+	for i, r := range resp {
+		if k == 1 {
+			r[0] = 1
+		} else {
+			r[labels[i]] = 1
+		}
+	}
+	errs := make([]error, k)
+	update := func() error {
+		gmmParallelCSR(x, k, k, func(lo, hi int) {
+			for c := lo; c < hi; c++ {
+				errs[c] = next.momentCSR(x, resp, c)
+			}
+		})
+		for _, err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := update(); err != nil {
+		return err
+	}
+	if err := next.runEM(resp, labels, func(logW []float64, out gmmOutputs) {
+		next.evaluateCSR(x, logW, out)
+	}, update); err != nil {
+		return err
+	}
+	for _, ll := range next.llHistory {
+		if math.IsNaN(ll) || math.IsInf(ll, 0) {
+			return fmt.Errorf("classic: gmm nonfinite CSR likelihood")
+		}
+	}
+	*m = next
+	return nil
+}
+
+// Seed with the same random draws as dense k-means++. Only the selected
+// rows need dense storage for the Lloyd iterations.
+func gmmSeedsCSR(x CSR, k int, seed int64) [][]float64 {
+	n := len(x.RowPtr) - 1
+	rng := rand.New(rand.NewSource(seed))
+	pick := rng.Intn(n)
+	centers := gmmRows(k, x.Cols)
+	dist := make([]float64, n)
+	for c, center := range centers {
+		q := x.row(pick)
+		for a, j := range q.cols {
+			center[j] = q.vals[a]
+		}
+		if c == k-1 {
+			break
+		}
+		var total float64
+		for i := range dist {
+			if c == 0 {
+				dist[i] = math.Inf(1)
+			}
+			dist[i] = min(dist[i], csrDistance(q, x.row(i), false, dist[i]))
+			total += dist[i]
+		}
+		target := rng.Float64() * total
+		var acc float64
+		for i, v := range dist {
+			acc += v
+			if acc >= target {
+				pick = i
+				break
+			}
+		}
+	}
+	return centers
+}
+
+// Accumulate centered squares directly. The inverse variance buffer is
+// available for the mass of rows storing each feature until finishDiag.
+func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
+	mean, v, seen := m.Means[c], m.cov[c], m.invCov[c]
+	clear(mean)
+	clear(v)
+	clear(seen)
+	var sum float64
+	for i, r := range resp {
+		w := r[c]
+		if w == 0 {
+			continue
+		}
+		sum += w
+		q := x.row(i)
+		for a, j := range q.cols {
+			mean[j] += w * q.vals[a]
+			seen[j] += w
+		}
+	}
+	inv := 1 / (sum + 1e-300)
+	m.Weights[c] = sum / float64(len(resp))
+	for j := range mean {
+		mean[j] *= inv
+		missing := sum - seen[j]
+		// Nearly universal features can hide a tiny missing responsibility
+		// in the subtraction. Recover it directly before scaling by mean².
+		if missing < sum*1e-5 && mean[j] != 0 {
+			missing = 0
+			for i, r := range resp {
+				if r[c] == 0 {
+					continue
+				}
+				cols := x.row(i).cols
+				if a := sort.SearchInts(cols, j); a == len(cols) || cols[a] != j {
+					missing += r[c]
+				}
+			}
+		}
+		v[j] = missing * mean[j] * mean[j]
+	}
+	for i, r := range resp {
+		w := r[c]
+		if w == 0 {
+			continue
+		}
+		q := x.row(i)
+		for a, j := range q.cols {
+			diff := q.vals[a] - mean[j]
+			v[j] += w * diff * diff
+		}
+	}
+	for j, u := range v {
+		if variance := u*inv + m.cfg.regCovar; !(variance < math.Inf(1)) || math.IsInf(1/variance, 1) {
+			return fmt.Errorf("classic: gmm invalid CSR variance or precision at feature %d", j)
+		}
+	}
+	return m.finishDiag(c, inv)
+}
+
+// EvaluateCSRInto computes the same optional outputs as
+// [GaussianMixture.EvaluateInto] for diagonal models fitted by Fit or
+// FitCSR. The same length and non-aliasing rules apply. Combining the
+// zero terms can change rounding, including labels near a tie.
+func (m *GaussianMixture) EvaluateCSRInto(scores, probabilities []float64, labels []int, x CSR) error {
+	if !m.fitted || m.cfg.covariance != GMMDiag || x.Cols != m.nFeat {
+		return fmt.Errorf("classic: gmm EvaluateCSRInto requires a fitted diagonal model with matching width")
+	}
+	if _, err := x.validate(); err != nil {
+		return err
+	}
+	n, k := len(x.RowPtr)-1, m.cfg.k
+	if err := checkGMMOutputs(scores, probabilities, labels, n, k); err != nil {
+		return err
+	}
+	if n == 0 || scores == nil && probabilities == nil && (labels == nil || k == 1) {
+		clear(labels)
+		return nil
+	}
+	m.evaluateCSR(x, make([]float64, k), gmmOutputs{scores: scores, probabilities: probabilities, labels: labels})
+	return nil
+}
+
+func gmmParallelCSR(x CSR, k, count int, work func(int, int)) {
+	if count > 1 && len(x.RowPtr) > 768 && (len(x.Values)+len(x.RowPtr))*k >= 1<<13 && runtime.GOMAXPROCS(0) > 1 {
+		parallel.Rows(count, work)
+	} else {
+		work(0, count)
+	}
+}
+
+func (m *GaussianMixture) evaluateCSR(x CSR, logW []float64, out gmmOutputs) {
+	k := m.cfg.k
+	m.logWeights(logW)
+	zero := make([]float64, k)
+	for c, mu := range m.Means {
+		zero[c] = gmmZeroQuad(mu, m.invCov[c])
+	}
+	dlog := float64(m.nFeat) * 1.8378770664093453
+	gmmParallelCSR(x, k, len(x.RowPtr)-1, func(lo, hi int) {
+		sc := getGMMScratch(k, 0)
+		defer putGMMScratch(sc)
+		for i := lo; i < hi; i++ {
+			q := x.row(i)
+			for c, mu := range m.Means {
+				iv := m.invCov[c]
+				var removed, added float64
+				for a, j := range q.cols {
+					u := mu[j]
+					delta := q.vals[a] - u
+					removed += u * u * iv[j]
+					added += delta * delta * iv[j]
+				}
+				quad := (zero[c] - removed) + added
+				// Large matching coordinates can erase small residuals. Replay
+				// the centered terms in feature order without materializing a row.
+				if !(quad >= zero[c]*1e-4) || math.IsInf(zero[c], 0) {
+					quad = 0
+					a := 0
+					for j, u := range mu {
+						delta := -u
+						if a < len(q.cols) && q.cols[a] == j {
+							delta += q.vals[a]
+							a++
+						}
+						quad += delta * delta * iv[j]
+					}
+				}
+				sc.lr[c] = logW[c] + (-0.5*(dlog+quad) - m.logDetHalf[c])
+			}
+			out.finish(i, sc.lr)
+		}
+	})
+}
+
+// Pairwise summation bounds the reduction depth even for very wide
+// models. Four independent accumulators handle each leaf.
+func gmmZeroQuad(mu, iv []float64) float64 {
+	n := len(mu)
+	if n > 128 {
+		mid := n / 2
+		return gmmZeroQuad(mu[:mid], iv[:mid]) + gmmZeroQuad(mu[mid:], iv[mid:])
+	}
+	iv = iv[:n]
+	var a, b, c, d float64
+	j := 0
+	for ; j+4 <= n; j += 4 {
+		a += mu[j] * mu[j] * iv[j]
+		b += mu[j+1] * mu[j+1] * iv[j+1]
+		c += mu[j+2] * mu[j+2] * iv[j+2]
+		d += mu[j+3] * mu[j+3] * iv[j+3]
+	}
+	for ; j < n; j++ {
+		a += mu[j] * mu[j] * iv[j]
+	}
+	return (a + b) + (c + d)
+}
