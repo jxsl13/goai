@@ -1,0 +1,260 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6265	     65230 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    6882	     63379 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   13381	     31363 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   12519	     33536 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   24304	     17764 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	     600	    683816 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	     306	   1356973 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    2678	    140404 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    2683	    156966 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    4675	     90388 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1252	    339876 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1251	    349471 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3009	    117652 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    3468	    128057 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	    9952	     41223 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1209	    326420 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1237	    341075 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3820	    117468 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    2818	    138995 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     44055 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6163	     67755 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    5668	     73171 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   13023	     32827 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   10000	     46797 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   21169	     18606 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	    2019	    191866 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	    2488	    177845 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    5012	     83490 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    4958	     86932 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    5792	     72869 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1244	    361354 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1096	    354889 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    2403	    151983 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    1126	    314865 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     41398 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1260	    353160 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	     939	    703074 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3871	    120590 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3253	    123930 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     39646 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6385	     64773 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    6616	     91262 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   12654	     32766 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   12242	     34742 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   15145	     29383 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	    2307	    186898 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	    2449	    207357 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    4942	     88221 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    3256	    108180 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    4737	     82670 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	     652	   1322613 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	     175	   2067738 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    1868	    199924 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	     933	    694689 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	    6439	     62592 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	     892	   1076075 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	     411	   1020410 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    1678	    279093 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    2394	    167417 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     56807 ns/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    3181	    122983 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    5132	     79801 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   10000	     40423 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	    8960	     56081 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   14124	     25705 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	     560	   1391377 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	     163	   2288698 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    3307	    123056 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    3217	    140429 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    5613	     85990 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	     943	    437191 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1017	    672024 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3266	    125907 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    3330	    157373 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     38843 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1188	    358790 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1243	    343775 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3466	    116481 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3141	    135464 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     43935 ns/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6180	     68215 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    5932	     64080 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   12069	     34932 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   10000	     37849 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   21834	     19393 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	     237	   1711379 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	     152	   2809395 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    1040	    400064 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    1933	    185123 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    4842	     86950 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1220	    335270 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1278	    333775 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3658	    117100 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    3280	    126806 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     41499 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1287	    325435 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1249	    343300 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3837	    106910 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3524	    117319 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     41031 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6416	     63248 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    6889	     61999 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   13650	     30982 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   12374	     33963 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   24045	     17416 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	    2260	    185142 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	    2380	    175396 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    4838	     81714 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    4999	     85114 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    5782	     71667 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1266	    348706 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1246	    330920 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3547	    115824 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    3376	    125006 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     40711 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1192	    343575 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1240	    343302 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3334	    108032 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3616	    116865 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     40492 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6391	     64321 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    6934	     62173 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   13892	     30206 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   12957	     32421 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   25208	     16571 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	    2335	    184690 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	    2433	    173174 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    4963	     85023 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    4725	     88086 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    5462	     75537 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1142	    365197 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1130	    346554 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3543	    115505 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    3896	    115694 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     41278 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1296	    321260 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1246	    345310 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3556	    106197 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3709	    116166 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     51976 ns/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6260	     65132 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    6272	     63385 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   13333	     31449 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   12679	     33105 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   24230	     18282 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	     356	   1002209 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	     308	   1415087 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    2538	    176950 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    2407	    239659 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    4614	    141080 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	     970	    417709 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1132	    383049 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    1888	    206053 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    1011	    494206 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     43028 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1214	    574335 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1243	    392333 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3496	    131117 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3276	    134892 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     42718 ns/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6115	     68373 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    4227	    104083 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   10000	     35288 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	    8458	     44314 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   17298	     25488 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	     520	    902600 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	     258	   2140621 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    2023	    238344 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    2121	    189559 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    5227	    141745 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1005	    411149 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1221	    376321 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3106	    260295 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	     570	    898501 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	    9960	     39027 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	     874	    563995 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	     880	    429500 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    2926	    263732 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    2547	    161865 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     49036 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/shuffled/knnReg-12         	    6211	     65540 ns/op
+BenchmarkQueryReuse/shuffled/svc-12            	    6926	     62011 ns/op
+BenchmarkQueryReuse/shuffled/forest-12         	   13550	     30770 ns/op
+BenchmarkQueryReuse/shuffled/forestReg-12      	   12648	     33203 ns/op
+BenchmarkQueryReuse/shuffled/gmm-12            	   24391	     17540 ns/op
+BenchmarkQueryReuse/shuffledSparse/knnReg-12   	    2043	    199987 ns/op
+BenchmarkQueryReuse/shuffledSparse/svc-12      	    2037	    218049 ns/op
+BenchmarkQueryReuse/shuffledSparse/forest-12   	    5089	     82241 ns/op
+BenchmarkQueryReuse/shuffledSparse/forestReg-12         	    4948	     88877 ns/op
+BenchmarkQueryReuse/shuffledSparse/gmm-12               	    5718	     72982 ns/op
+BenchmarkQueryReuse/varying/knnReg-12                   	    1260	    337570 ns/op
+BenchmarkQueryReuse/varying/svc-12                      	    1272	    336772 ns/op
+BenchmarkQueryReuse/varying/forest-12                   	    3592	    115771 ns/op
+BenchmarkQueryReuse/varying/forestReg-12                	    3418	    123527 ns/op
+BenchmarkQueryReuse/varying/gmm-12                      	   10000	     40722 ns/op
+BenchmarkQueryReuse/distinct/knnReg-12                  	    1250	    339057 ns/op
+BenchmarkQueryReuse/distinct/svc-12                     	    1239	    337718 ns/op
+BenchmarkQueryReuse/distinct/forest-12                  	    3709	    114219 ns/op
+BenchmarkQueryReuse/distinct/forestReg-12               	    3314	    124961 ns/op
+BenchmarkQueryReuse/distinct/gmm-12                     	   10000	     40551 ns/op
+PASS

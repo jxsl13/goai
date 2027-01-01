@@ -3,6 +3,7 @@ package classic
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +19,11 @@ var queryCases = []queryCase{
 	{"few", 512, 16, 1024, 16},
 	{"mixed", 512, 16, 1024, 128},
 	{"wide", 512, 64, 1025, 33},
+	{"constant", 512, 16, 1024, 32},
+	{"sparse", 512, 64, 1024, 32},
+	{"shuffled", 512, 16, 1024, 32},
+	{"shuffledSparse", 512, 64, 1024, 32},
+	{"varying", 512, 16, 1024, 1024},
 	{"distinct", 512, 16, 1024, 1024},
 	{"short", 512, 16, 32, 32},
 }
@@ -26,7 +32,19 @@ func (c queryCase) data() ([][]float64, []int, []float64, [][]float64) {
 	rows, _ := knnGeometryData(c.n+c.q, c.d, "uniform")
 	x, q := rows[:c.n], rows[c.n:]
 	for i := range q {
-		copy(q[i], q[i%c.unique])
+		if c.name == "sparse" || c.name == "shuffledSparse" {
+			clear(q[i])
+			q[i][1+i%c.unique] = 1
+		} else {
+			copy(q[i], q[i%c.unique])
+			if c.name == "constant" || c.name == "varying" {
+				q[i][0], q[i][c.d/2], q[i][c.d-1] = .5, .5, .5
+			}
+		}
+	}
+	if c.name == "shuffled" || c.name == "shuffledSparse" {
+		rng := rand.New(rand.NewPCG(45, 111))
+		rng.Shuffle(len(q), func(i, j int) { q[i], q[j] = q[j], q[i] })
 	}
 	y, z := make([]int, c.n), make([]float64, c.n)
 	for i, r := range x {
@@ -142,5 +160,19 @@ func TestExportQueryReuse(t *testing.T) {
 		if err := f.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkQueryDetection(b *testing.B) {
+	for _, c := range queryCases {
+		if c.q < 128 {
+			continue
+		}
+		_, _, _, q := c.data()
+		b.Run(c.name, func(b *testing.B) {
+			for b.Loop() {
+				repeatedQueries(q)
+			}
+		})
 	}
 }

@@ -150,3 +150,58 @@ func TestRepeatedQueries(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestQueryEqualBits(t *testing.T) {
+	for _, d := range []int{1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 64, 127, 128, 255, 784} {
+		a, b := make([]float64, d), make([]float64, d+1)
+		b = b[1:]
+		for j := range d {
+			a[j] = math.Float64frombits(0x7ff8000000000031)
+			b[j] = math.Float64frombits(0x7ff8000000000032)
+			if sameQuery(a, b) {
+				t.Fatalf("missed NaN payload at width %d index %d", d, j)
+			}
+			b[j] = a[j]
+			if !sameQuery(a, b) {
+				t.Fatalf("equal bits rejected at width %d index %d", d, j)
+			}
+			a[j], b[j] = 0, math.Copysign(0, -1)
+			if sameQuery(a, b) {
+				t.Fatalf("merged signed zero at width %d index %d", d, j)
+			}
+			b[j] = 0
+		}
+	}
+}
+
+func TestAdaptiveQueryProbe(t *testing.T) {
+	for _, c := range queryCases {
+		_, _, _, q := c.data()
+		b := compactQueries(q)
+		if c.unique == c.q {
+			if b != nil {
+				t.Fatalf("%s compacted distinct rows", c.name)
+			}
+			continue
+		}
+		if b == nil {
+			t.Fatalf("%s missed duplicates", c.name)
+		}
+		for i, j := range b.index {
+			if j > i || !slices.Equal(q[i], b.rows[j]) {
+				t.Fatalf("%s mapping %d -> %d", c.name, i, j)
+			}
+		}
+		b.release()
+	}
+	// Every sample shares column zero. A single moving flag forces
+	// a second probe and verifies ranks beyond the first vector.
+	rows := gmmRows(1024, 65)
+	for i, row := range rows {
+		row[1+i%31] = 1
+	}
+	rows[1] = rows[0]
+	if col, ok := queryProbe(rows); !ok || col != -1 {
+		t.Fatalf("expected full-row probe, got %d %t", col, ok)
+	}
+}

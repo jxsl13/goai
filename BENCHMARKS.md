@@ -1585,6 +1585,14 @@ classification from 494.06 to 21.08 µs. Distinct batches can incur
 sampling overhead.
 [Paired timings, external comparisons and output checks](internal/benchcompare/leadership/evidence/m2-query-reuse-20270101/README.md).
 
+Adaptive sampling reduced the distinct-query check on M2 Pro from
+345 to 105 ns. With 32 distinct one-hot rows among 1024 queries,
+one-worker RBF scoring fell from 3213 to 121 µs. Shuffling those
+queries still gave a 20.91× speedup. In a longer twelve-worker
+comparison, portable forest regression on distinct queries finished
+within 1% of the build before duplicate detection.
+[Adaptive detection, shuffled inputs and longer controls](internal/benchcompare/leadership/evidence/m2-query-probe-20270101/README.md).
+
 ### Gaussian naive Bayes
 
 At 12 workers on M2 Pro, predicting probabilities for 1024 rows with
