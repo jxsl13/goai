@@ -70,7 +70,7 @@ func NewLookahead(base Optimizer, params []*tensor.Tensor, opts ...LookaheadOpti
 	for i, p := range params {
 		l.slow[i] = make([]float64, p.Numel())
 		if p.IsContiguous() {
-			lookaheadDense(p, l.slow[i], l.Alpha, true)
+			captureDenseState(p, l.slow[i])
 			continue
 		}
 		//perfscan:ignore PS1001 NewLookahead constructor slow-weight init, one-time
@@ -95,7 +95,7 @@ func (l *Lookahead) Step(grad GradFn) error {
 	for pi, p := range l.Params {
 		slow := l.slow[pi]
 		if p.IsContiguous() {
-			lookaheadDense(p, slow, l.Alpha, false)
+			lookaheadDense(p, slow, l.Alpha)
 			continue
 		}
 		for i := range p.Numel() {
@@ -109,52 +109,35 @@ func (l *Lookahead) Step(grad GradFn) error {
 	return nil
 }
 
-// Capture the initial fast weights or synchronize the two copies. Only
-// half precision needs scratch, bounded to one tile per worker.
-func lookaheadDense(p *tensor.Tensor, slow []float64, alpha float64, init bool) {
+// Synchronize the fast and slow copies. Only half precision needs scratch.
+func lookaheadDense(p *tensor.Tensor, slow []float64, alpha float64) {
 	n := p.Numel()
 	if n < parStepMinElems {
-		lookaheadRange(p, slow, alpha, init, 0, n)
+		lookaheadRange(p, slow, alpha, 0, n)
 		return
 	}
-	parStep(n, func(lo, hi int) { lookaheadRange(p, slow, alpha, init, lo, hi) })
+	parStep(n, func(lo, hi int) { lookaheadRange(p, slow, alpha, lo, hi) })
 }
 
-func lookaheadRange(p *tensor.Tensor, slow []float64, alpha float64, init bool, lo, hi int) {
+func lookaheadRange(p *tensor.Tensor, slow []float64, alpha float64, lo, hi int) {
 	// On M2 Pro, parallel native-weight syncs stream faster with the
 	// scalar loop. Keep vectorization for single ranges and half tiles.
 	whole := lo == 0 && hi == len(slow)
 	if x := flatF64(p); x != nil {
-		if init {
-			copy(slow[lo:hi], x[lo:hi])
-		} else {
-			lookaheadSync(x[lo:hi], slow[lo:hi], alpha, whole)
-		}
+		lookaheadSync(x[lo:hi], slow[lo:hi], alpha, whole)
 		return
 	}
 	if x := flatF32(p); x != nil {
-		lookaheadFloat32(x[lo:hi], slow[lo:hi], alpha, init, whole)
+		lookaheadSync(x[lo:hi], slow[lo:hi], alpha, whole)
 		return
 	}
 	var buf [stepTile]float32
 	for start := lo; start < hi; start += stepTile {
 		end := min(start+stepTile, hi)
 		fast := loadStepTile(p, start, end, buf[:end-start])
-		lookaheadFloat32(fast, slow[start:end], alpha, init, true)
-		if !init {
-			storeStepTile(p, start, end, fast)
-		}
+		lookaheadSync(fast, slow[start:end], alpha, true)
+		storeStepTile(p, start, end, fast)
 	}
-}
-
-func lookaheadFloat32(fast []float32, slow []float64, alpha float64, init, vector bool) {
-	if init {
-		for i := lookaheadCapturePrefix(fast, slow); i < len(fast); i++ {
-			slow[i] = float64(fast[i])
-		}
-		return
-	}
-	lookaheadSync(fast, slow, alpha, vector)
 }
 
 func lookaheadSync[T float32 | float64](fast []T, slow []float64, alpha float64, vector bool) {

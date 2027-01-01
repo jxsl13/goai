@@ -15,6 +15,63 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Optimizer checkpoints on Apple M2 Pro, 2027-01-01
+
+Index reconstruction and offset calculations took 41% of CPU samples
+when restoring two 1024 × 1024 AdamW moments. SGD, Adam and AdamW, Lion,
+Muon and Adafactor now validate the entire state map before copying
+directly into private buffers. Large tensors split across workers.
+For many smaller tensors the workers split the list of copies instead.
+Snapshots retain independent storage with one fewer full copy.
+
+Median milliseconds per AdamW checkpoint operation, previous GoAI → new
+GoAI. Shape is parameter count × rows × columns. Snapshot copies both
+FP64 moments and scalars. Restore uses contiguous FP64 inputs, BF16
+widens the moments, transpose reads FP64 views, and file includes reading
+and restoring a warm-cache FP64 safetensors file.
+
+Torch shows PyTorch 2.12.1 tensor operations on the same buffers.
+Snapshots use clone. Restore columns show the faster median of `copy_`
+and foreach copies into preallocated FP64 buffers. File uses safetensors
+0.8.0 with the same keys and values. These controls omit optimizer
+validation and measure independent copies. An operation that only
+returns references to existing state would do less work.
+
+| Operation | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---:|---:|---:|---:|
+| Snapshot | 1 × 4096 × 16 | 0.179 → 0.105 | 0.024 | 0.176 → 0.111 | 0.066 |
+| Restore | 1 × 4096 × 16 | 0.605 → 0.022 | 0.022 | 0.628 → 0.023 | 0.062 |
+| BF16 | 1 × 4096 × 16 | 0.649 → 0.026 | 0.019 | 0.648 → 0.029 | 0.063 |
+| Transpose | 1 × 4096 × 16 | 0.627 → 0.064 | 0.083 | 0.610 → 0.065 | 0.084 |
+| File | 1 × 4096 × 16 | 0.775 → 0.197 | 0.122 | 0.745 → 0.169 | 0.173 |
+| Snapshot | 1 × 1024 × 1024 | 1.617 → 0.969 | 0.425 | 1.725 → 0.967 | 0.116 |
+| Restore | 1 × 1024 × 1024 | 9.358 → 0.413 | 0.394 | 9.291 → 0.261 | 0.107 |
+| BF16 | 1 × 1024 × 1024 | 9.778 → 0.481 | 0.305 | 9.868 → 0.207 | 0.092 |
+| Transpose | 1 × 1024 × 1024 | 9.956 → 2.070 | 1.941 | 9.966 → 0.400 | 2.052 |
+| File | 1 × 1024 × 1024 | 10.858 → 2.196 | 1.243 | 10.928 → 2.140 | 0.610 |
+| Snapshot | 16 × 256 × 256 | 1.486 → 1.024 | 0.483 | 1.607 → 0.903 | 1.133 |
+| Restore | 16 × 256 × 256 | 9.331 → 0.410 | 0.432 | 9.376 → 0.233 | 1.002 |
+| BF16 | 16 × 256 × 256 | 9.788 → 0.478 | 0.320 | 9.903 → 0.157 | 0.985 |
+| Transpose | 16 × 256 × 256 | 9.606 → 1.352 | 1.530 | 9.725 → 0.278 | 1.604 |
+| File | 16 × 256 × 256 | 10.730 → 2.083 | 1.482 | 10.968 → 1.975 | 1.808 |
+
+On eight workers, restoring one 1024 × 1024 matrix from memory fell
+from 9.29 to 0.26 ms, with allocation falling from 16 MiB to 605 bytes.
+Snapshot and file restore allocations each fell from 32 to 16 MiB.
+Restoring sixteen BF16 matrices improved 62.95× over prior GoAI and
+6.26× over the faster Torch copy. Torch remained faster in 18 of 30
+comparisons, including the 1024 × 1024 file load. These timings do not
+measure cold storage or model weight loading.
+
+Use Go 1.27.5 with `CGO_ENABLED=0 go test -c -o /tmp/after ./nn` and
+repeat for `/tmp/before` on `8e03e098e` with
+`nn/optim_state_bench_test.go` added. Run
+`python3 internal/benchcompare/optim_state_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-optim-state-20270101/timings.csv)
+cover eight rounds alternating execution order and six timed operations
+per trial. Resume tests use varying gradients and compare the resumed
+trajectory with uninterrupted training.
+
 ## Wide Muon products on Apple M2 Pro, 2027-01-01
 
 Newton-Schulz took 81% of CPU samples on a 128 × 1024 BF16 projection.
