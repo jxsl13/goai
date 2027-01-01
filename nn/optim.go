@@ -3,6 +3,7 @@ package nn
 import (
 	"fmt"
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/internal/strided"
@@ -396,21 +397,39 @@ func (a *AdamF32) Step(grad GradFn) error {
 			return fmt.Errorf("nn: AdamF32 parameter %d requires contiguous F32 parameter and gradient", pi)
 		}
 		m, v := a.m[pi], a.v[pi]
-		vectorOK := p.Storage() != g.Storage()
-		parStep(len(gf), func(lo, hi int) {
-			if vectorOK {
-				lo += adamF32VectorPrefix(pf[lo:hi], gf[lo:hi], m[lo:hi], v[lo:hi], &rates)
-			}
-			for i := lo; i < hi; i++ {
-				gv := gf[i]
-				m[i] = b1*m[i] + (float32(1)-b1)*gv
-				v[i] = b2*v[i] + (float32(1)-b2)*gv*gv
-				mh, vh := m[i]*ic1, v[i]*ic2
-				pf[i] = pf[i]*decay - lr*mh/(float32(math.Sqrt(float64(vh)))+eps)
-			}
-		})
+		// A wrapped gradient can overlap a weight even with distinct
+		// storage objects. Preserve scalar order for shifted views.
+		if strided.OverlapF32(pf, gf) {
+			adamF32Range(pf, gf, m, v, &rates, false)
+		} else if len(gf) < parStepMinElems || runtime.GOMAXPROCS(0) == 1 {
+			adamF32Range(pf, gf, m, v, &rates, true)
+		} else {
+			adamF32Parallel(pf, gf, m, v, rates)
+		}
 	}
 	return nil
+}
+
+// Keep the worker closure off the serial path for small adapter matrices,
+// normalization weights and biases.
+func adamF32Parallel(p, g, m, v []float32, rates adamF32Coefficients) {
+	parStep(len(g), func(lo, hi int) {
+		adamF32Range(p[lo:hi], g[lo:hi], m[lo:hi], v[lo:hi], &rates, true)
+	})
+}
+
+func adamF32Range(p, g, m, v []float32, r *adamF32Coefficients, vector bool) {
+	start := 0
+	if vector {
+		start = adamF32VectorPrefix(p, g, m, v, r)
+	}
+	for i := start; i < len(g); i++ {
+		gv := g[i]
+		m[i] = float32(r.beta1*m[i]) + r.oneMinusBeta1*gv
+		v[i] = r.beta2*v[i] + float32(r.oneMinusBeta2*gv*gv)
+		mh, vh := m[i]*r.invCorrection1, v[i]*r.invCorrection2
+		p[i] = p[i]*r.decay - r.lr*mh/(float32(math.Sqrt(float64(vh)))+r.eps)
+	}
 }
 
 // ClipGradNorm rescales all gradients so their combined global L2 norm does not

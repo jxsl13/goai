@@ -10,7 +10,7 @@ import (
 )
 
 func TestAdamF32NEONStateBits(t *testing.T) {
-	for _, size := range []int{63, 64, 129} {
+	for _, size := range []int{63, 64, 65, 79, 129, 4095, 4096, 4097, 8207} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			p := tensor.New(tensor.F32, tensor.Shape{size})
 			g := tensor.New(tensor.F32, p.Shape())
@@ -84,6 +84,32 @@ func matchAdamF32Bits(t *testing.T, name string, got, want []float32) {
 	for i, value := range got {
 		if math.Float32bits(value) != math.Float32bits(want[i]) {
 			t.Fatalf("%s[%d] = %08x, want %08x", name, i, math.Float32bits(value), math.Float32bits(want[i]))
+		}
+	}
+}
+
+// Two WrapFloat32 calls can create different Storage objects over
+// overlapping rows. The update must observe prior writes in index order.
+func TestAdamF32WrappedOverlap(t *testing.T) {
+	for _, size := range []int{129, 1<<18 + 17} {
+		values := make([]float32, size+1)
+		for i := range values {
+			values[i] = float32(i%251-125) / 257
+		}
+		shape := tensor.Shape{size}
+		p := tensor.WrapFloat32(shape, values[1:])
+		g := tensor.WrapFloat32(shape, values[:size])
+		a := NewAdamWF32([]*tensor.Tensor{p}, .003, .01)
+		want := slices.Clone(values)
+		m, v := make([]float32, size), make([]float32, size)
+		for step := 1; step <= 3; step++ {
+			referenceAdamF32(want[1:], want[:size], m, v, a, step)
+			if err := a.Step(func(*tensor.Tensor) *tensor.Tensor { return g }); err != nil {
+				t.Fatal(err)
+			}
+			matchAdamF32Bits(t, "overlap", values, want)
+			matchAdamF32Bits(t, "m", a.m[0], m)
+			matchAdamF32Bits(t, "v", a.v[0], v)
 		}
 	}
 }
