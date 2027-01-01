@@ -89,19 +89,7 @@ type sparseRegressionTree struct {
 
 func (b *cartBuilder) buildSparseRegression(x CSR) *cartNode {
 	n := len(b.yf)
-	data := cartEntries(x)
-	// The dense radix sort is stable. Restore input order only within
-	// equal nonzero runs, since classification can ignore that order.
-	for i := 0; i < len(data); {
-		j := i + 1
-		for j < len(data) && data[j].feature == data[i].feature && data[j].value == data[i].value {
-			j++
-		}
-		if j > i+1 {
-			slices.SortFunc(data[i:j], func(a, b cartEntry) int { return cmp.Compare(a.row, b.row) })
-		}
-		i = j
-	}
+	data := orderedCartEntries(x)
 	b.goLeft = make([]uint8, n)
 	b.part = make([]int, n)
 	r := sparseRegressionTree{cartBuilder: b, order: make([]cartEntry, n), tmp: make([]cartEntry, len(data))}
@@ -403,4 +391,21 @@ func csrNegativeZeros(x CSR) map[uint32][]int {
 		}
 	}
 	return negative
+}
+
+func orderedCartEntries(x CSR) []cartEntry {
+	data := cartEntries(x)
+	// The dense radix sort is stable. Restore input order only within
+	// equal nonzero runs, since classification can ignore that order.
+	for i := 0; i < len(data); {
+		j := i + 1
+		for j < len(data) && data[j].feature == data[i].feature && data[j].value == data[i].value {
+			j++
+		}
+		if j > i+1 {
+			slices.SortFunc(data[i:j], func(a, b cartEntry) int { return cmp.Compare(a.row, b.row) })
+		}
+		i = j
+	}
+	return data
 }

@@ -532,6 +532,13 @@ func newGBMGrower(c gbmConfig, x [][]float64, n, d int) gbmGrower {
 	if b := newOrdinalGrower(c, x, n, d); b != nil {
 		return b
 	}
+	if n >= gbmRadixCutoff && n <= 1<<24 && d >= 64 && d <= binaryMaxFeatures {
+		if csr := compressSparseRows(x); csr != nil {
+			b := newSparseBoost(c, x, *csr)
+			releaseCompressedRows(csr)
+			return b
+		}
+	}
 	b := newGBMBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf)
 	b.newton = c.newton
 	return b
