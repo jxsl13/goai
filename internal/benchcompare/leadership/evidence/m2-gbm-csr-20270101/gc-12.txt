@@ -1,0 +1,288 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    19           5928283 ns/op         1661425 B/op        235 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    21           5734730 ns/op         1568515 B/op        244 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    14           8214884 ns/op         2114898 B/op        234 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    16           6838456 ns/op         2209511 B/op        244 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      27           3938963 ns/op          861071 B/op        229 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      27           4362167 ns/op          953871 B/op        232 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 22           5019807 ns/op          875957 B/op        423 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 12           9564611 ns/op         1022497 B/op        388 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    32           3663536 ns/op          896262 B/op        233 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    33           3466612 ns/op          963675 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     25           4382678 ns/op         1207784 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     26           4432016 ns/op         1224421 B/op        306 allocs/op
+BenchmarkSparseBoost/control/reg-12                   30           4089867 ns/op         1792979 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   28           4293247 ns/op         1800940 B/op        459 allocs/op
+BenchmarkSparseHistogram/narrow/reg-12                45           2599953 ns/op         1992322 B/op        262 allocs/op
+BenchmarkSparseHistogram/narrow/cls-12                40           2966033 ns/op         1940086 B/op        267 allocs/op
+BenchmarkSparseHistogram/topics/reg-12                32           3600440 ns/op         2482108 B/op        261 allocs/op
+BenchmarkSparseHistogram/topics/cls-12                28           4091626 ns/op         2535700 B/op        264 allocs/op
+BenchmarkSparseHistogram/wide/reg-12                  42           2862841 ns/op         1169121 B/op        260 allocs/op
+BenchmarkSparseHistogram/wide/cls-12                  38           3078480 ns/op         1164549 B/op        245 allocs/op
+BenchmarkSparseHistogram/quantized/reg-12             43           2662744 ns/op         1157503 B/op        464 allocs/op
+BenchmarkSparseHistogram/quantized/cls-12             31           3832401 ns/op         1175027 B/op        375 allocs/op
+BenchmarkSparseHistogram/sample/reg-12                52           2133562 ns/op         1148042 B/op        259 allocs/op
+BenchmarkSparseHistogram/sample/cls-12                48           2449132 ns/op         1139994 B/op        257 allocs/op
+BenchmarkSparseHistogram/flags/reg-12                 40           2926741 ns/op         1182039 B/op        498 allocs/op
+BenchmarkSparseHistogram/flags/cls-12                 39           3008202 ns/op         1198602 B/op        511 allocs/op
+BenchmarkSparseHistogram/control/reg-12               30           3932606 ns/op         1192998 B/op        298 allocs/op
+BenchmarkSparseHistogram/control/cls-12               28           4107310 ns/op         1201351 B/op        303 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRBoost/narrow/reg-12                       22           5032530 ns/op         1310554 B/op        228 allocs/op
+BenchmarkCSRBoost/narrow/cls-12                       24           5047387 ns/op         1342570 B/op        240 allocs/op
+BenchmarkCSRBoost/topics/reg-12                       15           7304267 ns/op         1729245 B/op        229 allocs/op
+BenchmarkCSRBoost/topics/cls-12                       19           6049847 ns/op         1766164 B/op        239 allocs/op
+BenchmarkCSRBoost/wide/reg-12                         37           3182877 ns/op          783706 B/op        227 allocs/op
+BenchmarkCSRBoost/wide/cls-12                         37           3139268 ns/op          870971 B/op        230 allocs/op
+BenchmarkCSRBoost/quantized/reg-12                    24           4879743 ns/op          897826 B/op        440 allocs/op
+BenchmarkCSRBoost/quantized/cls-12                    12           9176000 ns/op          932024 B/op        403 allocs/op
+BenchmarkCSRBoost/sample/reg-12                       31           3819145 ns/op          776427 B/op        229 allocs/op
+BenchmarkCSRBoost/sample/cls-12                       33           3624067 ns/op          792798 B/op        229 allocs/op
+BenchmarkCSRBoost/flags/reg-12                        60           1957715 ns/op          879047 B/op        227 allocs/op
+BenchmarkCSRBoost/flags/cls-12                        28           3929996 ns/op         1222383 B/op        305 allocs/op
+BenchmarkCSRBoost/control/reg-12                      34           4155146 ns/op         1820229 B/op        467 allocs/op
+BenchmarkCSRBoost/control/cls-12                      27           4410003 ns/op         1828194 B/op        460 allocs/op
+BenchmarkCSRHistogram/narrow/reg-12                   51           2342513 ns/op         1577490 B/op        256 allocs/op
+BenchmarkCSRHistogram/narrow/cls-12                   45           2734784 ns/op         1593423 B/op        260 allocs/op
+BenchmarkCSRHistogram/topics/reg-12                   38           3300689 ns/op         2119586 B/op        257 allocs/op
+BenchmarkCSRHistogram/topics/cls-12                   34           3584277 ns/op         2136467 B/op        258 allocs/op
+BenchmarkCSRHistogram/wide/reg-12                     63           1877266 ns/op         1119760 B/op        258 allocs/op
+BenchmarkCSRHistogram/wide/cls-12                     56           2135574 ns/op         1126402 B/op        242 allocs/op
+BenchmarkCSRHistogram/quantized/reg-12                49           2523901 ns/op         1175365 B/op        481 allocs/op
+BenchmarkCSRHistogram/quantized/cls-12                32           3616999 ns/op         1152824 B/op        390 allocs/op
+BenchmarkCSRHistogram/sample/reg-12                   51           2308671 ns/op          997736 B/op        255 allocs/op
+BenchmarkCSRHistogram/sample/cls-12                   46           2588651 ns/op         1010108 B/op        252 allocs/op
+BenchmarkCSRHistogram/flags/reg-12                    87           1376720 ns/op         1076124 B/op        241 allocs/op
+BenchmarkCSRHistogram/flags/cls-12                    49           2498414 ns/op         1200236 B/op        252 allocs/op
+BenchmarkCSRHistogram/control/reg-12                  27           4152196 ns/op         1220268 B/op        299 allocs/op
+BenchmarkCSRHistogram/control/cls-12                  27           4403238 ns/op         1228614 B/op        304 allocs/op
+BenchmarkSparseBoost/narrow/reg-12                    20           5772612 ns/op         1731006 B/op        234 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    21           5619792 ns/op         1673915 B/op        246 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    14           8302384 ns/op         2150286 B/op        235 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    16           6831646 ns/op         2178347 B/op        245 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      30           3875418 ns/op          858387 B/op        230 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      28           4194360 ns/op          953401 B/op        233 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 21           5094494 ns/op          931639 B/op        425 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 12           9797854 ns/op          992351 B/op        388 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    30           3824854 ns/op          954505 B/op        234 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    36           3441595 ns/op          965259 B/op        234 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     26           4438713 ns/op         1207772 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     26           4442335 ns/op         1224425 B/op        306 allocs/op
+BenchmarkSparseBoost/control/reg-12                   27           4301753 ns/op         1792938 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   27           4590187 ns/op         1800914 B/op        459 allocs/op
+BenchmarkSparseHistogram/narrow/reg-12                44           2700043 ns/op         1952128 B/op        262 allocs/op
+BenchmarkSparseHistogram/narrow/cls-12                39           2988704 ns/op         1859298 B/op        265 allocs/op
+BenchmarkSparseHistogram/topics/reg-12                32           3578320 ns/op         2418628 B/op        261 allocs/op
+BenchmarkSparseHistogram/topics/cls-12                30           4056979 ns/op         2445879 B/op        262 allocs/op
+BenchmarkSparseHistogram/wide/reg-12                  39           3076558 ns/op         1208284 B/op        260 allocs/op
+BenchmarkSparseHistogram/wide/cls-12                  38           3166693 ns/op         1177674 B/op        244 allocs/op
+BenchmarkSparseHistogram/quantized/reg-12                     42           2782530 ns/op         1157915 B/op        464 allocs/op
+BenchmarkSparseHistogram/quantized/cls-12                     31           3877227 ns/op         1207088 B/op        374 allocs/op
+BenchmarkSparseHistogram/sample/reg-12                        55           2169053 ns/op         1132858 B/op        259 allocs/op
+BenchmarkSparseHistogram/sample/cls-12                        48           2422456 ns/op         1165608 B/op        256 allocs/op
+BenchmarkSparseHistogram/flags/reg-12                         40           2940308 ns/op         1182035 B/op        498 allocs/op
+BenchmarkSparseHistogram/flags/cls-12                         40           2991420 ns/op         1198585 B/op        511 allocs/op
+BenchmarkSparseHistogram/control/reg-12                       30           4092774 ns/op         1192984 B/op        298 allocs/op
+BenchmarkSparseHistogram/control/cls-12                       27           4320594 ns/op         1201354 B/op        303 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRBoost/narrow/reg-12                       21           5162081 ns/op         1310366 B/op        228 allocs/op
+BenchmarkCSRBoost/narrow/cls-12                       24           5024134 ns/op         1342575 B/op        240 allocs/op
+BenchmarkCSRBoost/topics/reg-12                       15           7291619 ns/op         1729606 B/op        229 allocs/op
+BenchmarkCSRBoost/topics/cls-12                       19           6071579 ns/op         1765892 B/op        239 allocs/op
+BenchmarkCSRBoost/wide/reg-12                         37           3167051 ns/op          783706 B/op        227 allocs/op
+BenchmarkCSRBoost/wide/cls-12                         37           3129222 ns/op          870970 B/op        230 allocs/op
+BenchmarkCSRBoost/quantized/reg-12                    24           4859901 ns/op          897816 B/op        440 allocs/op
+BenchmarkCSRBoost/quantized/cls-12                    12           9238122 ns/op          932034 B/op        403 allocs/op
+BenchmarkCSRBoost/sample/reg-12                       31           3821676 ns/op          776405 B/op        229 allocs/op
+BenchmarkCSRBoost/sample/cls-12                       32           3630406 ns/op          792792 B/op        229 allocs/op
+BenchmarkCSRBoost/flags/reg-12                        60           1951695 ns/op          879048 B/op        227 allocs/op
+BenchmarkCSRBoost/flags/cls-12                        31           3932878 ns/op         1222376 B/op        305 allocs/op
+BenchmarkCSRBoost/control/reg-12                      28           4230330 ns/op         1820219 B/op        467 allocs/op
+BenchmarkCSRBoost/control/cls-12                      26           4450455 ns/op         1828224 B/op        460 allocs/op
+BenchmarkCSRHistogram/narrow/reg-12                   51           2322257 ns/op         1577498 B/op        256 allocs/op
+BenchmarkCSRHistogram/narrow/cls-12                   44           2700711 ns/op         1593420 B/op        260 allocs/op
+BenchmarkCSRHistogram/topics/reg-12                   40           3034154 ns/op         2119576 B/op        257 allocs/op
+BenchmarkCSRHistogram/topics/cls-12                   34           3521764 ns/op         2136471 B/op        258 allocs/op
+BenchmarkCSRHistogram/wide/reg-12                     63           1871446 ns/op         1119760 B/op        258 allocs/op
+BenchmarkCSRHistogram/wide/cls-12                     57           2132461 ns/op         1126406 B/op        242 allocs/op
+BenchmarkCSRHistogram/quantized/reg-12                48           2473713 ns/op         1175363 B/op        481 allocs/op
+BenchmarkCSRHistogram/quantized/cls-12                33           3581109 ns/op         1152838 B/op        390 allocs/op
+BenchmarkCSRHistogram/sample/reg-12                   54           2217893 ns/op          997732 B/op        255 allocs/op
+BenchmarkCSRHistogram/sample/cls-12                   46           2585650 ns/op         1010110 B/op        252 allocs/op
+BenchmarkCSRHistogram/flags/reg-12                    94           1307707 ns/op         1076122 B/op        241 allocs/op
+BenchmarkCSRHistogram/flags/cls-12                    46           2529771 ns/op         1200226 B/op        252 allocs/op
+BenchmarkCSRHistogram/control/reg-12                  28           4021055 ns/op         1220248 B/op        299 allocs/op
+BenchmarkCSRHistogram/control/cls-12                  27           4188293 ns/op         1228615 B/op        304 allocs/op
+BenchmarkSparseBoost/narrow/reg-12                    21           5502458 ns/op         1725148 B/op        234 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    20           5512133 ns/op         1657309 B/op        246 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    14           7967482 ns/op         2200618 B/op        235 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    18           6607319 ns/op         2121144 B/op        244 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      32           3671281 ns/op          860446 B/op        230 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      28           4111558 ns/op          943314 B/op        233 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 24           4919859 ns/op          904288 B/op        424 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 12           9453896 ns/op          974424 B/op        388 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    32           3618880 ns/op          896380 B/op        233 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    34           3352859 ns/op          903404 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     26           4387175 ns/op         1207778 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     26           4434421 ns/op         1224430 B/op        306 allocs/op
+BenchmarkSparseBoost/control/reg-12                   30           4090097 ns/op         1792953 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   27           4327066 ns/op         1800930 B/op        459 allocs/op
+BenchmarkSparseHistogram/narrow/reg-12                44           2639320 ns/op         1978861 B/op        262 allocs/op
+BenchmarkSparseHistogram/narrow/cls-12                38           2997010 ns/op         1870225 B/op        265 allocs/op
+BenchmarkSparseHistogram/topics/reg-12                32           3668267 ns/op         2490422 B/op        261 allocs/op
+BenchmarkSparseHistogram/topics/cls-12                28           4166225 ns/op         2514506 B/op        262 allocs/op
+BenchmarkSparseHistogram/wide/reg-12                  40           2940538 ns/op         1200685 B/op        260 allocs/op
+BenchmarkSparseHistogram/wide/cls-12                  37           3172649 ns/op         1204198 B/op        244 allocs/op
+BenchmarkSparseHistogram/quantized/reg-12                     43           2741737 ns/op         1192296 B/op        465 allocs/op
+BenchmarkSparseHistogram/quantized/cls-12                     31           3830445 ns/op         1167571 B/op        374 allocs/op
+BenchmarkSparseHistogram/sample/reg-12                        56           2125544 ns/op         1120123 B/op        259 allocs/op
+BenchmarkSparseHistogram/sample/cls-12                        50           2428096 ns/op         1163127 B/op        256 allocs/op
+BenchmarkSparseHistogram/flags/reg-12                         42           2929558 ns/op         1182048 B/op        498 allocs/op
+BenchmarkSparseHistogram/flags/cls-12                         40           3026291 ns/op         1198594 B/op        511 allocs/op
+BenchmarkSparseHistogram/control/reg-12                       30           3909686 ns/op         1192987 B/op        298 allocs/op
+BenchmarkSparseHistogram/control/cls-12                       28           4137793 ns/op         1201358 B/op        303 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    19           5705603 ns/op         1625426 B/op        233 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    20           5731377 ns/op         1731242 B/op        246 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    14           8028289 ns/op         2165252 B/op        235 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    16           6863143 ns/op         2147357 B/op        244 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      30           3908972 ns/op          860564 B/op        229 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      26           4305216 ns/op          943109 B/op        232 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 22           5034786 ns/op          908366 B/op        423 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 12           9560052 ns/op          986637 B/op        387 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    32           3676988 ns/op          939196 B/op        233 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    33           3477181 ns/op          931018 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     27           4400853 ns/op         1207776 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     26           4427861 ns/op         1224422 B/op        306 allocs/op
+BenchmarkSparseBoost/control/reg-12                   28           4112042 ns/op         1793020 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   26           4288587 ns/op         1800945 B/op        459 allocs/op
+BenchmarkSparseHistogram/narrow/reg-12                45           2590272 ns/op         1971039 B/op        262 allocs/op
+BenchmarkSparseHistogram/narrow/cls-12                40           2956979 ns/op         1954842 B/op        267 allocs/op
+BenchmarkSparseHistogram/topics/reg-12                31           3612444 ns/op         2436308 B/op        261 allocs/op
+BenchmarkSparseHistogram/topics/cls-12                28           4087100 ns/op         2422106 B/op        263 allocs/op
+BenchmarkSparseHistogram/wide/reg-12                  42           2861115 ns/op         1182874 B/op        261 allocs/op
+BenchmarkSparseHistogram/wide/cls-12                  38           3089601 ns/op         1175871 B/op        245 allocs/op
+BenchmarkSparseHistogram/quantized/reg-12             43           2664974 ns/op         1164079 B/op        464 allocs/op
+BenchmarkSparseHistogram/quantized/cls-12             31           3839310 ns/op         1207654 B/op        376 allocs/op
+BenchmarkSparseHistogram/sample/reg-12                56           2122927 ns/op         1142061 B/op        259 allocs/op
+BenchmarkSparseHistogram/sample/cls-12                50           2424181 ns/op         1150854 B/op        257 allocs/op
+BenchmarkSparseHistogram/flags/reg-12                 39           2919559 ns/op         1182043 B/op        498 allocs/op
+BenchmarkSparseHistogram/flags/cls-12                 40           2999832 ns/op         1198602 B/op        511 allocs/op
+BenchmarkSparseHistogram/control/reg-12               30           3915960 ns/op         1192991 B/op        298 allocs/op
+BenchmarkSparseHistogram/control/cls-12               28           4112885 ns/op         1201351 B/op        303 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseBoost/narrow/reg-12                    19           5725686 ns/op         1680519 B/op        234 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    20           5777673 ns/op         1657252 B/op        245 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    14           8046970 ns/op         2165227 B/op        234 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    16           6812693 ns/op         2116125 B/op        243 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      30           3909879 ns/op          865476 B/op        229 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      27           4305397 ns/op          956376 B/op        232 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 22           5051282 ns/op          905294 B/op        423 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 12           9598924 ns/op          974354 B/op        387 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    32           3672853 ns/op          927860 B/op        233 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    34           3470575 ns/op          947981 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     26           4386412 ns/op         1207784 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     26           4430005 ns/op         1224451 B/op        306 allocs/op
+BenchmarkSparseBoost/control/reg-12                   30           4088826 ns/op         1792961 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   27           4347358 ns/op         1800925 B/op        459 allocs/op
+BenchmarkSparseHistogram/narrow/reg-12                45           2600520 ns/op         1908592 B/op        261 allocs/op
+BenchmarkSparseHistogram/narrow/cls-12                39           2960088 ns/op         1947129 B/op        267 allocs/op
+BenchmarkSparseHistogram/topics/reg-12                33           3636424 ns/op         2492215 B/op        261 allocs/op
+BenchmarkSparseHistogram/topics/cls-12                28           4144254 ns/op         2532494 B/op        264 allocs/op
+BenchmarkSparseHistogram/wide/reg-12                  42           2868773 ns/op         1158834 B/op        260 allocs/op
+BenchmarkSparseHistogram/wide/cls-12                  38           3089231 ns/op         1185414 B/op        245 allocs/op
+BenchmarkSparseHistogram/quantized/reg-12             42           2661491 ns/op         1171803 B/op        464 allocs/op
+BenchmarkSparseHistogram/quantized/cls-12             30           3851886 ns/op         1186381 B/op        376 allocs/op
+BenchmarkSparseHistogram/sample/reg-12                57           2121007 ns/op         1139360 B/op        259 allocs/op
+BenchmarkSparseHistogram/sample/cls-12                49           2438549 ns/op         1165181 B/op        257 allocs/op
+BenchmarkSparseHistogram/flags/reg-12                 39           2921301 ns/op         1182041 B/op        498 allocs/op
+BenchmarkSparseHistogram/flags/cls-12                 38           3001784 ns/op         1198588 B/op        511 allocs/op
+BenchmarkSparseHistogram/control/reg-12               30           3910750 ns/op         1192984 B/op        298 allocs/op
+BenchmarkSparseHistogram/control/cls-12               28           4115644 ns/op         1201363 B/op        303 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRBoost/narrow/reg-12                       22           5076701 ns/op         1310551 B/op        228 allocs/op
+BenchmarkCSRBoost/narrow/cls-12                       22           5009481 ns/op         1342564 B/op        240 allocs/op
+BenchmarkCSRBoost/topics/reg-12                       15           7326972 ns/op         1729260 B/op        229 allocs/op
+BenchmarkCSRBoost/topics/cls-12                       19           6034072 ns/op         1765874 B/op        239 allocs/op
+BenchmarkCSRBoost/wide/reg-12                         37           3165676 ns/op          783707 B/op        227 allocs/op
+BenchmarkCSRBoost/wide/cls-12                         38           3130922 ns/op          870972 B/op        230 allocs/op
+BenchmarkCSRBoost/quantized/reg-12                    24           4893071 ns/op          897821 B/op        440 allocs/op
+BenchmarkCSRBoost/quantized/cls-12                    12           9179038 ns/op          932042 B/op        403 allocs/op
+BenchmarkCSRBoost/sample/reg-12                       31           3827673 ns/op          776409 B/op        229 allocs/op
+BenchmarkCSRBoost/sample/cls-12                       32           3616263 ns/op          792786 B/op        229 allocs/op
+BenchmarkCSRBoost/flags/reg-12                        60           1922844 ns/op          879040 B/op        227 allocs/op
+BenchmarkCSRBoost/flags/cls-12                        31           3918981 ns/op         1222384 B/op        305 allocs/op
+BenchmarkCSRBoost/control/reg-12                      28           4131113 ns/op         1820223 B/op        467 allocs/op
+BenchmarkCSRBoost/control/cls-12                      26           4371482 ns/op         1828193 B/op        460 allocs/op
+BenchmarkCSRHistogram/narrow/reg-12                   51           2332434 ns/op         1577600 B/op        256 allocs/op
+BenchmarkCSRHistogram/narrow/cls-12                   44           2720895 ns/op         1593425 B/op        260 allocs/op
+BenchmarkCSRHistogram/topics/reg-12                   38           3145044 ns/op         2119577 B/op        257 allocs/op
+BenchmarkCSRHistogram/topics/cls-12                   33           3544727 ns/op         2136464 B/op        258 allocs/op
+BenchmarkCSRHistogram/wide/reg-12                     61           1937959 ns/op         1119760 B/op        258 allocs/op
+BenchmarkCSRHistogram/wide/cls-12                     57           2118510 ns/op         1126401 B/op        242 allocs/op
+BenchmarkCSRHistogram/quantized/reg-12                46           2586066 ns/op         1175365 B/op        481 allocs/op
+BenchmarkCSRHistogram/quantized/cls-12                32           3632100 ns/op         1152832 B/op        390 allocs/op
+BenchmarkCSRHistogram/sample/reg-12                   51           2311666 ns/op          997730 B/op        255 allocs/op
+BenchmarkCSRHistogram/sample/cls-12                   46           2577025 ns/op         1010105 B/op        252 allocs/op
+BenchmarkCSRHistogram/flags/reg-12                    91           1388824 ns/op         1076123 B/op        241 allocs/op
+BenchmarkCSRHistogram/flags/cls-12                    48           2488919 ns/op         1200241 B/op        252 allocs/op
+BenchmarkCSRHistogram/control/reg-12                  28           4141585 ns/op         1220268 B/op        299 allocs/op
+BenchmarkCSRHistogram/control/cls-12                  27           4374540 ns/op         1228615 B/op        304 allocs/op
+BenchmarkSparseBoost/narrow/reg-12                    21           5703738 ns/op         1725066 B/op        234 allocs/op
+BenchmarkSparseBoost/narrow/cls-12                    21           5579403 ns/op         1726772 B/op        247 allocs/op
+BenchmarkSparseBoost/topics/reg-12                    14           8004396 ns/op         2150285 B/op        235 allocs/op
+BenchmarkSparseBoost/topics/cls-12                    16           6652180 ns/op         2209587 B/op        245 allocs/op
+BenchmarkSparseBoost/wide/reg-12                      32           3928551 ns/op          849115 B/op        230 allocs/op
+BenchmarkSparseBoost/wide/cls-12                      27           4300236 ns/op          969881 B/op        234 allocs/op
+BenchmarkSparseBoost/quantized/reg-12                 22           5065892 ns/op          924924 B/op        425 allocs/op
+BenchmarkSparseBoost/quantized/cls-12                 12           9686736 ns/op          926282 B/op        387 allocs/op
+BenchmarkSparseBoost/sample/reg-12                    31           3806390 ns/op          937465 B/op        234 allocs/op
+BenchmarkSparseBoost/sample/cls-12                    33           3396391 ns/op          882986 B/op        233 allocs/op
+BenchmarkSparseBoost/flags/reg-12                     26           4390404 ns/op         1207772 B/op        291 allocs/op
+BenchmarkSparseBoost/flags/cls-12                     26           4454466 ns/op         1224420 B/op        306 allocs/op
+BenchmarkSparseBoost/control/reg-12                   28           4111893 ns/op         1792950 B/op        466 allocs/op
+BenchmarkSparseBoost/control/cls-12                   28           4312512 ns/op         1800927 B/op        459 allocs/op
+BenchmarkSparseHistogram/narrow/reg-12                44           2630587 ns/op         1943720 B/op        262 allocs/op
+BenchmarkSparseHistogram/narrow/cls-12                40           3036229 ns/op         1931910 B/op        266 allocs/op
+BenchmarkSparseHistogram/topics/reg-12                32           3663915 ns/op         2490422 B/op        261 allocs/op
+BenchmarkSparseHistogram/topics/cls-12                28           4151671 ns/op         2517729 B/op        262 allocs/op
+BenchmarkSparseHistogram/wide/reg-12                  40           2944036 ns/op         1206063 B/op        260 allocs/op
+BenchmarkSparseHistogram/wide/cls-12                  38           3164975 ns/op         1222962 B/op        245 allocs/op
+BenchmarkSparseHistogram/quantized/reg-12                     43           2733034 ns/op         1204158 B/op        465 allocs/op
+BenchmarkSparseHistogram/quantized/cls-12                     31           3827082 ns/op         1162761 B/op        373 allocs/op
+BenchmarkSparseHistogram/sample/reg-12                        54           2130440 ns/op         1137892 B/op        259 allocs/op
+BenchmarkSparseHistogram/sample/cls-12                        49           2421588 ns/op         1154331 B/op        256 allocs/op
+BenchmarkSparseHistogram/flags/reg-12                         39           2937778 ns/op         1182040 B/op        498 allocs/op
+BenchmarkSparseHistogram/flags/cls-12                         40           3002148 ns/op         1198603 B/op        511 allocs/op
+BenchmarkSparseHistogram/control/reg-12                       30           3909944 ns/op         1192984 B/op        298 allocs/op
+BenchmarkSparseHistogram/control/cls-12                       28           4137829 ns/op         1201351 B/op        303 allocs/op
+PASS

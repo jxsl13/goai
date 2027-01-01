@@ -24,8 +24,10 @@ func probeHistogramValues(x [][]float64) bool {
 }
 
 type sparseHistColumn struct {
+	feature     int
 	start, zero int
 	exceptions  []int
+	codes       []int
 }
 
 // The default bin count follows from the node size. Recover its sum
@@ -41,6 +43,7 @@ type histFrame struct {
 type sparseHistogram struct {
 	*histBuilder
 	x          [][]float64
+	side       []bool
 	cols       []sparseHistColumn
 	first, ptr []int
 	entries    []histException
@@ -50,16 +53,31 @@ type sparseHistogram struct {
 }
 
 func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram {
-	n, d := len(x), csr.Cols
-	nb := max(2, cfg.histBins)
+	n, d := len(csr.RowPtr)-1, csr.Cols
+	data := cartEntries(csr)
+	// Preserve column zero for the node totals. Other empty features
+	// have no valid cuts. Keep the original indices in the model.
+	var features []int
+	if x == nil && d > 4096 {
+		features = []int{0}
+		for _, e := range data {
+			if f := int(e.feature); f != features[len(features)-1] {
+				features = append(features, f)
+			}
+		}
+		d = len(features)
+	}
+	// Above n bins every rank already occurs, including rank zero.
+	nb := min(n+1, max(2, cfg.histBins))
+	levels := min(n, cfg.maxDepth)
 	b := &sparseHistogram{
 		histBuilder: &histBuilder{
 			n: n, d: d, nbins: nb, maxDepth: cfg.maxDepth, minLeaf: cfg.minSamplesLeaf, newton: cfg.newton,
-			edges: make([][]float64, d), hist: make([][]histBin, cfg.maxDepth+1),
+			edges: make([][]float64, d), hist: make([][]histBin, levels+1),
 			idxbuf: make([]int, n), contrib: make([]float64, n),
 		},
 		x: x, cols: make([]sparseHistColumn, d), first: make([]int, n), ptr: make([]int, n+1),
-		frames: make([]histFrame, cfg.maxDepth), bounds: make([]float64, d),
+		frames: make([]histFrame, levels), bounds: make([]float64, d),
 	}
 	// Radix ordering puts negative zeros first in the omitted run.
 	// Compression drops both signs, so count them before taking ranks.
@@ -71,14 +89,35 @@ func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram 
 			}
 		}
 	}
-	data := cartEntries(csr)
+	if x == nil {
+		b.side = make([]bool, n)
+		for f, ids := range csrNegativeZeros(csr) {
+			j := int(f)
+			if features != nil {
+				var ok bool
+				j, ok = sort.Find(len(features), func(i int) int { return int(f) - features[i] })
+				if !ok {
+					continue
+				}
+			}
+			negZero[j] = len(ids)
+		}
+	}
 	rows := make([]int, 0, len(data))
 	bins := make([]int, 0, len(data))
-	edgeSpace := make([]float64, min(d*(nb-1), len(data)+d))
+	edgeCount := len(data) + d
+	if d <= edgeCount/(nb-1) {
+		edgeCount = d * (nb - 1)
+	}
+	edgeSpace := make([]float64, edgeCount)
 	width := 0
 	for f := range d {
+		feature := f
+		if features != nil {
+			feature = features[f]
+		}
 		end := 0
-		for end < len(data) && int(data[end].feature) == f {
+		for end < len(data) && int(data[end].feature) == feature {
 			end++
 		}
 		col := data[:end]
@@ -89,7 +128,7 @@ func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram 
 		}
 		missing := n - len(col)
 		// Match binByteColumn's omission of the redundant maximum.
-		discrete := neg == 0 && negZero[f] == 0
+		discrete := n >= 128 && neg == 0 && negZero[f] == 0
 		if discrete {
 			for _, e := range col {
 				if e.value > 255 || float64(uint8(e.value)) != e.value {
@@ -98,15 +137,27 @@ func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram 
 				}
 			}
 		}
+		// The dense comparison sort can permute equal signed zeros.
+		// Recover its chosen sign for small columns containing both.
+		var tiny []float64
+		if n < histRadixCutoff && negZero[f] > 0 && negZero[f] < missing {
+			tiny = make([]float64, n)
+			for i := range tiny {
+				tiny[i] = csr.row(i).boostValue(feature)
+			}
+			sort.Float64s(tiny)
+		}
 		edges := edgeSpace[:0]
 		for q := 1; q < nb; q++ {
-			pos := q * n / nb
+			pos := int(int64(q) * int64(n) / int64(nb))
 			v := 0.
 			switch {
 			case pos < neg:
 				v = col[pos].value
 			case pos >= neg+missing:
 				v = col[pos-missing].value
+			case tiny != nil:
+				v = tiny[pos]
 			case pos < neg+negZero[f]:
 				v = math.Copysign(0, -1)
 			}
@@ -118,13 +169,14 @@ func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram 
 			}
 			if v == 0 {
 				// Jump past all ranks in the implicit zero run.
-				q = ((neg+missing)*nb - 1) / n
+				q = int((int64(neg+missing)*int64(nb) - 1) / int64(n))
 			}
 		}
 		b.edges[f] = edges[:len(edges):len(edges)]
 		edgeSpace = edgeSpace[len(edges):]
 		zero := sort.SearchFloat64s(edges, 0)
 		c := &b.cols[f]
+		c.feature = feature
 		c.start, c.zero = width, width+zero
 		width += len(edges) + 1
 		if f == 0 {
@@ -149,6 +201,9 @@ func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram 
 			}
 		}
 		c.exceptions = rows[start:len(rows):len(rows)]
+		if x == nil {
+			c.codes = bins[start:len(bins):len(bins)]
+		}
 	}
 	for i := range n {
 		b.ptr[i+1] += b.ptr[i]
@@ -165,11 +220,7 @@ func newSparseHistogram(cfg gbmConfig, x [][]float64, csr CSR) *sparseHistogram 
 	}
 	copy(b.ptr, b.ptr[1:])
 	b.ptr[n] = len(rows)
-	b.hist[cfg.maxDepth] = make([]histBin, len(b.edges[0])+1)
-	for h := range b.frames {
-		b.hist[h] = make([]histBin, width)
-		b.frames[h] = histFrame{pos: make([]int, n), sums: make([]float64, d), ready: make([]bool, d)}
-	}
+	b.hist[0] = make([]histBin, width)
 	return b
 }
 
@@ -186,7 +237,7 @@ func (b *sparseHistogram) grow(y []float64, idx []int) *gbmTree {
 	// summand occurs at most once per level. Allow 1024 eps N² peak
 	// for both reduction orders, subtraction and gain arithmetic.
 	b.slack = n * n * max(peak, 1e-120) * 0x1p-42
-	if !(peak < 1e120) {
+	if !(peak < 1e120) || b.maxDepth > 8 || len(idx) > 1<<24 {
 		b.slack = math.Inf(1)
 	}
 	work := b.idxbuf[:len(idx)]
@@ -196,11 +247,20 @@ func (b *sparseHistogram) grow(y []float64, idx []int) *gbmTree {
 }
 
 func (b *sparseHistogram) fill(idx []int, depth, buf int, terminal bool) {
-	h := b.hist[buf]
+	// Allocate only reached levels, including for very deep limits.
+	width := len(b.hist[0])
 	if terminal {
-		h = h[:len(b.edges[0])+1]
-	} else {
+		width = len(b.edges[0]) + 1
+	}
+	b.hist[buf] = grownTo(b.hist[buf], width)
+	h := b.hist[buf]
+	if !terminal {
 		frame := &b.frames[depth]
+		if frame.pos == nil {
+			frame.pos = make([]int, b.n)
+			frame.sums = make([]float64, b.d)
+			frame.ready = make([]bool, b.d)
+		}
 		clear(frame.pos)
 		frame.values = grownTo(frame.values, len(idx))
 		for h, i := range idx {
@@ -349,10 +409,34 @@ func (b *sparseHistogram) node(idx []int, depth, buf, begin int) *gbmNode {
 	if s.feature < 0 {
 		return b.leafNode(idx, total/float64(n))
 	}
-	node := &gbmNode{feature: s.feature, threshold: b.edges[s.feature][s.bin]}
+	node := &gbmNode{feature: b.cols[s.feature].feature, threshold: b.edges[s.feature][s.bin]}
+	// The default bin decides all implicit zeros. Only the stored
+	// exceptions can take the opposite branch.
+	if b.x == nil {
+		if s.feature == 0 {
+			for _, i := range idx {
+				b.side[i] = b.first[i] <= s.bin
+			}
+		} else {
+			c := b.cols[s.feature]
+			cut := c.start + s.bin
+			for _, i := range idx {
+				b.side[i] = c.zero <= cut
+			}
+			for h, i := range c.exceptions {
+				b.side[i] = c.codes[h] <= cut
+			}
+		}
+	}
 	lo := 0
 	for k, i := range idx {
-		if b.x[i][s.feature] <= node.threshold {
+		var left bool
+		if b.x == nil {
+			left = b.side[i]
+		} else {
+			left = b.x[i][node.feature] <= node.threshold
+		}
+		if left {
 			idx[lo], idx[k] = i, idx[lo]
 			lo++
 		}

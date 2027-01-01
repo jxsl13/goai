@@ -1,6 +1,9 @@
 package classic
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // Keep the nonzero part of the radix ordering across boosting rounds.
 // Rows stay in input order within each node, so restoring the implicit
@@ -17,11 +20,18 @@ type sparseBoost struct {
 }
 
 func newSparseBoost(c gbmConfig, x [][]float64, csr CSR) *sparseBoost {
-	n := len(x)
+	n := len(csr.RowPtr) - 1
 	data := orderedCartEntries(csr)
 	r := sparseRegressionTree{
 		cartBuilder: &cartBuilder{x: x, part: make([]int, n), goLeft: make([]uint8, n)},
 		order:       make([]cartEntry, n),
+	}
+	if x == nil {
+		if n < gbmRadixCutoff {
+			r.tiny = &csr
+		} else {
+			r.negative = csrNegativeZeros(csr)
+		}
 	}
 	rows := allIndices(n)
 	first := make([]int, n)
@@ -89,10 +99,23 @@ func (b *sparseBoost) node(rows, first []int, data []cartEntry, depth int) *gbmN
 		best := b.split(rows, data, total, peak)
 		if best.gain > 0 {
 			mask := b.order.goLeft
+			// The missing entries all take the same branch. The stored
+			// entries for this feature are adjacent even in child nodes.
+			var zeroLeft uint8
+			if best.threshold >= 0 {
+				zeroLeft = 1
+			}
 			for _, i := range rows {
-				mask[i] = 0
-				if b.order.x[i][best.feature] <= best.threshold {
-					mask[i] = 1
+				mask[i] = zeroLeft
+			}
+			start := sort.Search(len(data), func(i int) bool { return int(data[i].feature) >= best.feature })
+			for _, e := range data[start:] {
+				if int(e.feature) != best.feature {
+					break
+				}
+				mask[e.row] = 0
+				if e.value <= best.threshold {
+					mask[e.row] = 1
 				}
 			}
 			mid := b.partition(rows)
@@ -172,7 +195,7 @@ func (b *sparseBoost) split(ids []int, data []cartEntry, total, peak float64) gb
 	// difference between ordered and reverse sums and the gain
 	// arithmetic, then scale by n for the numerator below.
 	slack := m * m * m * max(peak, 1e-120) * 0x1p-44
-	screen := peak < 1e120
+	screen := peak < 1e120 && n <= 1<<24
 	// Bound the gain of every cut in a short column at once.
 	// For k entries on the nonzero side, |n*S-k*T| <= k*(n*peak+|T|).
 	// Including slack for k>=1, the bound scales as k/(n-k).
