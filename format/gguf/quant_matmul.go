@@ -469,6 +469,11 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		return out, nil
 	}
 
+	// Q5_0 uses FP32 operands and can consume a block directly
+	// before the ordered single-row fallback materializes it.
+	if allowF32 && xf32 != nil && qt == Q5_0 && quantDecodeQ50F32(xf32, weight, outf, m, n, k, rowBytes) {
+		return out, nil
+	}
 	// Decode eight contiguous weight rows together so each activation
 	// feeds eight ordered sums. Keep the tile within the scratch pool.
 	if (qt == Q5_0 || qt == Q4_0) && m == 1 && xf32 != nil && orderedEightNative != nil &&
@@ -594,11 +599,6 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	}
 	dequantInto := func(scratch []float32, ni int) {
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
-	}
-	// Q5_0 uses FP32 operands. The half packers below expect
-	// K-quant superblocks with a different scale and code layout.
-	if allowF32 && xf32 != nil && qt == Q5_0 && quantDecodeQ50F32(xf32, weight, outf, m, n, k, rowBytes, dequantInto) {
-		return out, nil
 	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
 		if m == 2 && qt == Q4_K && q4kTwoInputsNative != nil && q4kTwoInputsNative(xf32, weight, outf, n, k, rowBytes) {

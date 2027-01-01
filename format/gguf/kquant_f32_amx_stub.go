@@ -6,6 +6,6 @@ func quantDecodeAMXF32([]float32, []float32, int, int, int, func([]float32, int)
 	return false
 }
 
-func quantDecodeQ50F32([]float32, []byte, []float32, int, int, int, int, func([]float32, int)) bool {
+func quantDecodeQ50F32([]float32, []byte, []float32, int, int, int, int) bool {
 	return false
 }

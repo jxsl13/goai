@@ -1249,3 +1249,46 @@ worker use separately.
 GOEXPERIMENT=simd go test -race ./format/gguf \
   -run 'TestQuant(Aligned|Nested)Ranges' -cpu=1,2,4,8,12 -count=5
 ```
+
+## Single-row Q5 decode
+
+On Nano 4B Q4_K_M a 32-output CPU profile attributed 18.2% of
+samples to the ordered eight-column dot and 15.4% to Q5_0
+expansion. In the M2 SIMD build the FP32-enabled CPU backend now
+consumes eligible single-row Q5_0 blocks in registers. Two vector
+accumulators process the low nibbles and two process the high
+nibbles. Combine them after the last block. The ordinary
+`gguf.QMatMul` still uses the ordered FP64 reduction. Nonfinite
+FP32 results fall back to the existing calculation.
+
+In a preliminary 16-output sweep, two vector accumulators across
+both halves took 1787, 1768, 1687 and 1641 ms. Four took 1650,
+1748, 1499 and 1519 ms. Use the same [monitored CPU protocol](#short-cpu-comparison)
+with parent `9a2b0e886`, Go 1.27.5, cgo, SIMD and 12 logical CPUs
+on M2 Pro. Run the six-process sequence twice and use eight
+threads for llama.cpp. Each timed request includes prefill and
+all greedy outputs. Clear state between requests and continue
+until the fixed output count even if an end token appears.
+
+| Inputs | Outputs | Parent ms | Revised ms | llama.cpp ms |
+| --- | --- | --- | --- | --- |
+| 1 | 32 | 3886 | 2892 | 906 |
+| 16 | 16 | 1997.5 | 1555 | 684.5 |
+| 32 | 16 | 2036 | 1628 | 1026 |
+
+Medians cover four processes per implementation. The revision
+and parent produced identical token IDs. llama.cpp led on time
+for every request. It agreed on both 16-output requests and on
+the first 28 of 32 outputs from one input. The final four tokens
+in that timing therefore used different predictions.
+
+Use the same six checkpoints as the [direct Q5 test](#direct-q5-projections)
+and include a single-token input. All 66 greedy winners matched
+the parent. Twelve score vectors changed, eleven on Gemma 3 and
+one on Nano. For a second check, start each model with token 5,
+record the entire score vector, then feed `5 + (193*i) % 1900`
+for positions 1 through 31 regardless of the predicted ID.
+All 192 winners agreed and 128 vectors matched bit for bit.
+Maximum softmax total variation across both checks was below
+0.0000121. These samples cannot establish identical generation
+for arbitrary prompts.
