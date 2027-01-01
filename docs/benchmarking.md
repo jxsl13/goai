@@ -64,6 +64,47 @@ Eight rounds alternate order at one and eight workers. Each sample
 times six updates after one warmup step.
 [Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lamb-20270101/timings.csv)
 
+## ARM64 Sophia updates on Apple M2 Pro, 2027-01-01
+
+The update loop accounted for 96% of a single-worker FP32 profile.
+NEON now processes eight independent coordinates at a time. Momentum
+rounds the previous-state contribution before the multiply-add. The
+curvature average rounds the new estimate contribution first. The
+kernel checks for NaNs before committing a group so the scalar tail
+can replay it from unchanged state. Nonpositive or nonfinite floors
+keep the scalar step.
+
+Median milliseconds per warmed optimizer step. Each GoAI column shows
+previous → new. The PyTorch columns give the faster of two eager
+implementations of the same recurrence, using FP64 or reduced precision
+state. GoAI retains FP64 state. T indicates a transposed gradient.
+
+| Parameter | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.127 → 0.047 | 0.063 | 0.073 → 0.031 | 0.302 |
+| F32 | F16 | 1024 × 1024 | 2.033 → 0.792 | 0.941 | 0.457 → 0.245 | 0.539 |
+| F32 | BF16 | 1024 × 1024 | 1.966 → 0.727 | 0.931 | 0.445 → 0.217 | 0.552 |
+| F16 | F16 | 1024 × 1024 | 2.230 → 1.000 | 1.235 | 0.502 → 0.264 | 0.743 |
+| BF16 | BF16 | 1024 × 1024 | 2.226 → 1.002 | 1.338 | 0.501 → 0.264 | 0.742 |
+| BF16 | F32 | 1024 × 1024 | 2.143 → 0.920 | 1.186 | 0.484 → 0.251 | 0.653 |
+| F64 | BF16 | 1024 × 1024 | 1.990 → 0.999 | 1.809 | 0.454 → 0.273 | 0.886 |
+| F32 | F32 | 1024 × 1024 | 1.900 → 0.655 | 0.782 | 0.429 → 0.210 | 0.427 |
+| F32 | F32 | 512 × 512 T | 0.634 → 0.333 | 0.382 | 0.190 → 0.119 | 0.353 |
+| F32 | BF16 | 512 × 512 T | 0.665 → 0.361 | 0.364 | 0.195 → 0.134 | 0.374 |
+
+GoAI led all 20 step medians, reaching 9.73× the faster eager PyTorch
+2.12.1 control on the eight-worker adapter. The single-worker BF16
+transpose was within 1% and effectively tied. No dedicated fused Sophia
+kernel was tested. Separate curvature refreshes improved 1.13–2.00×
+over baseline. PyTorch led nine of 20 refresh comparisons, including
+the eight-worker dense FP32 refresh at 0.073 versus 0.224 ms.
+
+All ten parameter tensors matched baseline bitwise after seven steps.
+Direct tests check both input widths, offset buffers, partial groups and
+replay at several NaN positions. Follow the [mixed Sophia procedure](#mixed-sophia-on-apple-m2-pro-2027-01-01)
+with complete baseline `e7cba0354` and this revision.
+[Raw timings for steps, refreshes and both controls](../internal/benchcompare/leadership/evidence/m2-sophia-neon-20270101/timings.csv)
+
 ## Mixed Sophia on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes accounted for 60% of sampled time across

@@ -211,9 +211,7 @@ func sophiaHessian[T float32 | float64](h []float64, estimate *tensor.Tensor, be
 				loadStepRow(vals, estimate, start/cols, col)
 			}
 			state := h[start:end]
-			for i, val := range vals {
-				state[i] = beta*state[i] + float64((1-beta)*float64(val))
-			}
+			sophiaEMA(state, vals, beta)
 			start = end
 		}
 	})
@@ -222,8 +220,12 @@ func sophiaHessian[T float32 | float64](h []float64, estimate *tensor.Tensor, be
 func sophiaDenseHessian[T float32 | float64](h []float64, vals []T, beta float64) {
 	parStep(len(h), func(lo, hi int) {
 		dst := h[lo:hi]
-		for i, val := range vals[lo:hi] {
-			dst[i] = beta*dst[i] + float64((1-beta)*float64(val))
-		}
+		sophiaEMA(dst, vals[lo:hi], beta)
 	})
+}
+
+func sophiaEMA[T float32 | float64](state []float64, vals []T, beta float64) {
+	for i := sophiaEMAPrefix(state, vals, beta); i < len(vals); i++ {
+		state[i] = beta*state[i] + float64((1-beta)*float64(vals[i]))
+	}
 }
