@@ -15,6 +15,65 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## BF16 conversion on Apple M2 Pro, 2027-01-01
+
+Narrowing occupied 30% of CPU samples for a single-worker BF16
+momentum update. Darwin ARM64 now uses BFCVTN when the operating
+system reports BF16 support and floating-point settings are at their
+defaults. The ARM64 fallback compares the discarded halfword with a
+threshold adjusted for ties to even. Both paths preserve the upper
+NaN payload and set the quiet bit.
+
+Single-worker median nanoseconds for reusable buffers. Cells show
+previous GoAI → integer NEON → native BF16 / PyTorch 2.12.1 `copy_`.
+Sparse inputs contain 75% zeros. Tiny values are subnormal or zero.
+Special inputs have a signaling NaN every 257 elements. PyTorch is
+a throughput control with potentially different NaN handling. Python
+dispatch contributes substantially to timings at 1,024 elements.
+
+| Input | 1,024 | 65,539 | 1,048,576 |
+|---|---:|---:|---:|
+| normal | 159.4 → 122.1 → 41.5 / 766.0 | 10138.0 → 7821.0 → 3877.0 / 15117.1 | 162916.5 → 125573.5 → 61714.0 / 233143.2 |
+| sparse | 159.2 → 121.8 → 41.5 / 764.5 | 10139.0 → 7860.0 → 3863.5 / 15127.8 | 162996.0 → 123187.5 → 61650.0 / 233261.7 |
+| tiny | 159.2 → 121.8 → 41.5 / 765.3 | 10140.5 → 7705.0 → 3861.0 / 15118.8 | 162577.0 → 123802.5 → 61377.0 / 232709.0 |
+| ties | 159.4 → 121.8 → 41.5 / 764.9 | 10144.0 → 7693.0 → 3866.0 / 15117.1 | 162490.5 → 126473.0 → 61482.0 / 232851.6 |
+| special | 159.5 → 121.9 → 41.5 / 764.1 | 10144.5 → 7875.0 → 3861.0 / 15123.4 | 162485.0 → 126573.5 → 61410.0 / 232851.6 |
+
+Median milliseconds per update of 1024 × 1024 BF16 weights. GoAI
+columns show previous → new. Torch columns show FP64 work buffers /
+BF16 state, including gradient conversion where required. AdamW and
+momentum use fused PyTorch optimizers. SGD and Lion use tensor operations.
+
+| Optimizer | Gradient | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---:|---:|---:|---:|
+| AdamW | BF16 | 1.489 → 1.368 | 1.812 / 0.906 | 0.274 → 0.256 | 0.537 / 0.190 |
+| AdamW | F32 | 1.404 → 1.282 | 1.819 / 1.137 | 0.256 → 0.240 | 0.559 / 0.255 |
+| SGD | BF16 | 0.618 → 0.492 | 1.007 / 0.365 | 0.153 → 0.136 | 0.343 / 0.124 |
+| SGD | F32 | 0.538 → 0.412 | 1.000 / 0.505 | 0.142 → 0.115 | 0.320 / 0.190 |
+| Momentum | BF16 | 0.673 → 0.547 | 1.512 / 0.345 | 0.226 → 0.210 | 0.419 / 0.121 |
+| Momentum | F32 | 0.598 → 0.473 | 1.514 / 0.580 | 0.213 → 0.198 | 0.422 / 0.205 |
+| Lion | BF16 | 1.150 → 1.019 | 2.648 / 2.039 | 0.220 → 0.204 | 1.019 / 0.853 |
+| Lion | F32 | 1.041 → 0.918 | 2.701 / 2.363 | 0.208 → 0.189 | 1.090 / 0.874 |
+
+All 16 optimizer medians improved by 1.07–1.31× over prior GoAI.
+GoAI beat the FP64 control in all cases and both controls in nine.
+After 13 steps, all eight GoAI buffers matched prior GoAI byte for
+byte with either dispatch and matched the FP64 Torch control.
+Maximum absolute differences from BF16 Torch reached 0.025390625.
+
+Use Go 1.27.5 to build `6f16c717d` with the expanded
+`internal/half/convert_bench_test.go`, then build this revision.
+Run `CGO_ENABLED=0 go test -c -o /tmp/half-after ./internal/half` and
+`CGO_ENABLED=0 go test -c -o /tmp/nn-after ./nn` for each revision,
+using `before` in the output paths for the baseline. For the two
+`integer` binaries, use an overlay making `tryNativeBF16` return
+false. From the repository root run
+`python3 internal/benchcompare/half_convert_compare.py --bf16 /tmp/half-before /tmp/half-after /tmp/nn-before /tmp/nn-after /tmp/half-integer /tmp/nn-integer`.
+The [raw timings](../internal/benchcompare/leadership/evidence/m2-bf16-convert-20270101/timings.csv)
+cover eight alternating rounds, 50 ms Go conversion benchmarks and
+12 optimizer steps after one warmup. An earlier interrupted comparison
+was excluded.
+
 ## FP16 conversion on Apple M2 Pro, 2027-01-01
 
 Previously one zero or subnormal in a 32-value group forced the entire
