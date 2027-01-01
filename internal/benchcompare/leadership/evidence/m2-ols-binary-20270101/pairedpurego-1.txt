@@ -1,0 +1,120 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSWorkload/flags/fit         	      96	   1233348 ns/op	 4337734 B/op	      27 allocs/op
+BenchmarkOLSWorkload/oddflags/fit      	      15	   9302700 ns/op	17039828 B/op	      26 allocs/op
+BenchmarkOLSWorkload/denseflags/fit    	       7	  14936821 ns/op	18617013 B/op	      27 allocs/op
+BenchmarkOLSWorkload/sparseflags/fit   	      46	   2476490 ns/op	  317952 B/op	       3 allocs/op
+BenchmarkOLSWorkload/wideflags/fit     	       6	  18205667 ns/op	14882974 B/op	      27 allocs/op
+BenchmarkOLSWorkload/gaussian/fit      	       6	  19141750 ns/op	14882974 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tiny/fit          	  187809	       673.2 ns/op	     560 B/op	       4 allocs/op
+BenchmarkOLSWorkload/small/fit         	    9164	     13243 ns/op	    3744 B/op	       4 allocs/op
+BenchmarkOLSWorkload/odd/fit           	     726	    178308 ns/op	  595330 B/op	      26 allocs/op
+BenchmarkOLSWorkload/medium/fit        	      84	   1300046 ns/op	 4362700 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tall/fit          	       7	  18482804 ns/op	32576801 B/op	      27 allocs/op
+BenchmarkOLSWorkload/wide/fit          	      27	   4296938 ns/op	 4761950 B/op	      26 allocs/op
+BenchmarkOLSWorkload/sparse/fit        	     100	   1104341 ns/op	  143616 B/op	       3 allocs/op
+BenchmarkOLSWorkload/rare/fit          	      70	   1722082 ns/op	  549504 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSWorkload/flags/fit         	     204	    581207 ns/op	   76340 B/op	       7 allocs/op
+BenchmarkOLSWorkload/oddflags/fit      	      45	   3025222 ns/op	  282996 B/op	       7 allocs/op
+BenchmarkOLSWorkload/denseflags/fit    	      32	   4615280 ns/op	  680821 B/op	       7 allocs/op
+BenchmarkOLSWorkload/sparseflags/fit   	      42	   2906492 ns/op	  317952 B/op	       3 allocs/op
+BenchmarkOLSWorkload/wideflags/fit     	      18	   7312546 ns/op	 1315444 B/op	       7 allocs/op
+BenchmarkOLSWorkload/gaussian/fit      	       5	  23542075 ns/op	15092681 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tiny/fit          	  102226	      1262 ns/op	     560 B/op	       4 allocs/op
+BenchmarkOLSWorkload/small/fit         	    5732	     19753 ns/op	    3744 B/op	       4 allocs/op
+BenchmarkOLSWorkload/odd/fit           	     358	    375349 ns/op	  595330 B/op	      26 allocs/op
+BenchmarkOLSWorkload/medium/fit        	      33	   3647338 ns/op	 4401284 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tall/fit          	       6	  22260507 ns/op	32576794 B/op	      27 allocs/op
+BenchmarkOLSWorkload/wide/fit          	      19	   6446972 ns/op	 4761955 B/op	      26 allocs/op
+BenchmarkOLSWorkload/sparse/fit        	      85	   1358101 ns/op	  143616 B/op	       3 allocs/op
+BenchmarkOLSWorkload/rare/fit          	      60	   2086616 ns/op	  549504 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSWorkload/flags/fit         	     157	    778055 ns/op	   76340 B/op	       7 allocs/op
+BenchmarkOLSWorkload/oddflags/fit      	      40	   3021983 ns/op	  282996 B/op	       7 allocs/op
+BenchmarkOLSWorkload/denseflags/fit    	      25	   4520405 ns/op	  680820 B/op	       7 allocs/op
+BenchmarkOLSWorkload/sparseflags/fit   	      33	   3362240 ns/op	  317952 B/op	       3 allocs/op
+BenchmarkOLSWorkload/wideflags/fit     	      18	   6546208 ns/op	 1315444 B/op	       7 allocs/op
+BenchmarkOLSWorkload/gaussian/fit      	       5	  23292267 ns/op	15092681 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tiny/fit          	   89302	      1465 ns/op	     560 B/op	       4 allocs/op
+BenchmarkOLSWorkload/small/fit         	    7452	     17913 ns/op	    3744 B/op	       4 allocs/op
+BenchmarkOLSWorkload/odd/fit           	     278	    428586 ns/op	  595330 B/op	      26 allocs/op
+BenchmarkOLSWorkload/medium/fit        	      30	   4110531 ns/op	 4407642 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tall/fit          	       3	  33423944 ns/op	32576840 B/op	      28 allocs/op
+BenchmarkOLSWorkload/wide/fit          	      15	   7613308 ns/op	 4761956 B/op	      26 allocs/op
+BenchmarkOLSWorkload/sparse/fit        	      91	   1271205 ns/op	  143616 B/op	       3 allocs/op
+BenchmarkOLSWorkload/rare/fit          	      51	   2131493 ns/op	  549504 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSWorkload/flags/fit         	      97	   1959132 ns/op	 4337734 B/op	      27 allocs/op
+BenchmarkOLSWorkload/oddflags/fit      	       9	  12339046 ns/op	17063528 B/op	      26 allocs/op
+BenchmarkOLSWorkload/denseflags/fit    	       4	  26510708 ns/op	19515820 B/op	      28 allocs/op
+BenchmarkOLSWorkload/sparseflags/fit   	      44	   2585110 ns/op	  317952 B/op	       3 allocs/op
+BenchmarkOLSWorkload/wideflags/fit     	       5	  24067925 ns/op	15092681 B/op	      27 allocs/op
+BenchmarkOLSWorkload/gaussian/fit      	       5	  23923433 ns/op	15092681 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tiny/fit          	  104869	      1394 ns/op	     560 B/op	       4 allocs/op
+BenchmarkOLSWorkload/small/fit         	    5725	     22055 ns/op	    3744 B/op	       4 allocs/op
+BenchmarkOLSWorkload/odd/fit           	     279	    404609 ns/op	  595330 B/op	      26 allocs/op
+BenchmarkOLSWorkload/medium/fit        	      28	   4303260 ns/op	 4412636 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tall/fit          	       7	  20990476 ns/op	32576781 B/op	      27 allocs/op
+BenchmarkOLSWorkload/wide/fit          	      18	   6371111 ns/op	 4761950 B/op	      26 allocs/op
+BenchmarkOLSWorkload/sparse/fit        	      93	   1264986 ns/op	  143616 B/op	       3 allocs/op
+BenchmarkOLSWorkload/rare/fit          	      60	   1948679 ns/op	  549504 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSWorkload/flags/fit         	      97	   2583852 ns/op	 4337733 B/op	      27 allocs/op
+BenchmarkOLSWorkload/oddflags/fit      	       8	  13790531 ns/op	17070938 B/op	      27 allocs/op
+BenchmarkOLSWorkload/denseflags/fit    	       5	  20861242 ns/op	19096368 B/op	      27 allocs/op
+BenchmarkOLSWorkload/sparseflags/fit   	      39	   2930556 ns/op	  317952 B/op	       3 allocs/op
+BenchmarkOLSWorkload/wideflags/fit     	       5	  23140483 ns/op	15092681 B/op	      27 allocs/op
+BenchmarkOLSWorkload/gaussian/fit      	       5	  21251567 ns/op	13834412 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tiny/fit          	  105932	      1361 ns/op	     560 B/op	       4 allocs/op
+BenchmarkOLSWorkload/small/fit         	    7005	     18554 ns/op	    3744 B/op	       4 allocs/op
+BenchmarkOLSWorkload/odd/fit           	     270	    434929 ns/op	  595330 B/op	      26 allocs/op
+BenchmarkOLSWorkload/medium/fit        	      25	   4787298 ns/op	 4421621 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tall/fit          	       6	  18378472 ns/op	32576794 B/op	      27 allocs/op
+BenchmarkOLSWorkload/wide/fit          	      27	   4579401 ns/op	 4761955 B/op	      26 allocs/op
+BenchmarkOLSWorkload/sparse/fit        	     100	   1206586 ns/op	  143616 B/op	       3 allocs/op
+BenchmarkOLSWorkload/rare/fit          	      70	   1791764 ns/op	  549504 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSWorkload/flags/fit         	     174	    635166 ns/op	   76340 B/op	       7 allocs/op
+BenchmarkOLSWorkload/oddflags/fit      	      33	   3551846 ns/op	  282996 B/op	       7 allocs/op
+BenchmarkOLSWorkload/denseflags/fit    	      24	   4842571 ns/op	  680820 B/op	       7 allocs/op
+BenchmarkOLSWorkload/sparseflags/fit   	      37	   3238697 ns/op	  317952 B/op	       3 allocs/op
+BenchmarkOLSWorkload/wideflags/fit     	      15	   6906294 ns/op	 1315445 B/op	       7 allocs/op
+BenchmarkOLSWorkload/gaussian/fit      	       4	  25182886 ns/op	15407276 B/op	      28 allocs/op
+BenchmarkOLSWorkload/tiny/fit          	  101996	      1382 ns/op	     560 B/op	       4 allocs/op
+BenchmarkOLSWorkload/small/fit         	    5947	     20874 ns/op	    3744 B/op	       4 allocs/op
+BenchmarkOLSWorkload/odd/fit           	     374	    280592 ns/op	  595330 B/op	      26 allocs/op
+BenchmarkOLSWorkload/medium/fit        	      92	   1281726 ns/op	 4360528 B/op	      27 allocs/op
+BenchmarkOLSWorkload/tall/fit          	       7	  17856661 ns/op	34771070 B/op	      27 allocs/op
+BenchmarkOLSWorkload/wide/fit          	      28	   4202466 ns/op	 4761949 B/op	      26 allocs/op
+BenchmarkOLSWorkload/sparse/fit        	     100	   1029040 ns/op	  143616 B/op	       3 allocs/op
+BenchmarkOLSWorkload/rare/fit          	      74	   1614811 ns/op	  549504 B/op	       3 allocs/op
+PASS

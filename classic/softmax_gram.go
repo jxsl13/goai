@@ -151,3 +151,7 @@ func softmaxPanel(block []float64, offsets []int, x []float64, stride int, probs
 	}
 	return end
 }
+
+func softmaxSolve(h [][]float64, b, x []float64) error {
+	return solveGram(h, b, x, len(b))
+}
