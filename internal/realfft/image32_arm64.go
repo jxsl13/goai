@@ -20,7 +20,7 @@ type imageAxis32 struct {
 
 type imageStage32 struct {
 	radix, width int
-	roots        []complex64
+	roots        []float32
 }
 
 const imageAxisLimit = 2048
@@ -51,14 +51,16 @@ func axis32(n int) *imageAxis32 {
 	width := 4
 	for _, r := range [...]int{4, 3, 5, 2} {
 		for (n/width)%r == 0 {
-			s := imageStage32{radix: r, width: width, roots: make([]complex64, width*(r-1))}
+			s := imageStage32{radix: r, width: width, roots: make([]float32, 2*width*(r-1))}
 			for j := 1; j < r; j++ {
 				for k := range width {
 					at := (j-1)*width + k
 					if r == 5 {
 						at = (k/4)*16 + (j-1)*4 + k%4
 					}
-					s.roots[at] = complex64(phase(-2 * math.Pi * float64(j*k) / float64(r*width)))
+					z := complex64(phase(-2 * math.Pi * float64(j*k) / float64(r*width)))
+					lane := (at/4)*8 + at%4
+					s.roots[lane], s.roots[lane+4] = real(z), imag(z)
 				}
 			}
 			p.stages = append(p.stages, s)
@@ -72,16 +74,16 @@ func axis32(n int) *imageAxis32 {
 var imageFactors32 = [4]float32{speechC1, speechC2, speechS1, speechS2}
 
 //go:noescape
-func imageTwo32(dst, src *float32, roots *complex64, width int)
+func imageTwo32(dst, src *float32, roots *float32, width int)
 
 //go:noescape
-func imageThree32(dst, src *float32, roots *complex64, third, width int, sine float32)
+func imageThree32(dst, src *float32, roots *float32, third, width int, sine float32)
 
 //go:noescape
-func imageFour32(dst, src *float32, roots *complex64, quarter, width int)
+func imageFour32(dst, src *float32, roots *float32, quarter, width int)
 
 //go:noescape
-func imageFive32(dst, src *float32, roots *complex64, factors *[4]float32, width, stride int)
+func imageFive32(dst, src *float32, roots *float32, factors *[4]float32, width, stride int)
 
 //go:noescape
 func imageStart32(a, b, src *float32, quarter, stride, step, count int, conjugate uint64)
@@ -98,7 +100,8 @@ func imageColumns32(dst *float32, src *[4][]float32, stride, height int, scale f
 //go:noescape
 func imageSafe32(src *float32, count int) bool
 
-// Each complex number occupies two successive float32 values.
+// Scratch and roots group four real lanes followed by four imaginary
+// lanes. Only the last stage interleaves them for the caller.
 func (p *imageAxis32) finish(src, dst []float32) ([]float32, []float32) {
 	for _, s := range p.stages {
 		switch s.radix {
