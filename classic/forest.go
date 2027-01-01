@@ -95,14 +95,17 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 	regression := yf != nil
 	cfg.tree.maxFeatures = resolveMaxFeatures(cfg.maxFeatures, d, regression)
 	var binary *cartBits
-	if !regression {
+	var codes []uint64
+	if regression {
+		codes = regressionCodes(x)
+	} else {
 		binary = newCartBits(x, classes)
 		if binary != nil && nt >= 4 && cfg.tree.maxFeatures < d {
 			binary.indexSparse(yi, d)
 		}
 	}
 	var ranks *forestRanks
-	if binary == nil {
+	if binary == nil && codes == nil {
 		ranks = makeForestRanks(x, nt, cfg.tree.maxFeatures)
 	}
 	trees := make([]forestTree, nt)
@@ -136,6 +139,7 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 			}
 			if regression {
 				b.x, b.yf = gb.takeFloat(x, yf, gb.sample)
+				b.regBits = newRegressionBits(codes, n, d)
 			} else {
 				b.x, b.yi = gb.take(x, yi, gb.sample)
 			}

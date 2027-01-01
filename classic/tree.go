@@ -142,6 +142,7 @@ func nonzero(s uint64) uint64 {
 // splits, because thresholds only ever fall between DISTINCT adjacent values, so
 // the ordering of tied values never affects a split decision.
 type cartBuilder struct {
+	regBits    *regressionBits
 	binary     *cartBits
 	ranks      *forestRanks
 	sample     []int
@@ -260,9 +261,11 @@ func (b *cartBuilder) initIdx(n int) {
 	}
 	if b.binary == nil {
 		sc.sortBuf = grownTo(sc.sortBuf, n)
-		sc.radixKeys = grownTo(sc.radixKeys, n)
-		if b.ranks == nil {
-			sc.radixTmpK = grownTo(sc.radixTmpK, n)
+		if b.regBits == nil {
+			sc.radixKeys = grownTo(sc.radixKeys, n)
+			if b.ranks == nil {
+				sc.radixTmpK = grownTo(sc.radixTmpK, n)
+			}
 		}
 		sc.keyByID = grownTo(sc.keyByID, n)
 	}
@@ -432,6 +435,12 @@ func (b *cartBuilder) radixByFeature(order []int, ff int) {
 
 //perfscan:ignore PS3058 buildIdx docstring region; classic fit already swept
 func (b *cartBuilder) initColumns(n, d int) {
+	if b.regBits != nil {
+		b.cols = [][]int{allIndices(n)}
+		b.part = make([]int, n)
+		b.radixTmpI = make([]int, n)
+		return
+	}
 	b.cols = make([][]int, d)
 	b.codes = make([][]uint16, d)
 	base := make([]int, n*d)
@@ -625,6 +634,9 @@ func (b *cartBuilder) build(start, end, depth int) *cartNode {
 	node := b.newNode()
 	var imp float64
 	if b.regression {
+		if b.regBits != nil {
+			samples = b.firstColumn(samples)
+		}
 		node.value = b.mean(samples)
 		imp = b.variance(samples, node.value)
 	} else {
@@ -643,7 +655,12 @@ func (b *cartBuilder) build(start, end, depth int) *cartNode {
 		return node // no admissible split (e.g. constant features)
 	}
 
-	mid := b.partition(start, end, feat, thr, b.cfg.maxDepth >= 0 && depth+1 >= b.cfg.maxDepth)
+	var mid int
+	if b.regBits != nil {
+		mid = start + b.partitionIdx(b.cols[0][start:end], feat, thr)
+	} else {
+		mid = b.partition(start, end, feat, thr, b.cfg.maxDepth >= 0 && depth+1 >= b.cfg.maxDepth)
+	}
 	node.leaf = false
 	node.feature = feat
 	node.threshold = thr
@@ -738,6 +755,9 @@ func (b *cartBuilder) partitionIdx(idx []int, feat int, thr float64) int {
 // bestSplitIdx finds the best split over an explicit index slice, sorting each
 // sampled feature into the reused sortBuf. Same tie-breaks as bestSplit.
 func (b *cartBuilder) bestSplitIdx(idx []int) (feat int, thr float64, ok bool) {
+	if b.regBits != nil {
+		return b.bestRegressionBits(idx)
+	}
 	if b.binary != nil {
 		return b.bestBitSubset(idx)
 	}
@@ -815,6 +835,9 @@ func (b *cartBuilder) candidateFeatures(d int) []int {
 // tie-break on unique-optimum data. The per-feature order comes from the presort
 // (cols[f]); no per-node sort is performed.
 func (b *cartBuilder) bestSplit(start, end int) (feat int, thr float64, ok bool) {
+	if b.regBits != nil {
+		return b.bestRegressionBits(b.cols[0][start:end])
+	}
 	d := len(b.x[0])
 	bestCost := math.Inf(1)
 	minLeaf := b.cfg.minSamplesLeaf
@@ -1324,7 +1347,7 @@ func (m *DecisionTreeRegressor) Fit(x [][]float64, y []float64) error {
 	if err != nil {
 		return err
 	}
-	b := cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg}
+	b := cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg, regBits: newRegressionBits(regressionCodes(x), len(x), d)}
 	b.initColumns(len(x), d)
 	m.root = b.build(0, len(x), 0)
 	m.nodes = compactTree(m.root, false)
