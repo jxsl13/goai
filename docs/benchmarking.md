@@ -15,6 +15,64 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## ARM64 Grokfast on Apple M2 Pro, 2027-01-01
+
+For one worker, the filter loop and FP16 conversions accounted for
+75% of EMA samples and 81% of moving-average samples. The new NEON
+kernels update eight elements at a time with FP64 state and arithmetic.
+On Darwin ARM64, a single contiguous FP16 range can bypass the temporary
+tiles for steady-state filters and plain SGD. Parallel FP16 updates
+kept the tiled conversion path after the direct variant lost in trials.
+NaN results leave their group untouched for scalar replay.
+
+Median milliseconds per filtered SGD step, previous GoAI → new GoAI.
+EMA denotes the exponential average, MA the four-step window used for
+timing, and T a transposed gradient. Torch columns show eager
+PyTorch 2.12.1 with FP64 / parameter-precision state. Both controls
+reuse buffers and round the filtered gradient to parameter precision.
+
+| Filter | Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---|---:|---:|---:|---:|
+| EMA | F32 | BF16 | 4096 × 16 | 0.067 → 0.042 | 0.103 / 0.042 | 0.071 → 0.045 | 0.314 / 0.163 |
+| EMA | F32 | F16 | 1024 × 1024 | 1.181 → 0.754 | 1.887 / 0.614 | 0.349 → 0.306 | 0.998 / 0.304 |
+| EMA | F32 | BF16 | 1024 × 1024 | 1.122 → 0.701 | 1.890 / 0.614 | 0.324 → 0.314 | 0.997 / 0.298 |
+| EMA | F16 | F16 | 1024 × 1024 | 1.573 → 0.655 | 1.795 / 0.265 | 0.349 → 0.293 | 0.841 / 0.201 |
+| EMA | BF16 | BF16 | 1024 × 1024 | 1.592 → 1.190 | 2.391 / 1.242 | 0.352 → 0.298 | 0.909 / 0.410 |
+| EMA | BF16 | F32 | 1024 × 1024 | 1.523 → 1.106 | 2.395 / 1.473 | 0.343 → 0.289 | 0.972 / 0.480 |
+| EMA | F64 | BF16 | 1024 × 1024 | 1.435 → 1.028 | 1.144 / 1.148 | 0.432 → 0.426 | 0.478 / 0.462 |
+| EMA | F32 | F32 | 1024 × 1024 | 1.064 → 0.635 | 1.880 / 0.473 | 0.312 → 0.306 | 1.073 / 0.235 |
+| EMA | F32 | F32 | 512 × 512 T | 0.427 → 0.324 | 0.551 / 0.436 | 0.156 → 0.145 | 0.455 / 0.221 |
+| EMA | F32 | BF16 | 512 × 512 T | 0.454 → 0.351 | 0.550 / 0.288 | 0.167 → 0.152 | 0.450 / 0.225 |
+| MA | F32 | BF16 | 4096 × 16 | 0.099 → 0.055 | 0.121 / 0.050 | 0.102 → 0.058 | 0.346 / 0.189 |
+| MA | F32 | F16 | 1024 × 1024 | 1.678 → 0.993 | 2.177 / 0.756 | 0.423 → 0.326 | 1.148 / 0.361 |
+| MA | F32 | BF16 | 1024 × 1024 | 1.610 → 0.934 | 2.185 / 0.755 | 0.380 → 0.361 | 1.151 / 0.361 |
+| MA | F16 | F16 | 1024 × 1024 | 2.208 → 0.830 | 2.098 / 0.305 | 0.433 → 0.345 | 1.009 / 0.241 |
+| MA | BF16 | BF16 | 1024 × 1024 | 2.166 → 1.500 | 2.696 / 1.487 | 0.427 → 0.340 | 1.063 / 0.479 |
+| MA | BF16 | F32 | 1024 × 1024 | 2.023 → 1.327 | 2.696 / 1.716 | 0.409 → 0.322 | 1.124 / 0.548 |
+| MA | F64 | BF16 | 1024 × 1024 | 1.990 → 1.443 | 1.448 / 1.447 | 0.463 → 0.427 | 0.648 / 0.640 |
+| MA | F32 | F32 | 1024 × 1024 | 1.600 → 0.867 | 2.178 / 0.620 | 0.379 → 0.367 | 1.222 / 0.303 |
+| MA | F32 | F32 | 512 × 512 T | 0.800 → 0.651 | 0.628 / 0.540 | 0.211 → 0.193 | 0.481 / 0.344 |
+| MA | F32 | BF16 | 512 × 512 T | 0.825 → 0.677 | 0.625 / 0.324 | 0.212 → 0.197 | 0.480 / 0.261 |
+
+On one worker, FP16 EMA improved 2.40× and FP16 MA improved 2.66×
+over prior GoAI. On eight workers those gains were 1.19× and 1.25×.
+GoAI recorded lower medians than both Torch controls in 20 of 40
+cases, including some differences below 1%. The largest lead was 3.60×
+for the rank-16 EMA adapter. Native FP16 Torch still led on both worker
+counts. These timings cover gradient filtering and SGD only.
+
+All 20 parameter buffers matched prior GoAI byte for byte after ten
+updates. Tests check all finite binary16 inputs, signed zero, FP64
+accumulation and replay before a group containing a NaN commits.
+
+Use Go 1.27.5 to build `9fcfeb9d0` and this revision with
+`CGO_ENABLED=0 go test -c -o /tmp/before ./nn` and
+`CGO_ENABLED=0 go test -c -o /tmp/after ./nn` respectively.
+Run `python3 internal/benchcompare/grokfast_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-grokfast-neon-20270101/timings.csv)
+cover eight alternating rounds, four warmup updates and six timed
+steps per trial with alternating gradients and learning rate 1/1024.
+
 ## Mixed Grokfast on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads, writes and index calculations took over half of

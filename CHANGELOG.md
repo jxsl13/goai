@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Vectorized Grokfast filters on ARM64 and plain FP16 SGD on Darwin ARM64. A 1024 × 1024 FP16 moving-average update with SGD fell from 2.21 to 0.83 ms on one M2 Pro worker. [Grokfast vector measurements](docs/benchmarking.md#arm64-grokfast-on-apple-m2-pro-2027-01-01)
+
 - Accelerated Grokfast gradient filtering and reduced moving-average history storage. A 1024 × 1024 BF16 moving-average step with SGD fell from 13.67 to 0.55 ms on eight M2 Pro workers. [Grokfast measurements](docs/benchmarking.md#mixed-grokfast-on-apple-m2-pro-2027-01-01)
 
 - Parallelized large safetensors file reads and limited saves to the logical tensor view. Loading and restoring two 1024 × 1024 AdamW moments fell from 2.17 to 1.22 ms on eight M2 Pro workers. [Checkpoint I/O measurements](docs/benchmarking.md#safetensors-checkpoint-io-on-apple-m2-pro-2027-01-01)

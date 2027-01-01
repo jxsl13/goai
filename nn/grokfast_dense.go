@@ -40,7 +40,8 @@ func (f *grokfastUpdate) run(out, grad *tensor.Tensor, state []float64) error {
 func grokfastTile[T float32 | float64](out, grad []T, state []float64, base int, f *grokfastUpdate) {
 	if e := f.ema; e != nil {
 		alpha := e.Alpha
-		for i, v := range grad {
+		for i := grokfastPrefix(out, grad, state, nil, f); i < len(grad); i++ {
+			v := grad[i]
 			gv := float64(v)
 			prev := state[i]
 			if !e.inited {
@@ -59,7 +60,8 @@ func grokfastTile[T float32 | float64](out, grad []T, state []float64, base int,
 	} else {
 		history = stepDestination(f.slot, base, end, tmp[:len(grad)])
 	}
-	for i, v := range grad {
+	for i := grokfastPrefix(out, grad, state, history, f); i < len(grad); i++ {
+		v := grad[i]
 		s := state[i]
 		if f.evict {
 			s -= float64(history[i])

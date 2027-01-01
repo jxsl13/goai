@@ -47,7 +47,11 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 		return
 	}
 	body := func(lo, hi int) {
-		lo += u.bf16Prefix(p, g, lo, hi)
+		if u.filter != nil || (u.sgd != nil && p.Dtype() == tensor.F16) {
+			lo += u.directHalfPrefix(p, g, lo, hi)
+		} else {
+			lo += u.bf16Prefix(p, g, lo, hi)
+		}
 		if lo == hi {
 			return
 		}
