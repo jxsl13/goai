@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkMARSPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"mars", "marsclip"})
+}
+
 func BenchmarkSophiaPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"sophia", "hessian"})
 }
@@ -82,6 +86,12 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "mars", "marsclip":
+					radius := 0.0
+					if name == "marsclip" {
+						radius = 1
+					}
+					opt = nn.NewMARS(params, lr, nn.WithMARSWeightDecay(.01), nn.WithMARSClip(radius))
 				case "sophia", "hessian":
 					layer := nn.NewSophia(params, lr, nn.WithSophiaWeightDecay(.01))
 					estimate := tensor.New(tc.g, shape)
@@ -132,6 +142,17 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 					opt = nn.NewLion(params, lr, nn.WithLionWeightDecay(0.01))
 				}
 				grad := func(*tensor.Tensor) *tensor.Tensor { return g }
+				if name == "mars" || name == "marsclip" {
+					// Alternate two gradients so correction stays nonzero after warmup.
+					other := tensor.New(tc.g, shape)
+					for i := range other.Numel() {
+						other.SetF64(float64(i%211-105)/1024, i/tc.cols, i%tc.cols)
+					}
+					if tc.transpose {
+						other, _ = other.Transpose(0, 1)
+					}
+					grad = func(*tensor.Tensor) *tensor.Tensor { g, other = other, g; return other }
+				}
 				if err := opt.Step(grad); err != nil {
 					b.Fatal(err)
 				}

@@ -106,7 +106,7 @@ type MARS struct {
 	ClipRadius float64
 
 	m, v, gPrev [][]float64 // first moment, second moment, previous gradient — all per param
-	c           [][]float64 // scratch: the corrected gradient c_t (reused each step)
+	c           []float64   // shared correction scratch for overlapping or strided parameters
 	seen        []bool      // whether gPrev[pi] holds a real previous gradient yet
 	t           int
 }
@@ -171,14 +171,12 @@ func NewMARS(params []*tensor.Tensor, lr float64, opts ...MARSOption) *MARS {
 	a.m = make([][]float64, len(params))
 	a.v = make([][]float64, len(params))
 	a.gPrev = make([][]float64, len(params))
-	a.c = make([][]float64, len(params))
 	a.seen = make([]bool, len(params))
 	for i, p := range params {
 		n := p.Numel()
 		a.m[i] = make([]float64, n)
 		a.v[i] = make([]float64, n)
 		a.gPrev[i] = make([]float64, n)
-		a.c[i] = make([]float64, n)
 	}
 	return a
 }
@@ -221,126 +219,20 @@ func (a *MARS) Step(grad GradFn) error {
 		if !g.Shape().Equal(p.Shape()) {
 			return fmt.Errorf("nn: MARS grad shape %v != param %v", g.Shape(), p.Shape())
 		}
-		m, v, gp, c := a.m[pi], a.v[pi], a.gPrev[pi], a.c[pi]
+		m, v, gp := a.m[pi], a.v[pi], a.gPrev[pi]
 		useCorr := factor != 0 && a.seen[pi] // first step (no g_{t-1}) ⇒ c_1=g_1
-		// Typed fast paths (contiguous f64/f32 pairs): build the corrected gradient c_t,
-		// optionally clip it, then the AdamW moments and update — all arithmetic in float64
-		// exactly as the generic path computes it, and (γ=0, clip off) identical to [Adam].
-		if pf := flatF64(p); pf != nil {
-			if gf := flatF64(g); gf != nil {
-				if a.ClipRadius <= 0 {
-					// No clip (the default): c_t is consumed only by the moment update,
-					// so fold it inline and skip the separate write+read pass over the c
-					// buffer entirely. Bit-identical — same c_i arithmetic in the same
-					// order, and gp[i] (the previous grad) is still read before being
-					// overwritten with gv.
-					if useCorr {
-						parStep(len(gf), func(lo, hi int) {
-							for i := lo; i < hi; i++ {
-								gv := gf[i]
-								ci := gv + factor*(gv-gp[i])
-								//perfscan:ignore PS3084 moment recurrence; rule self-declares not bit-jammable, leave it
-								m[i] = math.FMA(a.Beta1, m[i], (1-a.Beta1)*ci)
-								//perfscan:ignore PS3084 variance recurrence; not bit-jammable per rule, bandwidth-bound
-								v[i] = math.FMA(a.Beta2, v[i], (1-a.Beta2)*ci*ci)
-								pf[i] = pf[i]*decay - a.LR*(m[i]/c1)/(math.Sqrt(v[i]/c2)+a.Eps)
-								gp[i] = gv
-							}
-						})
-					} else {
-						parStep(len(gf), func(lo, hi int) {
-							for i := lo; i < hi; i++ {
-								gv := gf[i]
-								//perfscan:ignore PS3084 moment recurrence; not bit-jammable per rule
-								m[i] = math.FMA(a.Beta1, m[i], (1-a.Beta1)*gv)
-								//perfscan:ignore PS3084 variance recurrence; not bit-jammable per rule
-								v[i] = math.FMA(a.Beta2, v[i], (1-a.Beta2)*gv*gv)
-								pf[i] = pf[i]*decay - a.LR*(m[i]/c1)/(math.Sqrt(v[i]/c2)+a.Eps)
-								gp[i] = gv
-							}
-						})
-					}
-					//perfscan:ignore PS6024 receiver-scratch concurrency note, not a throughput win; Step not concurrent
-					a.seen[pi] = true
-					continue
-				}
-				if useCorr {
-					for i, gv := range gf {
-						c[i] = gv + factor*(gv-gp[i])
-					}
-				} else {
-					copy(c, gf)
-				}
-				a.clip(c)
-				parStep(len(gf), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						gv := gf[i]
-						//perfscan:ignore PS3084 moment recurrence; not bit-jammable per rule
-						m[i] = math.FMA(a.Beta1, m[i], (1-a.Beta1)*c[i])
-						//perfscan:ignore PS3084 variance recurrence; not bit-jammable per rule
-						v[i] = math.FMA(a.Beta2, v[i], (1-a.Beta2)*c[i]*c[i])
-						pf[i] = pf[i]*decay - a.LR*(m[i]/c1)/(math.Sqrt(v[i]/c2)+a.Eps)
-						gp[i] = gv
-					}
-				})
-				a.seen[pi] = true
-				continue
-			}
-		} else if pf := flatF32(p); pf != nil {
-			if gf := flatF32(g); gf != nil {
-				if a.ClipRadius <= 0 {
-					if useCorr {
-						parStep(len(gf), func(lo, hi int) {
-							for i := lo; i < hi; i++ {
-								gv := float64(gf[i])
-								ci := gv + factor*(gv-gp[i])
-								//perfscan:ignore PS3084 moment recurrence; not bit-jammable per rule
-								m[i] = math.FMA(a.Beta1, m[i], (1-a.Beta1)*ci)
-								//perfscan:ignore PS3084 variance recurrence; not bit-jammable per rule
-								v[i] = math.FMA(a.Beta2, v[i], (1-a.Beta2)*ci*ci)
-								pf[i] = float32(float64(pf[i])*decay - a.LR*(m[i]/c1)/(math.Sqrt(v[i]/c2)+a.Eps))
-								gp[i] = gv
-							}
-						})
-					} else {
-						parStep(len(gf), func(lo, hi int) {
-							for i := lo; i < hi; i++ {
-								gv := float64(gf[i])
-								//perfscan:ignore PS3084 moment recurrence; not bit-jammable per rule
-								m[i] = math.FMA(a.Beta1, m[i], (1-a.Beta1)*gv)
-								//perfscan:ignore PS3084 variance recurrence; not bit-jammable per rule
-								v[i] = math.FMA(a.Beta2, v[i], (1-a.Beta2)*gv*gv)
-								pf[i] = float32(float64(pf[i])*decay - a.LR*(m[i]/c1)/(math.Sqrt(v[i]/c2)+a.Eps))
-								gp[i] = gv
-							}
-						})
-					}
-					a.seen[pi] = true
-					continue
-				}
-				if useCorr {
-					for i := range gf {
-						gv := float64(gf[i])
-						c[i] = gv + factor*(gv-gp[i])
-					}
-				} else {
-					for i := range gf {
-						c[i] = float64(gf[i])
-					}
-				}
-				a.clip(c)
-				for i := range gf {
-					//perfscan:ignore PS3084 moment recurrence; not bit-jammable per rule
-					m[i] = math.FMA(a.Beta1, m[i], (1-a.Beta1)*c[i])
-					//perfscan:ignore PS3084 variance recurrence; not bit-jammable per rule
-					v[i] = math.FMA(a.Beta2, v[i], (1-a.Beta2)*c[i]*c[i])
-					pf[i] = float32(float64(pf[i])*decay - a.LR*(m[i]/c1)/(math.Sqrt(v[i]/c2)+a.Eps))
-					gp[i] = float64(gf[i])
-				}
-				a.seen[pi] = true
-				continue
-			}
+		update := marsUpdate{prev: gp, b1: a.Beta1, b2: a.Beta2, lr: a.LR, eps: a.Eps, c1: c1, c2: c2, decay: decay, scale: 1, radius: a.ClipRadius}
+		if useCorr {
+			update.factor = factor
 		}
+		if (mixedUpdate{mars: &update, m: m, v: v}).run(p, g) {
+			a.seen[pi] = true
+			continue
+		}
+		// Snapshot the corrected gradient before writing a potentially
+		// overlapping parameter. Parameters finish in sequence.
+		a.c = growF64(a.c, p.Numel())
+		c := a.c
 		// Generic fallback: any dtype/layout via the widening accessors, in the exact
 		// arithmetic (and order) of the fast paths.
 		shape := p.Shape()

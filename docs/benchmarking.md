@@ -64,6 +64,57 @@ Eight rounds alternate order at one and eight workers. Each sample
 times six updates after one warmup step.
 [Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lamb-20270101/timings.csv)
 
+## Mixed MARS training on Apple M2 Pro, 2027-01-01
+
+Index reconstruction alone took 23% of samples across BF16 MARS steps
+with and without clipping. Dense updates now form the corrected gradient
+in worker tiles. Clipping computes the norm in logical element order,
+then recomputes the correction while applying the scale. This removes
+one persistent FP64 buffer per parameter, saving 8 MiB for each
+1024 × 1024 matrix. The two moments and previous gradient still use
+24 MiB for that shape. Strided parameters and overlapping inputs share
+a lazily allocated fallback buffer sized for the largest such parameter.
+Warmed Go allocations rose from 8–202 to 240–288 bytes per call.
+
+Selected median milliseconds per optimizer step on eight workers. T
+indicates a transposed gradient. Clipping uses radius one. The eager
+PyTorch 2.12.1 controls use the same equations with persistent buffers.
+FP64 state matches GoAI. The second control uses FP32 state except with
+F64 parameters. The comparison includes storage conversions.
+
+| Clip | Parameter | Gradient | Shape | Before | After | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| Off | F32 | BF16 | 4096 × 16 | 1.018 | 0.074 | 13.75× | 0.623 | 0.521 |
+| Off | F16 | F16 | 1024 × 1024 | 19.740 | 0.566 | 34.85× | 1.710 | 1.119 |
+| Off | BF16 | BF16 | 1024 × 1024 | 18.844 | 0.569 | 33.14× | 1.820 | 1.127 |
+| Off | F32 | F32 | 1024 × 1024 | 0.619 | 0.488 | 1.27× | 1.892 | 0.891 |
+| Off | F32 | BF16 | 512 × 512 T | 4.098 | 0.210 | 19.52× | 0.956 | 0.727 |
+| On | F32 | BF16 | 4096 × 16 | 1.108 | 0.175 | 6.33× | 0.697 | 0.588 |
+| On | F16 | F16 | 1024 × 1024 | 21.419 | 2.101 | 10.20× | 2.544 | 1.461 |
+| On | BF16 | BF16 | 1024 × 1024 | 20.468 | 2.042 | 10.03× | 2.532 | 1.498 |
+| On | F32 | F32 | 1024 × 1024 | 4.733 | 1.948 | 2.43× | 2.636 | 1.216 |
+| On | F32 | BF16 | 512 × 512 T | 4.493 | 0.818 | 5.49× | 1.146 | 0.852 |
+
+GoAI led the FP64 control in all 20 eight-worker cases and 15 of 20
+single-worker cases. Against the faster PyTorch control, GoAI led 14 on
+eight workers and three on one worker. The best ratio was 7.04× on the
+unclipped narrow adapter. No dedicated fused MARS kernel was tested.
+
+All 20 parameter tensors matched baseline bitwise after seven updates.
+Maximum absolute differences against the FP64 and lower precision
+controls were below 0.000367 and 0.006836 respectively. The tests
+also check both moments, previous gradients, skipped steps, toggling
+correction and clipping, offset views and aliased inputs.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`82e966a16` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/mars_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six updates after one warmup, alternating two gradients to keep
+the correction active.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-mars-20270101/timings.csv)
+
 ## ARM64 Sophia updates on Apple M2 Pro, 2027-01-01
 
 The update loop accounted for 96% of a single-worker FP32 profile.

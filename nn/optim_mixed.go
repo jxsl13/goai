@@ -15,6 +15,7 @@ type mixedUpdate struct {
 	adam   *adamF64Coefficients
 	sf     *scheduleFreeUpdate
 	sophia *Sophia
+	mars   *marsUpdate
 	sgd    *SGD
 	lion   *Lion
 	m, v   []float64
@@ -23,6 +24,9 @@ type mixedUpdate struct {
 func (u mixedUpdate) run(p, g *tensor.Tensor) bool {
 	if !p.IsContiguous() || optimizerStorageOverlaps(p, g) || (!g.IsContiguous() && g.Ndim() != 2) {
 		return false
+	}
+	if u.mars != nil && u.mars.radius > 0 {
+		u.mars.prepareClip(g)
 	}
 	if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {
 		mixedTiles[float64](p, g, u)
@@ -57,7 +61,7 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 	// Even rank-16 adapters have enough independent moment updates
 	// to amortize a few workers below the dense optimizer threshold.
 	const grain = 1 << 14
-	if (u.adam != nil || u.lion != nil || u.sf != nil || u.sophia != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
+	if (u.adam != nil || u.lion != nil || u.sf != nil || u.sophia != nil || u.mars != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
 		parallel.Rows((n+grain-1)/grain, func(lo, hi int) { body(lo*grain, min(hi*grain, n)) })
 		return
 	}
@@ -184,6 +188,8 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		m = u.m[base : base+len(p)]
 	}
 	switch {
+	case u.mars != nil:
+		marsTile(p, g, m, u.v[base:base+len(p)], u.mars.prev[base:base+len(p)], u.mars)
 	case u.sophia != nil:
 		s := u.sophia
 		h := u.v[base : base+len(p)]
