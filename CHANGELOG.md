@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Vectorized Sophia optimizer and curvature updates on ARM64. A single-worker FP32 step on a 1024 × 1024 matrix fell from 1.90 to 0.66 ms on M2 Pro. [Sophia vector measurements](docs/benchmarking.md#arm64-sophia-updates-on-apple-m2-pro-2027-01-01)
+
 - Accelerated Sophia optimizer steps and diagonal Hessian updates. A 1024 × 1024 BF16 step fell from 14.26 to 0.36 ms on eight M2 Pro workers. [Sophia measurements](docs/benchmarking.md#mixed-sophia-on-apple-m2-pro-2027-01-01)
 
 - Accelerated LAMB training with mixed precision and transposed gradients. A 1024 × 1024 BF16 step fell from 19.48 to 1.95 ms on eight M2 Pro workers. [LAMB measurements](docs/benchmarking.md#mixed-lamb-on-apple-m2-pro-2027-01-01)

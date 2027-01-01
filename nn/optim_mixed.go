@@ -189,7 +189,8 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		h := u.v[base : base+len(p)]
 		beta, gamma, eps, lr := s.Beta1, s.Gamma, s.Eps, s.LR
 		decay := 1 - lr*s.WeightDecay
-		for i, val := range g {
+		for i := sophiaPrefix(p, g, m, h, s, decay); i < len(g); i++ {
+			val := g[i]
 			// The original Sophia loop rounds the old momentum term
 			// before adding the new gradient contribution.
 			mi := float64(beta*m[i]) + (1-beta)*float64(val)
