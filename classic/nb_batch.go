@@ -58,6 +58,16 @@ const nbWideFeatures = 1024
 // A batch either streams the winning label or stores the scores in
 // the returned rows. Visit classes in order so ties use the lowest label.
 func (m *GaussianNB) scoreBatch(x [][]float64, rows []float64, labels []int, normalize bool) {
+	if m.nFeat*len(m.classes) >= 128 && len(m.classes) >= 4 {
+		if b := compactQueries(x); b != nil {
+			x = b.rows
+			if labels != nil {
+				defer expandPredictions(b, labels)
+			} else {
+				defer expandColumns(b, rows, len(m.classes))
+			}
+		}
+	}
 	n := len(x)
 	// A 16-row tile amortizes packing over classes. For wide rows with
 	// few classes the four-row kernel is cheaper when writing all scores.

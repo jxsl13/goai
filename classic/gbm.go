@@ -706,6 +706,12 @@ func gbmWidthCheck(x [][]float64, nFeat int, who string) error {
 // small work threshold.
 func gbmPredictSum(init, lr float64, trees []*gbmTree, packed []gbmShallow, x [][]float64) []float64 {
 	out := make([]float64, len(x))
+	if count := len(trees) + len(packed); count >= 24 && len(x) >= 128 && len(x[0]) <= 4*count {
+		if b := compactQueries(x); b != nil {
+			x = b.rows
+			defer expandPredictions(b, out)
+		}
+	}
 	work := func(lo, hi int) {
 		if packed != nil {
 			lo += gbmScorePrefix(out[lo:hi], x[lo:hi], packed, init, lr)

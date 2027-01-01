@@ -432,6 +432,10 @@ func (m *KNNClassifier) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
+	if b := compactQueries(x); b != nil {
+		x = b.rows
+		defer expandPredictions(b, out)
+	}
 	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		out[i] = m.vote(nb, s)
 	})
@@ -471,6 +475,10 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 	out := make([][]float64, len(x))
 	width := len(m.classes)
 	data := make([]float64, len(x)*width)
+	b := compactQueries(x)
+	if b != nil {
+		x = b.rows
+	}
 	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		p := data[i*width : (i+1)*width : (i+1)*width]
 		m.accumulate(p, nb, s)
@@ -487,6 +495,14 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 		}
 		out[i] = p
 	})
+	if b != nil {
+		for i := len(b.index) - 1; i >= 0; i-- {
+			p := data[i*width:][:width:width]
+			copy(p, out[b.index[i]])
+			out[i] = p
+		}
+		b.release()
+	}
 	return out, nil
 }
 
@@ -560,6 +576,10 @@ func (m *KNNRegressor) Predict(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
+	if b := compactQueries(x); b != nil {
+		x = b.rows
+		defer expandPredictions(b, out)
+	}
 	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
 		out[i] = m.average(nb, s)
 	})

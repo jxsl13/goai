@@ -209,8 +209,14 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 		}
 	}
 	out := make([]int, len(x))
+	if len(m.trees.roots) >= 16 && m.nFeature <= 8*len(m.trees.roots) {
+		if b := compactQueries(x); b != nil {
+			x = b.rows
+			defer expandPredictions(b, out)
+		}
+	}
 	if serialForest(len(x), len(m.trees.roots)) {
-		m.vote(x, out)
+		m.vote(x, out[:len(x)])
 	} else {
 		forestRows(len(x), func(lo, hi int) { m.vote(x[lo:hi], out[lo:hi]) })
 	}
@@ -444,9 +450,15 @@ func (m *RandomForestRegressor) Predict(x [][]float64) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
+	if len(m.trees.roots) >= 16 && m.nFeature <= 8*len(m.trees.roots) {
+		if b := compactQueries(x); b != nil {
+			x = b.rows
+			defer expandPredictions(b, out)
+		}
+	}
 	f := m.trees
 	if serialForest(len(x), len(f.roots)) {
-		f.average(x, out)
+		f.average(x, out[:len(x)])
 	} else {
 		forestRows(len(x), func(lo, hi int) { f.average(x[lo:hi], out[lo:hi]) })
 	}

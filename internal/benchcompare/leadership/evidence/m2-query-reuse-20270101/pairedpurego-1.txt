@@ -1,0 +1,324 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/one/knn         	      72	   1573242 ns/op	    8340 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/knnReg      	      75	   1567492 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/svc         	      66	   1778533 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forest      	     262	    456122 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forestReg   	     216	    558103 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/gmm         	    2089	     59127 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/boost       	     632	    189114 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/one/nb          	    1890	     63834 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/knn         	      73	   1590599 ns/op	    8339 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/knnReg      	      74	   1577974 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/svc         	      67	   1777381 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forest      	     231	    514844 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forestReg   	     205	    583197 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/gmm         	    1858	     65980 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/boost       	     638	    189817 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/few/nb          	    1832	     66024 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/knn       	      66	   1699071 ns/op	    8343 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/knnReg    	      70	   1692746 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/svc       	      67	   1782228 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forest    	     228	    526766 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forestReg 	     201	    592882 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/gmm       	    1756	     68666 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/boost     	     638	    189441 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/mixed/nb        	    1699	     70607 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/knn        	      31	   3749727 ns/op	    9670 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/knnReg     	      30	   3750439 ns/op	    9590 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/svc        	      14	   7801601 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forest     	     196	    611655 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forestReg  	     181	    646177 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/gmm        	     876	    140576 ns/op	    9475 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/boost      	     568	    213517 ns/op	    9600 B/op	       2 allocs/op
+BenchmarkQueryReuse/wide/nb         	     429	    281838 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/knn    	      56	   2029241 ns/op	    8350 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/knnReg 	      58	   2026228 ns/op	    8307 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/svc    	      61	   1924804 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forest 	     211	    554001 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forestReg         	     196	    605646 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/gmm               	    1677	     72601 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/boost             	     610	    192488 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/distinct/nb                	    1476	     81743 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/knn                  	    2409	     49584 ns/op	     369 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/knnReg               	    2420	     49518 ns/op	     368 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/svc                  	    2156	     55654 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forest               	    7300	     16406 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forestReg            	    6434	     18491 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/gmm                  	   56011	      2153 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/boost                	   20289	      5929 ns/op	     384 B/op	       2 allocs/op
+BenchmarkQueryReuse/short/nb                   	   57890	      2128 ns/op	     256 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/one/knn         	    8560	     13367 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/knnReg      	    9188	     13364 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/svc         	    8761	     13605 ns/op	    8194 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forest      	   10000	     12222 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forestReg   	    9999	     12351 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/gmm         	    9722	     12940 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/boost       	   10000	     11823 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/one/nb          	   10000	     11799 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/knn         	    3124	     38665 ns/op	    8311 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/knnReg      	    3039	     38515 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/svc         	    2839	     42860 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forest      	    5619	     21673 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forestReg   	    5374	     22843 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/gmm         	    8136	     15299 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/boost       	    7544	     16451 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/few/nb          	    8578	     14447 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/knn       	     517	    222028 ns/op	    8356 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/knnReg    	     548	    217683 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/svc       	     510	    235177 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forest    	    1503	     79903 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forestReg 	    1371	     88765 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/gmm       	    5343	     23986 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/boost     	    3224	     38126 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/mixed/nb        	    5443	     23569 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/knn        	     660	    173681 ns/op	    9630 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/knnReg     	     700	    173764 ns/op	    9627 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/svc        	     376	    315412 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forest     	    1999	     63320 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forestReg  	    1874	     63991 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/gmm        	    2581	     47747 ns/op	    9473 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/boost      	    2532	     47924 ns/op	    9600 B/op	       2 allocs/op
+BenchmarkQueryReuse/wide/nb         	    2432	     47503 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/knn    	      58	   1859619 ns/op	    8348 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/knnReg 	      64	   1835943 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/svc    	      66	   1765023 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forest 	     223	    536507 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forestReg         	     201	    594265 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/gmm               	    1687	     71873 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/boost             	     633	    190519 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/distinct/nb                	    1467	     82398 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/knn                  	    2412	     49405 ns/op	     369 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/knnReg               	    2334	     49536 ns/op	     368 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/svc                  	    2178	     54906 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forest               	    7207	     16356 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forestReg            	    6424	     18711 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/gmm                  	   56347	      2154 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/boost                	   20025	      6014 ns/op	     384 B/op	       2 allocs/op
+BenchmarkQueryReuse/short/nb                   	   56866	      2106 ns/op	     256 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/one/knn         	    8816	     13439 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/knnReg      	    9094	     13463 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/svc         	    8858	     13683 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forest      	    9842	     12593 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forestReg   	    9780	     12865 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/gmm         	    8683	     13604 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/boost       	    9379	     12693 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/one/nb          	    9824	     13902 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/knn         	    3094	     39311 ns/op	    8311 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/knnReg      	    3051	     43728 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/svc         	    2263	     45753 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forest      	    5364	     24360 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forestReg   	    5186	     23578 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/gmm         	    7824	     26965 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/boost       	    7128	     22805 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/few/nb          	    7836	     15517 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/knn       	     510	    235936 ns/op	    8357 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/knnReg    	     507	    232922 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/svc       	     496	    242296 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forest    	    1466	     82745 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forestReg 	    1306	     91602 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/gmm       	    5174	     23906 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/boost     	    3181	     38776 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/mixed/nb        	    5426	     23121 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/knn        	     733	    163694 ns/op	    9625 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/knnReg     	     739	    162889 ns/op	    9585 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/svc        	     406	    294694 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forest     	    2032	     59484 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forestReg  	    1987	     60889 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/gmm        	    2658	     45626 ns/op	    9473 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/boost      	    2583	     46886 ns/op	    9600 B/op	       2 allocs/op
+BenchmarkQueryReuse/wide/nb         	    2480	     48710 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/knn    	      62	   1901895 ns/op	    8345 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/knnReg 	      62	   1862135 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/svc    	      67	   1766293 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forest 	     222	    541136 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forestReg         	     198	    601904 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/gmm               	    1669	     71759 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/boost             	     630	    191032 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/distinct/nb                	    1470	     83386 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/knn                  	    2330	     51071 ns/op	     369 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/knnReg               	    2329	     51008 ns/op	     368 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/svc                  	    2112	     56541 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forest               	    6930	     16895 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forestReg            	    6346	     19289 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/gmm                  	   54571	      2226 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/boost                	   19564	      6092 ns/op	     384 B/op	       2 allocs/op
+BenchmarkQueryReuse/short/nb                   	   57424	      2125 ns/op	     256 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/one/knn         	      75	   1561172 ns/op	    8338 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/knnReg      	      76	   1558694 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/svc         	      67	   1772336 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forest      	     264	    453339 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forestReg   	     214	    560117 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/gmm         	    1994	     60442 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/boost       	     613	    194954 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/one/nb          	    1825	     66180 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/knn         	      70	   1632833 ns/op	    8341 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/knnReg      	      72	   1641540 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/svc         	      64	   1841999 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forest      	     225	    530857 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forestReg   	     198	    608224 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/gmm         	    1789	     67670 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/boost       	     639	    189257 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/few/nb          	    1826	     66007 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/knn       	      66	   1729998 ns/op	    8343 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/knnReg    	      69	   1706178 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/svc       	      64	   1778051 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forest    	     225	    529915 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forestReg 	     198	    600395 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/gmm       	    1672	     69028 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/boost     	     639	    191228 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/mixed/nb        	    1675	     71828 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/knn        	      28	   3862699 ns/op	    9680 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/knnReg     	      31	   3858897 ns/op	    9589 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/svc        	      14	   8014952 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forest     	     202	    591463 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forestReg  	     192	    625649 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/gmm        	     900	    133116 ns/op	    9475 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/boost      	     596	    203621 ns/op	    9600 B/op	       2 allocs/op
+BenchmarkQueryReuse/wide/nb         	     457	    265006 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/knn    	      61	   1959613 ns/op	    8346 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/knnReg 	      62	   1909567 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/svc    	      64	   1847479 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forest 	     216	    552948 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forestReg         	     194	    618516 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/gmm               	    1636	     74538 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/boost             	     607	    196383 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/distinct/nb                	    1412	     89162 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/knn                  	    2106	     53873 ns/op	     369 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/knnReg               	    2319	     55369 ns/op	     368 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/svc                  	    1998	     61117 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forest               	    6427	     18148 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forestReg            	    5660	     19799 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/gmm                  	   53203	      2354 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/boost                	   18855	      6414 ns/op	     384 B/op	       2 allocs/op
+BenchmarkQueryReuse/short/nb                   	   53076	      2264 ns/op	     256 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/one/knn         	      64	   1732243 ns/op	    8344 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/knnReg      	      69	   1711317 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/svc         	      64	   1937070 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forest      	     240	    502163 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forestReg   	     196	    596980 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/gmm         	    1819	     66006 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/boost       	     558	    211484 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/one/nb          	    1684	     70465 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/knn         	      64	   1771806 ns/op	    8344 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/knnReg      	      67	   1771943 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/svc         	      58	   1971409 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forest      	     208	    576453 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forestReg   	     181	    655748 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/gmm         	    1590	     73741 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/boost       	     561	    211019 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/few/nb          	    1624	     71245 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/knn       	      63	   1814061 ns/op	    8345 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/knnReg    	      64	   1825063 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/svc       	      60	   1902436 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forest    	     208	    570559 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forestReg 	     186	    644045 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/gmm       	    1634	     72342 ns/op	    8193 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/boost     	     616	    198597 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/mixed/nb        	    1623	     75356 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/knn        	      30	   3876081 ns/op	    9673 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/knnReg     	      31	   3904878 ns/op	    9589 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/svc        	      14	   8214375 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forest     	     200	    594748 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forestReg  	     188	    633129 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/gmm        	     880	    133557 ns/op	    9475 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/boost      	     604	    202355 ns/op	    9600 B/op	       2 allocs/op
+BenchmarkQueryReuse/wide/nb         	     462	    258757 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/knn    	      61	   1889026 ns/op	    8346 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/knnReg 	      63	   1883849 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/svc    	      64	   1835901 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forest 	     217	    550817 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forestReg         	     196	    607450 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/gmm               	    1628	     73986 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/boost             	     625	    194139 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/distinct/nb                	    1417	     84551 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/knn                  	    2318	     50917 ns/op	     369 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/knnReg               	    2337	     51198 ns/op	     368 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/svc                  	    2089	     57230 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forest               	    7052	     16846 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forestReg            	    6198	     19147 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/gmm                  	   54141	      2219 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/boost                	   19609	      6140 ns/op	     384 B/op	       2 allocs/op
+BenchmarkQueryReuse/short/nb                   	   55008	      2173 ns/op	     256 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkQueryReuse/one/knn         	    8368	     14071 ns/op	    8306 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/knnReg      	    8673	     14231 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkQueryReuse/one/svc         	    8636	     14319 ns/op	    8194 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forest      	    9582	     12870 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/forestReg   	    9207	     12960 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/gmm         	    9260	     13333 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/one/boost       	    9356	     12839 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/one/nb          	    9961	     12682 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/knn         	    3000	     40381 ns/op	    8311 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/knnReg      	    3009	     40392 ns/op	    8304 B/op	       3 allocs/op
+BenchmarkQueryReuse/few/svc         	    2763	     44638 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forest      	    5473	     22737 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/forestReg   	    4982	     24361 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/gmm         	    7683	     16355 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/few/boost       	    7203	     17561 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/few/nb          	    7939	     15415 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/knn       	     498	    236167 ns/op	    8358 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/knnReg    	     508	    234245 ns/op	    8305 B/op	       3 allocs/op
+BenchmarkQueryReuse/mixed/svc       	     488	    248129 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forest    	    1441	     83724 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/forestReg 	    1305	     93329 ns/op	    8210 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/gmm       	    4904	     24614 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/mixed/boost     	    3123	     39620 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/mixed/nb        	    5047	     23857 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/knn        	     732	    165029 ns/op	    9625 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/knnReg     	     728	    165642 ns/op	    9584 B/op	       3 allocs/op
+BenchmarkQueryReuse/wide/svc        	     403	    299058 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forest     	    1995	     60015 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/forestReg  	    1969	     61636 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/gmm        	    2660	     45443 ns/op	    9473 B/op	       1 allocs/op
+BenchmarkQueryReuse/wide/boost      	    2577	     47134 ns/op	    9600 B/op	       2 allocs/op
+BenchmarkQueryReuse/wide/nb         	    2472	     48876 ns/op	    9472 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/knn    	      63	   1899480 ns/op	    8345 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/knnReg 	      58	   1896947 ns/op	    8307 B/op	       3 allocs/op
+BenchmarkQueryReuse/distinct/svc    	      63	   1833813 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forest 	     213	    558036 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/forestReg         	     194	    618797 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/gmm               	    1606	     75792 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/distinct/boost             	     585	    201097 ns/op	    8320 B/op	       2 allocs/op
+BenchmarkQueryReuse/distinct/nb                	    1426	     86364 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/knn                  	    2287	     52061 ns/op	     369 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/knnReg               	    2274	     52692 ns/op	     368 B/op	       3 allocs/op
+BenchmarkQueryReuse/short/svc                  	    2058	     58426 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forest               	    6921	     17517 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/forestReg            	    5911	     20039 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/gmm                  	   52366	      2307 ns/op	     256 B/op	       1 allocs/op
+BenchmarkQueryReuse/short/boost                	   18768	      6421 ns/op	     384 B/op	       2 allocs/op
+BenchmarkQueryReuse/short/nb                   	   53886	      2234 ns/op	     256 B/op	       1 allocs/op
+PASS
