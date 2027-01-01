@@ -433,23 +433,26 @@ func (m *KNNClassifier) Predict(x [][]float64) ([]int, error) {
 	}
 	out := make([]int, len(x))
 	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
-		if len(nb) <= 16 && len(m.classes) > 4*len(nb) {
-			if best, ok := m.sparseWinner(nb, s); ok {
-				out[i] = m.classes[best]
-				return
-			}
-		}
-		scores := s.classScores(len(m.classes))
-		m.accumulate(scores, nb, s)
-		best, bestScore := 0, math.Inf(-1)
-		for c, s := range scores {
-			if s > bestScore { // strict ⇒ lowest label wins ties
-				bestScore, best = s, c
-			}
-		}
-		out[i] = m.classes[best]
+		out[i] = m.vote(nb, s)
 	})
 	return out, nil
+}
+
+func (m *KNNClassifier) vote(nb []neighbour, s *knnScratch) int {
+	if len(nb) <= 16 && len(m.classes) > 4*len(nb) {
+		if best, ok := m.sparseWinner(nb, s); ok {
+			return m.classes[best]
+		}
+	}
+	scores := s.classScores(len(m.classes))
+	m.accumulate(scores, nb, s)
+	best, bestScore := 0, math.Inf(-1)
+	for c, s := range scores {
+		if s > bestScore { // strict ⇒ lowest label wins ties
+			bestScore, best = s, c
+		}
+	}
+	return m.classes[best]
 }
 
 // PredictProba returns the vote-share distribution over classes for each row of
@@ -558,14 +561,18 @@ func (m *KNNRegressor) Predict(x [][]float64) ([]float64, error) {
 	}
 	out := make([]float64, len(x))
 	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
-		w := knnWeightsInto(nb, m.cfg.weights, s)
-		var num, den float64
-		//perfscan:ignore PS3010 line out of range (file 387 lines); stale finding
-		for j, n := range nb {
-			num += w[j] * m.y[n.idx]
-			den += w[j]
-		}
-		out[i] = num / den
+		out[i] = m.average(nb, s)
 	})
 	return out, nil
+}
+
+func (m *KNNRegressor) average(nb []neighbour, s *knnScratch) float64 {
+	w := knnWeightsInto(nb, m.cfg.weights, s)
+	var num, den float64
+	//perfscan:ignore PS3010 line out of range (file 387 lines); stale finding
+	for j, n := range nb {
+		num += w[j] * m.y[n.idx]
+		den += w[j]
+	}
+	return num / den
 }

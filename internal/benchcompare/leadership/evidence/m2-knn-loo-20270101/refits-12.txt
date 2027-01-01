@@ -1,0 +1,41 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNRefits/tiny/cls-12         	    1172	    101843 ns/op	   50091 B/op	     645 allocs/op
+BenchmarkKNNRefits/tiny/cls-12         	    1938	     57287 ns/op	   50092 B/op	     645 allocs/op
+BenchmarkKNNRefits/tiny/cls-12         	    2319	     53113 ns/op	   50088 B/op	     645 allocs/op
+BenchmarkKNNRefits/tiny/reg-12         	    2326	     54660 ns/op	   41346 B/op	     581 allocs/op
+BenchmarkKNNRefits/tiny/reg-12         	    2348	     50081 ns/op	   41346 B/op	     581 allocs/op
+BenchmarkKNNRefits/tiny/reg-12         	    2446	     49798 ns/op	   41347 B/op	     581 allocs/op
+BenchmarkKNNRefits/space/cls-12        	       3	  38685222 ns/op	55332237 B/op	  105415 allocs/op
+BenchmarkKNNRefits/space/cls-12        	       3	  37483347 ns/op	55333064 B/op	  105422 allocs/op
+BenchmarkKNNRefits/space/cls-12        	       3	  38297972 ns/op	55331858 B/op	  105411 allocs/op
+BenchmarkKNNRefits/space/reg-12        	       3	  37197278 ns/op	46920770 B/op	  103340 allocs/op
+BenchmarkKNNRefits/space/reg-12        	       3	  36637792 ns/op	46922296 B/op	  103352 allocs/op
+BenchmarkKNNRefits/space/reg-12        	       3	  40024583 ns/op	46921410 B/op	  103353 allocs/op
+BenchmarkKNNRefits/medium/cls-12       	       2	  65168688 ns/op	50867100 B/op	   26791 allocs/op
+BenchmarkKNNRefits/medium/cls-12       	       2	  63420354 ns/op	50858860 B/op	   26788 allocs/op
+BenchmarkKNNRefits/medium/cls-12       	       2	  64427771 ns/op	50863772 B/op	   26787 allocs/op
+BenchmarkKNNRefits/medium/reg-12       	       2	  61373334 ns/op	42415820 B/op	   24692 allocs/op
+BenchmarkKNNRefits/medium/reg-12       	       2	  60086396 ns/op	42465104 B/op	   24744 allocs/op
+BenchmarkKNNRefits/medium/reg-12       	       2	  59770458 ns/op	42443200 B/op	   24725 allocs/op
+BenchmarkKNNRefits/wide/cls-12         	       3	  48234875 ns/op	99944080 B/op	   18706 allocs/op
+BenchmarkKNNRefits/wide/cls-12         	       2	  69081375 ns/op	99930452 B/op	   18695 allocs/op
+BenchmarkKNNRefits/wide/cls-12         	       1	 121318083 ns/op	99919384 B/op	   18692 allocs/op
+BenchmarkKNNRefits/wide/reg-12         	       1	 105719292 ns/op	91492672 B/op	   16580 allocs/op
+BenchmarkKNNRefits/wide/reg-12         	       2	  66518458 ns/op	91537328 B/op	   16636 allocs/op
+BenchmarkKNNRefits/wide/reg-12         	       3	  48423750 ns/op	91529306 B/op	   16621 allocs/op
+BenchmarkKNNRefits/l1/cls-12           	       2	  62925812 ns/op	51393908 B/op	   12395 allocs/op
+BenchmarkKNNRefits/l1/cls-12           	       2	  65238812 ns/op	51395080 B/op	   12398 allocs/op
+BenchmarkKNNRefits/l1/cls-12           	       2	  63785604 ns/op	51395096 B/op	   12398 allocs/op
+BenchmarkKNNRefits/l1/reg-12           	       2	  60603042 ns/op	42982416 B/op	   10314 allocs/op
+BenchmarkKNNRefits/l1/reg-12           	       2	  60208230 ns/op	42983160 B/op	   10319 allocs/op
+BenchmarkKNNRefits/l1/reg-12           	       2	  60207521 ns/op	42983112 B/op	   10318 allocs/op
+BenchmarkKNNRefits/all/cls-12          	      42	   2807783 ns/op	 2293860 B/op	    4615 allocs/op
+BenchmarkKNNRefits/all/cls-12          	      43	   2832941 ns/op	 2293806 B/op	    4615 allocs/op
+BenchmarkKNNRefits/all/cls-12          	      31	   4951011 ns/op	 2293645 B/op	    4616 allocs/op
+BenchmarkKNNRefits/all/reg-12          	       1	 109692042 ns/op	 9159416 B/op	   70686 allocs/op
+BenchmarkKNNRefits/all/reg-12          	       2	  89094188 ns/op	 9109232 B/op	   70670 allocs/op
+BenchmarkKNNRefits/all/reg-12          	       2	  80650083 ns/op	 9140536 B/op	   70676 allocs/op
+PASS

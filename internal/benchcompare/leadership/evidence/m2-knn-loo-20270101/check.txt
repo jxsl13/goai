@@ -1,0 +1,13 @@
+=== RUN   TestKNNLeaveOneOutWorkloads
+    knn_loo_workload_test.go:184: tiny: 32 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: line: 4096 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: plane: 2048 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: space: 1024 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: medium: 1024 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: wide: 1024 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: l1: 1024 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: repeated: 2048 rows, labels identical, maximum regression error 0
+    knn_loo_workload_test.go:184: all: 512 rows, labels identical, maximum regression error 2.7755575615628914e-16
+--- PASS: TestKNNLeaveOneOutWorkloads (3.62s)
+PASS
+ok  	github.com/jxsl13/goai/classic	3.874s
