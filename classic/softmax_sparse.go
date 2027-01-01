@@ -32,6 +32,11 @@ func compressSoftmax(x [][]float64, d int) softmaxSparse {
 	if used > 4*d {
 		return nil
 	}
+	if d >= 96 && d <= binaryMaxFeatures && used <= 8*32 {
+		if rows := indexedSoftmax(x, d); rows != nil {
+			return rows
+		}
+	}
 	// Keep the workers on disjoint rows for both passes. A negative
 	// count requests dense handling of NaNs and infinities.
 	offsets := make([]int, n+1)
@@ -87,7 +92,73 @@ func compressSoftmax(x [][]float64, d int) softmaxSparse {
 	return rows
 }
 
+// Keep the nonzero positions found by the count pass so the second
+// pass reads only active features. Wider rows use the ordinary packer.
+func indexedSoftmax(x [][]float64, d int) softmaxSparse {
+	n := len(x)
+	buf := olsIndexPool.Get().(*[]olsRow)
+	if cap(*buf) < n {
+		*buf = make([]olsRow, n)
+	}
+	if cap(*buf) <= 16384 {
+		defer olsIndexPool.Put(buf)
+	}
+	idx := (*buf)[:n]
+	scan := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			idx[i].scan(x[i], 0)
+		}
+	}
+	if n*d >= 1<<17 {
+		parallel.Rows(n, scan)
+	} else {
+		scan(0, n)
+	}
+	total := n
+	var cost int64
+	for i := range idx {
+		count := idx[i].count
+		if count < 0 {
+			return nil
+		}
+		total += count
+		cost += int64((count + 1) * (count + 1))
+	}
+	if total > n*d/5 || cost > int64(n*d)*int64(d)/10 {
+		return nil
+	}
+	data := make([]softmaxEntry, 0, total)
+	rows := make(softmaxSparse, n)
+	for i, row := range x {
+		start := len(data)
+		for _, j := range idx[i].cols[:idx[i].count] {
+			data = append(data, softmaxEntry{int(j), row[j]})
+		}
+		data = append(data, softmaxEntry{d, 1})
+		rows[i] = data[start:len(data):len(data)]
+	}
+	return rows
+}
+
 func (s softmaxSparse) logits(dst, theta []float64, i int) {
+	switch len(dst) {
+	case 1:
+		var a float64
+		for _, v := range s[i] {
+			a += v.value * theta[v.index]
+		}
+		dst[0] = a
+		return
+	case 2:
+		var a, b float64
+		for _, v := range s[i] {
+			w := theta[2*v.index:][:2]
+			a += v.value * w[0]
+			b += v.value * w[1]
+		}
+		dst[0], dst[1] = a, b
+		return
+	}
 	clear(dst)
 	for _, v := range s[i] {
 		w := theta[v.index*len(dst):][:len(dst)]
@@ -126,9 +197,12 @@ func (s softmaxSparse) gram(block []float64, offsets []int, probs []float64, k, 
 			}
 			wa := w * a.value
 			base := offsets[a.index] - (a.index &^ 3)
-			for _, b := range row[p:] {
+			for _, b := range row[p : len(row)-1] {
 				block[base+b.index] += wa * b.value
 			}
+			// The intercept follows the stored feature span. A full
+			// triangle may have extra alignment padding after it.
+			block[min(base+len(offsets)-2, offsets[a.index+1]-1)] += wa * row[len(row)-1].value
 		}
 	}
 }

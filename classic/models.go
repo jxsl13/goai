@@ -176,7 +176,13 @@ func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 }
 
 func (m *SoftmaxRegression) fitNewton(x [][]float64, y []int, k, steps int, sparse softmaxSparse) error {
-	n, d := len(x), len(x[0])
+	n := len(y)
+	var d int
+	if sparse != nil {
+		d = sparse[0][len(sparse[0])-1].index
+	} else {
+		d = len(x[0])
+	}
 	// Augmented design: xa[i] = [x[i]..., 1] so the trailing weight row is the
 	// per-class intercept. The softmax has a gauge freedom (adding a per-sample
 	// constant to every logit leaves probabilities unchanged), so we fix the
@@ -259,17 +265,27 @@ func (m *SoftmaxRegression) fitNewton(x [][]float64, y []int, k, steps int, spar
 
 	// Reuse the same contiguous Hessian and workspace for each step.
 	grad := make([]float64, p)
-	hf := make([]float64, p*p)
-	h := make([][]float64, p)
-	for i := range h {
-		h[i] = hf[i*p : (i+1)*p : (i+1)*p]
+	width := sparse.bandwidth(d)
+	var h [][]float64
+	if width > 0 {
+		h = softmaxBandRows(d, kEff, width)
+	} else {
+		hf := make([]float64, p*p)
+		h = make([][]float64, p)
+		for i := range h {
+			h[i] = hf[i*p : (i+1)*p : (i+1)*p]
+		}
 	}
 	numPairs := kEff * (kEff + 1) / 2
 	// Only the upper triangle of a feature-pair block is unique.
 	// Round its start down for aligned four-column loads.
 	offsets := make([]int, mAug+1)
 	for a := range mAug {
-		offsets[a+1] = offsets[a] + xaStride - (a &^ 3)
+		end := xaStride
+		if width > 0 {
+			end = min(a+width, d) + 1
+		}
+		offsets[a+1] = offsets[a] + end - (a &^ 3)
 	}
 	grams := make([]float64, numPairs*offsets[mAug])
 	// The line search overwrites the entire trial point on each attempt.
@@ -373,8 +389,14 @@ func (m *SoftmaxRegression) fitNewton(x [][]float64, y []int, k, steps int, spar
 		}
 		eps := 1e-8
 		for {
-			softmaxHessian(h, grams, offsets, kEff, invN, eps)
-			err := softmaxSolve(h, grad, delta)
+			var err error
+			if width > 0 {
+				softmaxBandHessian(h, grams, offsets, kEff, width, invN, eps)
+				err = softmaxBandSolve(h, grad, delta, kEff, width)
+			} else {
+				softmaxHessian(h, grams, offsets, kEff, invN, eps)
+				err = softmaxSolve(h, grad, delta)
+			}
 			if err == nil {
 				break
 			}
@@ -402,6 +424,9 @@ func (m *SoftmaxRegression) fitNewton(x [][]float64, y []int, k, steps int, spar
 			if sparse != nil {
 				for _, v := range trial {
 					if !(math.Abs(v) < math.Inf(1)) {
+						if x == nil {
+							return fmt.Errorf("classic: nonfinite sparse softmax trial")
+						}
 						return m.fitNewton(x, y, k, steps, nil)
 					}
 				}

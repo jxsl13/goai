@@ -153,3 +153,18 @@ func ExampleCSR() {
 	fmt.Printf("%.1f %.1f\n", pred[0], pred[1])
 	// Output: 1.0 7.0
 }
+
+// An empty query uses the learned intercepts.
+func ExampleSoftmaxRegression_FitCSR() {
+	x := classic.CSR{Cols: 1, RowPtr: []int{0, 1, 2, 3, 4}, ColInd: []int{0, 0, 0, 0}, Values: []float64{-2, -1, 1, 2}}
+	var m classic.SoftmaxRegression
+	if err := m.FitCSR(x, []int{0, 1, 0, 1}, 2, 20); err != nil {
+		panic(err)
+	}
+	pr, err := m.PredictProbaCSR(classic.CSR{Cols: 1, RowPtr: []int{0, 0}})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%.2f %.2f\n", pr[0][0], pr[0][1])
+	// Output: 0.50 0.50
+}
