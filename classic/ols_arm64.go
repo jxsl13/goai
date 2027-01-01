@@ -18,3 +18,10 @@ func olsPrefix(out []float64, x [][]float64, coef []float64, bias float64) int {
 	}
 	return n
 }
+
+//go:noescape
+func olsShared(a, b *uint64, groups int) int
+
+func olsIntersection(a, b []uint64) int {
+	return olsShared(&a[0], &b[0], len(a)/8)
+}

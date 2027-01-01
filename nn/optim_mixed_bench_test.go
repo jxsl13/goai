@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkScheduleFreePrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"sfadamw", "sfsgd", "switch"})
+}
+
 func BenchmarkAdamMiniPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adammini"})
 }
@@ -40,6 +44,10 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 			{tensor.F32, tensor.F32, 512, 512, true},
 			{tensor.F32, tensor.BF16, 512, 512, true},
 		} {
+			// Eval and Train read only optimizer state. Keep one fixture per output type.
+			if name == "switch" && (tc.transpose || tc.p != tc.g && tc.p != tensor.F64) {
+				continue
+			}
 			suffix := ""
 			if tc.transpose {
 				suffix = "-transpose"
@@ -62,6 +70,10 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "sfadamw", "switch":
+					opt = nn.NewScheduleFreeAdamW(params, lr, nn.WithScheduleFreeWeightDecay(.01))
+				case "sfsgd":
+					opt = nn.NewScheduleFreeSGD(params, lr, nn.WithScheduleFreeWeightDecay(.01))
 				case "adammini":
 					opt = nn.NewAdamMini(params, lr, nn.WithAdamMiniWeightDecay(0.01))
 				case "adafactor":
@@ -80,6 +92,14 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 					b.Fatal(err)
 				}
 				b.ReportAllocs()
+				if name == "switch" {
+					sf := opt.(*nn.ScheduleFree)
+					for b.Loop() {
+						sf.Eval()
+						sf.Train()
+					}
+					return
+				}
 				for b.Loop() {
 					if err := opt.Step(grad); err != nil {
 						b.Fatal(err)

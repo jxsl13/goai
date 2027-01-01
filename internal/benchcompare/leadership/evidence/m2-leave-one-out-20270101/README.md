@@ -10,7 +10,7 @@ scikit-learn 1.9.0 and NumPy 2.5.1.
 
 ## One worker
 
-Milliseconds for all predictions, medians of six runs. scikit-learn ran with
+Milliseconds for all predictions. scikit-learn ran with
 `n_jobs=1` and its default BLAS threads, GoAI with `GOMAXPROCS=1`.
 
 | Model | Rows × features | scikit-learn | GoAI | Ratio |
@@ -24,8 +24,9 @@ Milliseconds for all predictions, medians of six runs. scikit-learn ran with
 | Gaussian naive Bayes | 4,096 × 20 | 3,472.9 | 1.263 | 2,700× |
 | Gaussian naive Bayes | 1,024 × 100 | 720.1 | 1.368 | 530× |
 
-GoAI's rows pool three processes, each run after a scikit-learn process.
-scikit-learn's rows are medians of three processes.
+In both tables GoAI's times are medians over six processes, each started after
+a scikit-learn run. scikit-learn's are medians over three processes, except for
+six in the shortcut below. Each process reports its own median.
 
 ## Twelve workers
 

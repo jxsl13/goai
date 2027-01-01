@@ -24,10 +24,10 @@ func gramPanel4(dst, x, weights []float64, stride, first, last int) {
 //go:noescape
 func newtonUpdate4(dst, src, weights *float64, stride, count, width int)
 
-// The Newton workspace is a contiguous square. Its upper triangle can
+// The Gram workspace has a fixed row stride. Its upper triangle can
 // hold the transpose of the completed panels until the next iteration.
 // This lets the trailing update read four adjacent coefficients at once.
-func softmaxSolve(h [][]float64, b, x []float64) error {
+func solveGram(h [][]float64, b, x []float64, stride int) error {
 	n := len(b)
 	if n < 48 {
 		return cholSolveTo(h, b, h, x)
@@ -59,7 +59,7 @@ func softmaxSolve(h [][]float64, b, x []float64) error {
 			stop := min(n, i+4)
 			first := end
 			if stop-i == 4 && i > end {
-				newtonUpdate4(&h[i][end], &h[start][end], &h[i][start], n, end-start, i-end)
+				newtonUpdate4(&h[i][end], &h[start][end], &h[i][start], stride, end-start, i-end)
 				first = i
 			}
 			for r := i; r < stop; r++ {

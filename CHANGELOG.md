@@ -6,6 +6,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - Added `LeaveOneOut` to `classic.LinearRegression` and `classic.GaussianNB`. One pass replaces a refit per row. On one M2 Pro worker, 1,024 rows with 20 features take 0.33 and 0.32 ms, against 666 and 628 ms for scikit-learn 1.9.0's `cross_val_predict`. [Leave-one-out measurements](internal/benchcompare/leadership/evidence/m2-leave-one-out-20270101/README.md).
 
+- Accelerated Schedule-Free AdamW, SGD and evaluation transitions. A BF16 1024 × 1024 AdamW step fell from 15.69 to 0.41 ms on eight M2 Pro workers. [Schedule-Free measurements](docs/benchmarking.md#schedule-free-training-on-apple-m2-pro-2027-01-01)
+
 - Interleaved independent Adam-mini block updates. A 1024 × 1024 FP32 step on one M2 Pro worker fell from 2.18 to 1.33 ms. [Paired block measurements](docs/benchmarking.md#paired-adam-mini-blocks-on-apple-m2-pro-2027-01-01)
 
 - Accelerated Adam-mini across independent parameter blocks and mixed storage types. A 1024 × 1024 FP16 update fell from 16.86 to 0.37 ms on eight M2 Pro workers. [Adam-mini measurements](docs/benchmarking.md#mixed-adam-mini-on-apple-m2-pro-2027-01-01)

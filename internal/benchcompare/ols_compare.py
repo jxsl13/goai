@@ -15,7 +15,10 @@ from scipy.sparse import csr_matrix
 from sklearn.linear_model import LinearRegression
 from threadpoolctl import threadpool_limits
 
-SHAPES = {"tiny": (32, 3, 1), "small": (256, 16, 128), "odd": (1027, 33, 513),
+SHAPES = {"flags": (4096, 64, 512), "oddflags": (8193, 127, 512),
+          "denseflags": (4096, 256, 512), "sparseflags": (8192, 192, 512),
+          "wideflags": (2048, 384, 512), "gaussian": (2048, 384, 512),
+          "tiny": (32, 3, 1), "small": (256, 16, 128), "odd": (1027, 33, 513),
           "medium": (4096, 64, 2048), "tall": (20000, 100, 4096), "wide": (1024, 256, 256),
           "sparse": (8192, 128, 2048), "rare": (4096, 256, 1024)}
 
@@ -69,7 +72,7 @@ def compare(args, directory):
         fit_refs = [np.r_[model.coef_, model.intercept_], coeffs]
         predict_refs = [prediction, output]
         fit_csr = predict_csr = ""
-        if name in ("sparse", "rare"):
+        if name in ("sparse", "rare", "sparseflags"):
             features, heldout = csr_matrix(x), csr_matrix(query)
             sparse, fit_csr = measure(lambda: LinearRegression(tol=1e-12).fit(features, y), args.rounds)
             sparse_out, predict_csr = measure(lambda: sparse.predict(heldout), args.rounds)

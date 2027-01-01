@@ -13,11 +13,13 @@ const olsGramLimit = 256
 // A row [x,1,y] contributes its lower outer product to both XᵀX
 // and Xᵀy. The final row holds the RHS. The solve reads only the lower
 // triangle, so the upper triangle never has to be formed.
-func (m *LinearRegression) fitGram(x [][]float64, y []float64, d int, sparse bool) error {
+func (m *LinearRegression) fitGram(x [][]float64, y []float64, d int, sparse bool, columns []uint64) error {
 	size := d + 2
 	stride := (size + 3) &^ 3
 	data := make([]float64, size*stride)
-	if !sparse || !sparseOLS(x, y, d, stride, data) {
+	if columns != nil {
+		binaryOLS(columns, y, d, stride, data)
+	} else if !sparse || !sparseOLS(x, y, d, stride, data) {
 		olsGram(x, y, d, stride, data)
 	}
 	gram := make([][]float64, d+1)
@@ -26,7 +28,7 @@ func (m *LinearRegression) fitGram(x [][]float64, y []float64, d int, sparse boo
 	}
 	rhs := data[(d+1)*stride:][:d+1]
 	beta := make([]float64, d+1)
-	if err := cholSolveTo(gram, rhs, gram, beta); err != nil {
+	if err := solveGram(gram, rhs, beta, stride); err != nil {
 		return err
 	}
 	m.Coef, m.Intercept = beta[:d], beta[d]

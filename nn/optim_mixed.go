@@ -13,6 +13,7 @@ import (
 // both inputs fit exactly, and FP64 tiles when either input requires it.
 type mixedUpdate struct {
 	adam *adamF64Coefficients
+	sf   *scheduleFreeUpdate
 	sgd  *SGD
 	lion *Lion
 	m, v []float64
@@ -45,7 +46,7 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 		var params, grads [stepTile]T
 		for base := lo; base < hi; base += stepTile {
 			end := min(base+stepTile, hi)
-			weights := loadStepTile(p, base, end, params[:end-base])
+			weights := stepWeights(p, base, end, params[:end-base], u)
 			grad := loadStepTile(g, base, end, grads[:end-base])
 			updateTile(weights, grad, base, u)
 			storeStepTile(p, base, end, weights)
@@ -55,7 +56,7 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 	// Even rank-16 adapters have enough independent moment updates
 	// to amortize a few workers below the dense optimizer threshold.
 	const grain = 1 << 14
-	if (u.adam != nil || u.lion != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
+	if (u.adam != nil || u.lion != nil || u.sf != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
 		parallel.Rows((n+grain-1)/grain, func(lo, hi int) { body(lo*grain, min(hi*grain, n)) })
 		return
 	}
@@ -97,7 +98,7 @@ func mixedMatrix[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 				}
 				for r := range nr {
 					base := (i+r)*cols + j
-					weights := loadStepTile(p, base, base+nc, params[:nc])
+					weights := stepWeights(p, base, base+nc, params[:nc], u)
 					updateTile(weights, grad[r*width:][:nc], base, u)
 					storeStepTile(p, base, base+nc, weights)
 				}
@@ -182,6 +183,8 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		m = u.m[base : base+len(p)]
 	}
 	switch {
+	case u.sf != nil:
+		scheduleFreeTile(p, g, base, u.sf, u.v)
 	case u.adam != nil:
 		r := u.adam
 		v := u.v[base : base+len(p)]

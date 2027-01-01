@@ -61,4 +61,4 @@ func gramPanel4(dst, x, weights []float64, stride, first, last int) {
 	}
 }
 
-func softmaxSolve(h [][]float64, b, x []float64) error { return cholSolveTo(h, b, h, x) }
+func solveGram(h [][]float64, b, x []float64, stride int) error { return cholSolveTo(h, b, h, x) }
