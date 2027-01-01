@@ -3,9 +3,7 @@ package nn
 import (
 	"math"
 
-	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/internal/parallel"
-	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -48,7 +46,7 @@ func adamMiniBand[T float32 | float64](p, g *tensor.Tensor, dense bool, u adamMi
 			if dense {
 				grad = loadStepTile(g, start, end, grad)
 			} else {
-				adamMiniRow(grad, g, b, start-lo)
+				loadStepRow(grad, g, b, start-lo)
 			}
 			moment := u.m[start:end]
 			for j, val := range grad {
@@ -66,29 +64,6 @@ func adamMiniBand[T float32 | float64](p, g *tensor.Tensor, dense bool, u adamMi
 				weights[j] = T(float64(val)*u.decay - a.LR*(moment[j]*u.ic1)*iden)
 			}
 			storeStepTile(p, start, end, weights)
-		}
-	}
-}
-
-// Strided gradients reach this path only when each block is a logical row.
-func adamMiniRow[T float32 | float64](dst []T, g *tensor.Tensor, row, col int) {
-	rs, cs := g.Strides()[0], g.Strides()[1]
-	off := g.Offset() + row*rs + col*cs
-	n := len(dst)
-	switch g.Dtype() {
-	case tensor.F32:
-		strided.GatherMatrix(dst, g.Storage().F32(), 1, n, n, rs, cs, off)
-	case tensor.F64:
-		strided.GatherMatrix(dst, g.Storage().F64(), 1, n, n, rs, cs, off)
-	default:
-		if f, ok := any(dst).([]float32); ok {
-			half.WidenMatrix(f, g.Storage().U16(), 1, n, n, rs, cs, off, g.Dtype() == tensor.BF16)
-		} else {
-			var tmp [stepTile]float32
-			half.WidenMatrix(tmp[:], g.Storage().U16(), 1, n, n, rs, cs, off, g.Dtype() == tensor.BF16)
-			for j := range dst {
-				dst[j] = T(tmp[j])
-			}
 		}
 	}
 }
@@ -148,8 +123,8 @@ func adamMiniPairs[T float32 | float64](p, g *tensor.Tensor, dense bool, u adamM
 				g0 = loadStepTile(g, start, start+n, g0)
 				g1 = loadStepTile(g, start+bs, start+bs+n, g1)
 			} else {
-				adamMiniRow(g0, g, b, offset)
-				adamMiniRow(g1, g, b+1, offset)
+				loadStepRow(g0, g, b, offset)
+				loadStepRow(g1, g, b+1, offset)
 			}
 			m0, m1 := u.m[start:start+n], u.m[start+bs:start+bs+n]
 			for i := range n {

@@ -231,3 +231,26 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		}
 	}
 }
+
+// loadStepRow gathers one logical gradient row segment into a worker tile.
+func loadStepRow[T float32 | float64](dst []T, g *tensor.Tensor, row, col int) {
+	rs, cs := g.Strides()[0], g.Strides()[1]
+	off := g.Offset() + row*rs + col*cs
+	n := len(dst)
+	switch g.Dtype() {
+	case tensor.F32:
+		strided.GatherMatrix(dst, g.Storage().F32(), 1, n, n, rs, cs, off)
+	case tensor.F64:
+		strided.GatherMatrix(dst, g.Storage().F64(), 1, n, n, rs, cs, off)
+	default:
+		if f, ok := any(dst).([]float32); ok {
+			half.WidenMatrix(f, g.Storage().U16(), 1, n, n, rs, cs, off, g.Dtype() == tensor.BF16)
+		} else {
+			var tmp [stepTile]float32
+			half.WidenMatrix(tmp[:], g.Storage().U16(), 1, n, n, rs, cs, off, g.Dtype() == tensor.BF16)
+			for j := range dst {
+				dst[j] = T(tmp[j])
+			}
+		}
+	}
+}

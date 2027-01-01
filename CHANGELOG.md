@@ -6,6 +6,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - Added `LeaveOneOut` to `classic.LinearRegression` and `classic.GaussianNB`. One pass replaces a refit per row. On one M2 Pro worker, 1,024 rows with 20 features take 0.33 and 0.32 ms, against 666 and 628 ms for scikit-learn 1.9.0's `cross_val_predict`. [Leave-one-out measurements](internal/benchcompare/leadership/evidence/m2-leave-one-out-20270101/README.md).
 
+- Accelerated mixed Prodigy updates while preserving distance-estimator reductions. A 1024 × 1024 BF16 step fell from 20.10 to 2.20 ms on eight M2 Pro workers. [Prodigy measurements](docs/benchmarking.md#mixed-prodigy-on-apple-m2-pro-2027-01-01)
+
 - Accelerated Schedule-Free AdamW, SGD and evaluation transitions. A BF16 1024 × 1024 AdamW step fell from 15.69 to 0.41 ms on eight M2 Pro workers. [Schedule-Free measurements](docs/benchmarking.md#schedule-free-training-on-apple-m2-pro-2027-01-01)
 
 - Added `nlp.WithWatermarkHashedLists`, which detects watermarked text without rebuilding green lists. Scoring 512 tokens with a 32,000-token vocabulary takes 1.5 µs on one M2 Pro thread, against 54 ms in Transformers 5.14.1. Text marked with the default lists stays detectable with them only, and that detector is about 1.2× faster per thread. [Watermark measurements](internal/benchcompare/leadership/evidence/m2-watermark-20270101/README.md).

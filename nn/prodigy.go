@@ -233,10 +233,8 @@ func NewProdigy(params []*tensor.Tensor, opts ...ProdigyOption) *Prodigy {
 		x0 := make([]float64, n)
 		if pf := flatF64(p); pf != nil {
 			copy(x0, pf)
-		} else if pf := flatF32(p); pf != nil {
-			for j, v := range pf {
-				x0[j] = float64(v)
-			}
+		} else if p.IsContiguous() {
+			loadStepTile(p, 0, n, x0)
 		} else {
 			for j := range n {
 				x0[j] = p.AtF64(tensor.Unravel(j, p.Shape())...)
@@ -333,6 +331,15 @@ func (o *Prodigy) Step(grad GradFn) error {
 				continue
 			}
 		}
+		if p.IsContiguous() && (g.IsContiguous() || g.Ndim() == 2) {
+			if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {
+				dot, dDenom = prodigyMoments[float64](o, pi, p, g, sCoef, dDenom)
+			} else {
+				dot, dDenom = prodigyMoments[float32](o, pi, p, g, sCoef, dDenom)
+			}
+			deltaNum += (o.d / o.D0) * dlr * dot
+			continue
+		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		//perfscan:ignore PS3010 generic Unravel/AtF64 fallback; declined-dtype branch, correct to keep
 		for i := range p.Numel() {
@@ -391,6 +398,21 @@ func (o *Prodigy) Step(grad GradFn) error {
 			parStep(len(pf), func(lo, hi int) {
 				for i := lo; i < hi; i++ {
 					pf[i] = float32(float64(pf[i])*(1-wd) - dlr*m[i]/(math.Sqrt(v[i])+d*o.Eps))
+				}
+			})
+			continue
+		}
+		if p.Dtype().IsFloat16() && p.IsContiguous() {
+			parStep(p.Numel(), func(lo, hi int) {
+				var buf [stepTile]float32
+				for start := lo; start < hi; start += stepTile {
+					end := min(start+stepTile, hi)
+					weights := loadStepTile(p, start, end, buf[:end-start])
+					for j, val := range weights {
+						i := start + j
+						weights[j] = float32(float64(val)*(1-wd) - dlr*m[i]/(math.Sqrt(v[i])+d*o.Eps))
+					}
+					storeStepTile(p, start, end, weights)
 				}
 			})
 			continue
