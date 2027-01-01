@@ -129,7 +129,6 @@ func (p *imageAxis32) split(dst, src []float32, inverse bool) {
 	scale := float32(.5)
 	a, b := src[0], src[1]
 	if inverse {
-		b = src[2*n]
 		dst[0], dst[1] = a+b, b-a
 		scale = 1
 	} else {
@@ -149,8 +148,6 @@ func imageBuffer32(n int) *[]float32 {
 	return b
 }
 
-var imagePlane32 atomic.Pointer[[]float32]
-
 func image32(g Geometry, input, output []float32, par bool) bool {
 	h, w := g.Height, g.Width
 	if w%16 != 0 || w < 128 || h < 64 || w*h < 32768 {
@@ -166,20 +163,12 @@ func image32(g Geometry, input, output []float32, par bool) bool {
 	var bad atomic.Bool
 	scale := float32(g.Scale())
 	stride := w + 2
-	// The packed output doubles as the column workspace on forward
-	// transforms. Inverse input belongs to the caller, so use scratch.
-	temp := output
+	// The output serves as intermediate storage in both directions.
+	// Inverse rows only need the real parts at DC and Nyquist. Pack
+	// those two values into the first complex slot of a width-w row.
 	if g.Inverse {
-		buf := imagePlane32.Swap(nil)
-		if buf == nil || cap(*buf) < len(input) {
-			v := make([]float32, len(input))
-			buf = &v
-		}
-		if cap(*buf) <= 1<<22 {
-			defer imagePlane32.CompareAndSwap(nil, buf)
-		}
-		temp = (*buf)[:len(input)]
-		if !cols.columns(g, input, temp, 1, par) {
+		stride = w
+		if !cols.columns(g, input, output, 1, par) {
 			return false
 		}
 	}
@@ -192,7 +181,7 @@ func image32(g Geometry, input, output []float32, par bool) bool {
 		defer imageScratch32.Put(buf)
 		a, b := (*buf)[:w], (*buf)[w:2*w]
 		for i := lo; i < hi; i++ {
-			spectrum := temp[i*stride:][:stride]
+			spectrum := output[i*stride:][:stride]
 			if g.Inverse {
 				rows.split(a, spectrum, true)
 				v := rows.row(a, b, a)
@@ -207,7 +196,7 @@ func image32(g Geometry, input, output []float32, par bool) bool {
 		if bad.Load() {
 			return false
 		}
-		cols.columns(g, temp, output, scale, par)
+		cols.columns(g, output, output, scale, par)
 	}
 	return true
 }
@@ -218,14 +207,15 @@ func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32
 	var sign uint64
 	if g.Inverse {
 		sign = 1 << 63
+		groups--
 	}
 	var bad atomic.Bool
 	run(par, g.Planes*groups, 4*h, func(lo, hi int) {
 		if g.Inverse {
-			// Each column group covers h/2 vectors of input, except
-			// Nyquist, which covers h/8. Check disjoint contiguous spans.
-			a := lo*(h/2) - (lo/groups)*(3*h/8)
-			z := hi*(h/2) - (hi/groups)*(3*h/8)
+			// Check all packed scalars once in contiguous spans, including
+			// the extra pair per row in the last group of each plane.
+			a := lo*(h/2) + (lo/groups)*(h/8)
+			z := hi*(h/2) + (hi/groups)*(h/8)
 			if !imageSafe32(&input[a*16], (z-a)*16) {
 				bad.Store(true)
 				return
@@ -241,21 +231,8 @@ func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32
 		for group := lo; group < hi; group++ {
 			x := group % groups
 			off := group/groups*h*stride + 8*x
-			if x == groups-1 {
-				// Nyquist is the only column outside the four-column blocks.
-				for j := range h {
-					k := off + stride*j
-					v := input[k+1]
-					if g.Inverse {
-						v = -v
-					}
-					spare[2*j], spare[2*j+1] = input[k], v
-				}
-				v := p.row(spare, block[0], spare)
-				for j := range h {
-					k := off + stride*j
-					output[k], output[k+1] = v[2*j]*scale, v[2*j+1]*scale
-				}
+			if !g.Inverse && x == groups-1 {
+				p.boundary(input[off:], output[off:], stride, stride, scale, false, block[0], spare)
 				continue
 			}
 			for j := 0; j < 4; j += 2 {
@@ -264,8 +241,37 @@ func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32
 			for j := range block {
 				block[j], spare = p.finish(block[j], spare)
 			}
-			imageColumns32(&output[off], &block, stride, h, scale)
+			if g.Inverse {
+				start := group / groups * h * g.Width
+				imageColumns32(&output[start+8*x], &block, g.Width, h, scale)
+				if x == 0 {
+					// The same worker owns both endpoints, so no other
+					// column store can race with the packed Nyquist value.
+					p.boundary(input[off+g.Width:], output[start+1:], stride, g.Width, 1, true, block[0], spare)
+				}
+			} else {
+				imageColumns32(&output[off], &block, stride, h, scale)
+			}
 		}
 	})
 	return !bad.Load()
+}
+
+// Transform the last half-spectrum column, outside the four-column blocks.
+func (p *imageAxis32) boundary(src, dst []float32, inStride, outStride int, scale float32, inverse bool, block, spare []float32) {
+	for j := range p.n {
+		k := inStride * j
+		v := src[k+1]
+		if inverse {
+			v = -v
+		}
+		spare[2*j], spare[2*j+1] = src[k], v
+	}
+	v := p.row(spare, block, spare)
+	for j := range p.n {
+		dst[j*outStride] = v[2*j] * scale
+		if !inverse {
+			dst[j*outStride+1] = v[2*j+1] * scale
+		}
+	}
 }

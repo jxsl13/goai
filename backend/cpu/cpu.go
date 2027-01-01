@@ -51,6 +51,10 @@ func (b *Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, boo
 func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKernel, bool) {
 	if dtype == tensor.F32 || dtype == tensor.F64 {
 		switch op {
+		case backend.OpRFFT2:
+			return forwardFFTInto, true
+		case backend.OpIRFFT2:
+			return inverseFFTInto, true
 		case backend.OpMatMul:
 			return matmulIntoKernel, true
 		case backend.OpAddBias:
