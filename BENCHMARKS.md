@@ -1109,6 +1109,13 @@ led on 720×1280 video in both directions.
 
 ## 5. Classical ML — vs scikit-learn
 
+Leave-one-out predictions no longer refit the model for every row. With
+4,096 rows and 20 features on one M2 Pro worker, linear regression takes
+1.44 ms and Gaussian naive Bayes 1.26 ms. scikit-learn's `cross_val_predict`
+takes 7.87 and 3.47 s. Its closed form for ridge regression is 2.3× faster
+than GoAI on that regression.
+[All sizes, worker counts, checks and limits](internal/benchcompare/leadership/evidence/m2-leave-one-out-20270101/README.md)
+
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded
 1,000× against scikit-learn's SVC.predict. On 8,192 noisy training rows,
 2,048 predictions took 6.76 µs with GoAI and 85.90 ms with SVC.predict.

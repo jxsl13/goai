@@ -1,0 +1,201 @@
+# round 1 load 13.40 9.64 7.57
+python 3.14.7 scikit-learn 1.9.0 numpy 2.5.1
+sklearn-jobs1 linear 256x8 96.25104 ms
+sklearn-jobs1 nb 256x8 114.59308 ms
+sklearn-ridge linear 256x8 0.28208 ms
+sklearn-jobs1 linear 1024x20 668.31254 ms
+sklearn-jobs1 nb 1024x20 645.54237 ms
+sklearn-ridge linear 1024x20 0.40413 ms
+sklearn-jobs1 linear 4096x20 9180.18037 ms
+sklearn-jobs1 nb 4096x20 3795.87575 ms
+sklearn-ridge linear 4096x20 0.68504 ms
+sklearn-jobs1 linear 1024x100 4951.02054 ms
+sklearn-jobs1 nb 1024x100 761.72662 ms
+sklearn-ridge linear 1024x100 1.34671 ms
+GOMAXPROCS=1
+goai linear 256x8 0.02438 ms
+goai nb 256x8 0.04213 ms
+goai linear 1024x20 0.34183 ms
+goai nb 1024x20 0.32404 ms
+goai linear 4096x20 1.52654 ms
+goai nb 4096x20 1.29171 ms
+goai linear 1024x100 3.55650 ms
+goai nb 1024x100 1.40896 ms
+--- PASS: TestLeaveOneOutCompare (2.46s)
+GOMAXPROCS=12
+goai linear 256x8 0.02342 ms
+goai nb 256x8 0.04163 ms
+goai linear 1024x20 0.28250 ms
+goai nb 1024x20 0.14563 ms
+goai linear 4096x20 1.30179 ms
+goai nb 4096x20 0.41613 ms
+goai nb 1024x100 0.44708 ms
+goai linear 1024x100 2.48842 ms
+--- PASS: TestLeaveOneOutCompare (2.44s)
+python 3.14.7 scikit-learn 1.9.0 numpy 2.5.1
+sklearn-jobs12 linear 256x8 71.20971 ms
+sklearn-jobs12 nb 256x8 61.64883 ms
+sklearn-ridge linear 256x8 0.27754 ms
+sklearn-jobs12 linear 1024x20 257.79046 ms
+sklearn-jobs12 nb 1024x20 218.99221 ms
+sklearn-ridge linear 1024x20 0.36883 ms
+sklearn-jobs12 linear 4096x20 1641.65175 ms
+sklearn-jobs12 nb 4096x20 1647.59946 ms
+sklearn-ridge linear 4096x20 0.67783 ms
+sklearn-jobs12 linear 1024x100 1249.14942 ms
+sklearn-jobs12 nb 1024x100 668.75546 ms
+sklearn-ridge linear 1024x100 1.40758 ms
+GOMAXPROCS=1
+goai nb 256x8 0.04242 ms
+goai linear 256x8 0.04279 ms
+goai linear 1024x20 0.73521 ms
+goai nb 1024x20 0.33046 ms
+goai nb 4096x20 1.31238 ms
+goai linear 4096x20 3.30100 ms
+goai linear 1024x100 6.75275 ms
+goai nb 1024x100 1.42321 ms
+--- PASS: TestLeaveOneOutCompare (2.47s)
+GOMAXPROCS=12
+goai linear 256x8 0.04312 ms
+goai nb 256x8 0.04242 ms
+goai linear 1024x20 0.70596 ms
+goai nb 1024x20 0.43800 ms
+goai linear 4096x20 2.97192 ms
+goai nb 4096x20 1.30300 ms
+goai linear 1024x100 5.68279 ms
+goai nb 1024x100 1.36529 ms
+--- PASS: TestLeaveOneOutCompare (2.45s)
+# round 2 load 25.75 15.40 10.12
+python 3.14.7 scikit-learn 1.9.0 numpy 2.5.1
+sklearn-jobs1 linear 256x8 93.37429 ms
+sklearn-jobs1 nb 256x8 135.58142 ms
+sklearn-ridge linear 256x8 0.28200 ms
+sklearn-jobs1 linear 1024x20 665.86746 ms
+sklearn-jobs1 nb 1024x20 627.78737 ms
+sklearn-ridge linear 1024x20 0.39750 ms
+sklearn-jobs1 linear 4096x20 7874.59333 ms
+sklearn-jobs1 nb 4096x20 3472.85046 ms
+sklearn-ridge linear 4096x20 0.62267 ms
+sklearn-jobs1 linear 1024x100 3739.80737 ms
+sklearn-jobs1 nb 1024x100 720.12758 ms
+sklearn-ridge linear 1024x100 1.24675 ms
+GOMAXPROCS=1
+goai nb 256x8 0.04192 ms
+goai linear 256x8 0.02388 ms
+goai linear 1024x20 0.32971 ms
+goai nb 1024x20 0.32421 ms
+goai linear 4096x20 1.46254 ms
+goai nb 4096x20 1.28717 ms
+goai linear 1024x100 3.43312 ms
+goai nb 1024x100 1.37133 ms
+--- PASS: TestLeaveOneOutCompare (2.45s)
+GOMAXPROCS=12
+goai linear 256x8 0.02233 ms
+goai nb 256x8 0.04054 ms
+goai linear 1024x20 0.27258 ms
+goai nb 1024x20 0.11758 ms
+goai linear 4096x20 1.22637 ms
+goai nb 4096x20 0.35346 ms
+goai linear 1024x100 2.06629 ms
+goai nb 1024x100 0.37467 ms
+--- PASS: TestLeaveOneOutCompare (2.44s)
+python 3.14.7 scikit-learn 1.9.0 numpy 2.5.1
+sklearn-jobs12 linear 256x8 51.08358 ms
+sklearn-jobs12 nb 256x8 52.92896 ms
+sklearn-ridge linear 256x8 0.26721 ms
+sklearn-jobs12 linear 1024x20 162.55138 ms
+sklearn-jobs12 nb 1024x20 142.54487 ms
+sklearn-ridge linear 1024x20 0.37121 ms
+sklearn-jobs12 linear 4096x20 1121.54450 ms
+sklearn-jobs12 nb 4096x20 798.52150 ms
+sklearn-ridge linear 4096x20 0.64075 ms
+sklearn-jobs12 linear 1024x100 681.03775 ms
+sklearn-jobs12 nb 1024x100 227.55800 ms
+sklearn-ridge linear 1024x100 1.32621 ms
+GOMAXPROCS=1
+goai linear 256x8 0.02354 ms
+goai nb 256x8 0.04163 ms
+goai linear 1024x20 0.33575 ms
+goai nb 1024x20 0.31479 ms
+goai linear 4096x20 1.41762 ms
+goai nb 4096x20 1.23887 ms
+goai linear 1024x100 3.29646 ms
+goai nb 1024x100 1.35929 ms
+--- PASS: TestLeaveOneOutCompare (2.45s)
+GOMAXPROCS=12
+goai nb 256x8 0.04063 ms
+goai linear 256x8 0.02333 ms
+goai linear 1024x20 0.27417 ms
+goai nb 1024x20 0.13758 ms
+goai linear 4096x20 1.24638 ms
+goai nb 4096x20 0.39767 ms
+goai nb 1024x100 0.42942 ms
+goai linear 1024x100 2.21042 ms
+--- PASS: TestLeaveOneOutCompare (2.44s)
+# round 3 load 14.39 15.19 10.69
+python 3.14.7 scikit-learn 1.9.0 numpy 2.5.1
+sklearn-jobs1 linear 256x8 93.20175 ms
+sklearn-jobs1 nb 256x8 105.65817 ms
+sklearn-ridge linear 256x8 0.25683 ms
+sklearn-jobs1 linear 1024x20 609.72129 ms
+sklearn-jobs1 nb 1024x20 528.35733 ms
+sklearn-ridge linear 1024x20 0.36304 ms
+sklearn-jobs1 linear 4096x20 6653.39575 ms
+sklearn-jobs1 nb 4096x20 3411.96967 ms
+sklearn-ridge linear 4096x20 0.61175 ms
+sklearn-jobs1 linear 1024x100 3565.67208 ms
+sklearn-jobs1 nb 1024x100 704.03967 ms
+sklearn-ridge linear 1024x100 1.22400 ms
+GOMAXPROCS=1
+goai linear 256x8 0.02246 ms
+goai nb 256x8 0.04000 ms
+goai linear 1024x20 0.31412 ms
+goai nb 1024x20 0.30992 ms
+goai linear 4096x20 1.37342 ms
+goai nb 4096x20 1.22917 ms
+goai linear 1024x100 3.24112 ms
+goai nb 1024x100 1.33438 ms
+--- PASS: TestLeaveOneOutCompare (2.46s)
+GOMAXPROCS=12
+goai linear 256x8 0.02208 ms
+goai nb 256x8 0.03992 ms
+goai linear 1024x20 0.27121 ms
+goai nb 1024x20 0.12233 ms
+goai linear 4096x20 1.15938 ms
+goai nb 4096x20 0.35863 ms
+goai linear 1024x100 2.07175 ms
+goai nb 1024x100 0.37617 ms
+--- PASS: TestLeaveOneOutCompare (2.45s)
+python 3.14.7 scikit-learn 1.9.0 numpy 2.5.1
+sklearn-jobs12 linear 256x8 51.67392 ms
+sklearn-jobs12 nb 256x8 52.02333 ms
+sklearn-ridge linear 256x8 0.26733 ms
+sklearn-jobs12 linear 1024x20 152.62058 ms
+sklearn-jobs12 nb 1024x20 131.05879 ms
+sklearn-ridge linear 1024x20 0.38817 ms
+sklearn-jobs12 linear 4096x20 846.97817 ms
+sklearn-jobs12 nb 4096x20 566.35713 ms
+sklearn-ridge linear 4096x20 0.62908 ms
+sklearn-jobs12 linear 1024x100 544.52517 ms
+sklearn-jobs12 nb 1024x100 216.92088 ms
+sklearn-ridge linear 1024x100 1.23275 ms
+GOMAXPROCS=1
+goai linear 256x8 0.02246 ms
+goai nb 256x8 0.04025 ms
+goai linear 1024x20 0.31554 ms
+goai nb 1024x20 0.30950 ms
+goai nb 4096x20 1.23017 ms
+goai linear 4096x20 1.37338 ms
+goai linear 1024x100 3.25767 ms
+goai nb 1024x100 1.36383 ms
+--- PASS: TestLeaveOneOutCompare (2.46s)
+GOMAXPROCS=12
+goai linear 256x8 0.02208 ms
+goai nb 256x8 0.03992 ms
+goai linear 1024x20 0.26817 ms
+goai nb 1024x20 0.11879 ms
+goai linear 4096x20 1.21463 ms
+goai nb 4096x20 0.35863 ms
+goai linear 1024x100 2.07521 ms
+goai nb 1024x100 0.37375 ms
+--- PASS: TestLeaveOneOutCompare (2.44s)
