@@ -38,12 +38,19 @@ func (m *LinearRegression) Fit(x [][]float64, y []float64) error {
 	if !ok {
 		return fmt.Errorf("classic: cpu backend unavailable")
 	}
+	sparse := d <= olsGramLimit && olsLowDensity(x, d)
+	// On portable builds a single worker can accumulate sparse outer
+	// products faster than packing and counting intersections.
+	if d >= 64 && d <= binaryMaxFeatures && n >= 512 && (!sparse || nativeGram4 || runtime.GOMAXPROCS(0) > 1) {
+		if columns := olsColumns(x, y, d); columns != nil {
+			return m.fitGram(x, y, d, false, columns)
+		}
+	}
 	if d <= olsGramLimit {
-		sparse := olsLowDensity(x, d)
 		// On portable builds the backend wins for larger serial
 		// products and wide dense matrices.
 		if sparse || nativeGram4 || d <= 32 || d <= 128 && runtime.GOMAXPROCS(0) > 1 && n*d*d >= 1<<18 {
-			return m.fitGram(x, y, d, sparse)
+			return m.fitGram(x, y, d, sparse, nil)
 		}
 	}
 	da := d + 1
@@ -79,7 +86,7 @@ func (m *LinearRegression) Fit(x [][]float64, y []float64) error {
 		xtx[i] = gf[i*da : (i+1)*da : (i+1)*da]
 	}
 	beta := xtyRes[0].Storage().F64()[:da:da]
-	if err := cholSolveTo(xtx, beta, xtx, beta); err != nil {
+	if err := solveGram(xtx, beta, beta, da); err != nil {
 		return err
 	}
 	m.Coef = beta[:d]

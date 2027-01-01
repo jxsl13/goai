@@ -14,19 +14,27 @@ import (
 // counts and their square roots have identical rank and tie order.
 const binaryMaxFeatures = 4096
 
-func packBinaryRows(x [][]float64) []uint64 {
+func maybeBinaryRows(x [][]float64) bool {
 	n, d := len(x), len(x[0])
 	if n < 128 || d < 32 || d > binaryMaxFeatures {
-		return nil
+		return false
 	}
 	// Reject ordinary continuous data before allocating the index.
 	for _, i := range [...]int{0, n / 2, n - 1} {
 		for _, v := range x[i] {
 			if v != 0 && v != 1 {
-				return nil
+				return false
 			}
 		}
 	}
+	return true
+}
+
+func packBinaryRows(x [][]float64) []uint64 {
+	if !maybeBinaryRows(x) {
+		return nil
+	}
+	n, d := len(x), len(x[0])
 	words := (d + 63) / 64
 	if words > 1 && words%2 != 0 {
 		words++

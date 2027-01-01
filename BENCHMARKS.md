@@ -1481,6 +1481,13 @@ CSR input. GoAI uses normal equations, which square the design matrix's
 condition number.
 [Fit and prediction measurements, accuracy and reproduction](internal/benchcompare/leadership/evidence/m2-ols-20261231/README.md).
 
+On 4096×256 binary features the M2 Pro one-worker fit fell from
+14.53 to 1.90 ms. At twelve workers, a separate 8192×192 sparse
+binary fit took 0.593 ms versus 1.482 ms for NumPy normal equations
+and 47.55 ms for dense scikit-learn. NumPy led on four of five binary
+inputs at one worker.
+[Binary and continuous OLS results, memory and reproduction](internal/benchcompare/leadership/evidence/m2-ols-binary-20270101/README.md).
+
 ### Multinomial logistic regression
 
 At a 12-worker limit on M2 Pro, fitting five classes on 10000×32 data
