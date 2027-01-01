@@ -195,3 +195,37 @@ func ExampleDBSCAN_FitCSR() {
 	fmt.Println(labels, m.CoreSampleIndices())
 	// Output: [0 0 1 1 -1] [0 1 2 3]
 }
+
+func ExampleKNNClassifier_FitCSR() {
+	x := classic.CSR{Cols: 2, RowPtr: []int{0, 1, 2, 3}, ColInd: []int{0, 1, 1}, Values: []float64{1, 1, 2}}
+	q := classic.CSR{Cols: 2, RowPtr: []int{0, 1}, ColInd: []int{1}, Values: []float64{1.5}}
+	m := classic.NewKNNClassifier(classic.WithKNNK(2))
+	if err := m.FitCSR(x, []int{-1, 4, 4}); err != nil {
+		panic(err)
+	}
+	labels, err := m.PredictCSR(q)
+	if err != nil {
+		panic(err)
+	}
+	probs, err := m.PredictProbaCSR(q)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels, probs)
+	// Output: [4] [[0 1]]
+}
+
+func ExampleKNNRegressor_FitCSR() {
+	x := classic.CSR{Cols: 2, RowPtr: []int{0, 1, 2, 3}, ColInd: []int{0, 1, 1}, Values: []float64{1, 1, 2}}
+	q := classic.CSR{Cols: 2, RowPtr: []int{0, 1}, ColInd: []int{1}, Values: []float64{1.5}}
+	m := classic.NewKNNRegressor(classic.WithKNNK(2))
+	if err := m.FitCSR(x, []float64{3, 5, 7}); err != nil {
+		panic(err)
+	}
+	values, err := m.PredictCSR(q)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(values)
+	// Output: [6]
+}

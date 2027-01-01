@@ -3,7 +3,6 @@ package classic
 import (
 	"fmt"
 	"math"
-	"math/bits"
 
 	"github.com/jxsl13/goai/internal/parallel"
 )
@@ -31,17 +30,14 @@ func (m *DBSCAN) FitCSR(x CSR) ([]int, error) {
 	return labels, nil
 }
 
-// Each posting lists the rows storing a feature. For very wide spaces,
-// fold columns into buckets to keep the table proportional to stored
-// entries. Collisions can only add candidates to exact verification.
 type csrRadius struct {
-	x                   CSR
-	limit               float64
-	l1                  bool
-	mask                int
-	offsets, ids, small []int
-	ranges              []csrRange
-	lower, upper        float64
+	x     CSR
+	limit float64
+	l1    bool
+	csrPostings
+	small        []int
+	ranges       []csrRange
+	lower, upper float64
 }
 
 type csrRange struct {
@@ -54,8 +50,7 @@ type csrRange struct {
 
 func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 	n := len(x.RowPtr) - 1
-	size := 1 << bits.Len(uint(min(x.Cols, len(x.Values))))
-	p := &csrRadius{x: x, limit: eps, l1: l1, mask: size - 1, offsets: make([]int, size+1), ids: make([]int, len(x.Values)), ranges: make([]csrRange, n)}
+	p := &csrRadius{x: x, limit: eps, l1: l1, csrPostings: indexCSR(x), ranges: make([]csrRange, n)}
 	if !l1 {
 		p.limit *= eps
 	}
@@ -64,19 +59,6 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 	// Exclude extreme radii so this also dominates subnormal errors.
 	fast := p.limit >= 1e-280 && p.limit <= 1e280
 	p.lower, p.upper = p.limit*(1-0x1p-42), p.limit*(1+0x1p-42)
-	for _, col := range x.ColInd {
-		p.offsets[col&p.mask]++
-	}
-	for i := 1; i < len(p.offsets); i++ {
-		p.offsets[i] += p.offsets[i-1]
-	}
-	for i := n - 1; i >= 0; i-- {
-		for _, col := range x.ColInd[x.RowPtr[i]:x.RowPtr[i+1]] {
-			b := col & p.mask
-			p.offsets[b]--
-			p.ids[p.offsets[b]] = i
-		}
-	}
 	for i, end := range x.RowPtr[1:] {
 		start := x.RowPtr[i]
 		r := csrRange{lo: start, hi: end, small: true}
@@ -139,8 +121,7 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 }
 
 func (p *csrRadius) posting(j int) []int {
-	b := p.x.ColInd[j] & p.mask
-	return p.ids[p.offsets[b]:p.offsets[b+1]]
+	return p.list(p.x.ColInd[j])
 }
 
 // Merge sorted columns so each nonzero difference contributes in
@@ -164,34 +145,7 @@ func (p *csrRadius) near(i, j int) bool {
 			return false
 		}
 	}
-	x := &p.x
-	a, ae := x.RowPtr[i], x.RowPtr[i+1]
-	b, be := x.RowPtr[j], x.RowPtr[j+1]
-	var sum float64
-	for a < ae || b < be {
-		var v float64
-		switch {
-		case b == be || a < ae && x.ColInd[a] < x.ColInd[b]:
-			v = x.Values[a]
-			a++
-		case a == ae || x.ColInd[b] < x.ColInd[a]:
-			v = -x.Values[b]
-			b++
-		default:
-			v = x.Values[a] - x.Values[b]
-			a++
-			b++
-		}
-		if p.l1 {
-			sum += math.Abs(v)
-		} else {
-			sum += v * v
-		}
-		if sum > p.limit {
-			return false
-		}
-	}
-	return true
+	return csrDistance(p.x.row(i), p.x.row(j), p.l1, p.limit) <= p.limit
 }
 
 type csrCandidates struct{ seen, buf, all []int }
