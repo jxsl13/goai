@@ -1116,6 +1116,13 @@ takes 7.87 and 3.47 s. Its closed form for ridge regression is 2.3× faster
 than GoAI on that regression.
 [All sizes, worker counts, checks and limits](internal/benchcompare/leadership/evidence/m2-leave-one-out-20270101/README.md)
 
+On a separate 4096×20 fixture, guarded Cholesky reduced one-worker
+leave-one-out regression from 1.81 to 0.25 ms. At twelve workers GoAI
+took 0.152 ms versus 1.513 ms for NumPy QR and 0.630 ms for RidgeCV
+with a positive penalty. Ill-conditioned or high-leverage inputs retain
+QR and can pay for both methods.
+[Prediction errors, fallback costs and reproducible comparisons](internal/benchcompare/leadership/evidence/m2-press-20270101/README.md).
+
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded
 1,000× against scikit-learn's SVC.predict. On 8,192 noisy training rows,
 2,048 predictions took 6.76 µs with GoAI and 85.90 ms with SVC.predict.
