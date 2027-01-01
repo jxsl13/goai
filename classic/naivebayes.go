@@ -78,6 +78,7 @@ type GaussianNB struct {
 	nFeat    int
 	fitted   bool
 	halfSafe bool
+	zero     []nbZero
 }
 
 // NewGaussianNB constructs an unfitted Gaussian Naive Bayes classifier. The
@@ -144,6 +145,11 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 			nbFitBand(x, yi, counts, theta, sigma, mean, variance, 0, d)
 		}
 	}
+	return m.finishNB(classes, counts, theta, sigma, logNorm, invSigma, variance, n)
+}
+
+func (m *GaussianNB) finishNB(classes, counts []int, theta, sigma, logNorm, invSigma [][]float64, variance []float64, n int) error {
+	d, nc := len(variance), len(classes)
 	maxVar := 0.0
 	for _, sum := range variance {
 		if v := sum / float64(n); v > maxVar {
@@ -190,6 +196,7 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 	m.logPrior = logPrior
 	m.epsilon = epsilon
 	m.nFeat = d
+	m.prepareZeros()
 	m.fitted = true
 	return nil
 }

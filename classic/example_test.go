@@ -247,3 +247,25 @@ func ExampleSVC_FitCSR() {
 	fmt.Println(scores[0] < 0, labels)
 	// Output: true [-1 -1 1 1]
 }
+
+func ExampleGaussianNB_FitCSR() {
+	x := classic.CSR{Cols: 2, RowPtr: []int{0, 1, 2, 3, 4}, ColInd: []int{0, 0, 1, 1}, Values: []float64{1, 2, 1, 2}}
+	m := classic.NewGaussianNB()
+	if err := m.FitCSR(x, []int{0, 0, 1, 1}); err != nil {
+		panic(err)
+	}
+	labels, err := m.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	scores, err := m.JointLogLikelihoodCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	probs, err := m.PredictProbaCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels, scores[0][0] > scores[0][1], probs[0])
+	// Output: [0 0 1 1] true [1 0]
+}
