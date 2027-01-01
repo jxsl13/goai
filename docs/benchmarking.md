@@ -15,6 +15,65 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Wide vocabulary training on Apple M2 Pro, 2027-01-01
+
+Two different allocations dominated a 32,768-token vocabulary training
+step. The pure Go CPU backend packed the entire logit gradient into FP64
+before multiplying by the transposed head. Accelerate allocated the dense
+embedding gradient on the heap. The new AMX kernel packs each input once
+per reduction block and carries FP64 tile sums in feature order, narrowing
+only at the end. Both CPU builds now route embedding scatter through the
+session allocator. The existing scratch and session limits still apply.
+
+Median milliseconds and allocated MB per complete training step with
+eight workers. Arrows show previous → new. Each run starts from the same
+weights and includes loss, backward and FP32 AdamW. PyTorch 2.12.1 uses
+causal scaled dot product attention and fused AdamW.
+
+| Workload | Pure Go ms | Pure Go MB | Accelerate ms | Accelerate MB | PyTorch ms |
+|---|---:|---:|---:|---:|---:|
+| GPT | 89.749 → 89.667 | 1.601 → 1.596 | 48.600 → 48.304 | 23.513 → 15.114 | 50.379 |
+| WideVocabulary | 33.728 → 29.416 | 36.393 → 1.015 | 18.141 → 17.837 | 35.235 → 1.507 | 19.606 |
+| Short | 6.674 → 6.610 | 0.492 → 1.437 | 3.041 → 3.107 | 2.848 → 0.711 | 4.324 |
+| Long | 32.041 → 32.094 | 3.164 → 5.205 | 13.239 → 13.473 | 13.826 → 9.444 | 14.727 |
+
+WideVocabulary improved 1.15× on pure Go and 1.02× on Accelerate.
+Accelerate led PyTorch on all four models. Pure Go remained slower.
+Short and Long took 2.2% and 1.8% longer on Accelerate. In a separate
+[24-step comparison](../internal/benchcompare/leadership/evidence/m2-wide-gradient-20270101/long.csv)
+those two regressions were 0.5% and 1.1%. The allocation savings on
+Accelerate include those shapes. All four models matched their respective
+GoAI baselines byte for byte after seven updates on both CPU builds.
+
+The isolated hidden gradient is dLogits × Wᵀ. The shape lists tokens,
+vocabulary and hidden width. Times include result allocation. The pure
+Go path accumulates FP32 products in FP64. Torch uses FP32 matmul.
+
+| Shape | GoAI 1 worker ms | Torch 1 ms | GoAI 8 workers ms | Torch 8 ms | GoAI 8 workers MB |
+|---|---:|---:|---:|---:|---:|
+| 64 × 32768 × 128 | 3.934 → 3.554 | 1.340 | 2.562 → 2.516 | 1.198 | 0.8729 → 0.0333 |
+| 128 × 32768 × 256 | 11.823 → 10.877 | 3.691 | 10.352 → 4.822 | 3.640 | 33.6945 → 0.1316 |
+| 128 × 32771 × 256 | 11.130 → 10.495 | 3.685 | 9.658 → 4.789 | 3.590 | 33.6945 → 0.1316 |
+| 256 × 16384 × 512 | 17.893 → 15.828 | 4.278 | 12.421 → 7.780 | 4.140 | 34.0878 → 0.5248 |
+| 64 × 128256 × 128 | 20.316 → 10.665 | 3.725 | 16.910 → 8.161 | 3.709 | 77.2034 → 0.0333 |
+
+All ten isolated medians improved, by up to 2.15× over prior GoAI.
+PyTorch remained faster in all ten. The [raw timings](../internal/benchcompare/leadership/evidence/m2-wide-gradient-20270101/timings.csv)
+cover eight alternating rounds with ten gradient products or six training
+updates after warmup. Build with Go 1.27.5. Use `fd4cd98fc` with the
+expanded `backend/cpu/logit_gradient_bench_test.go` for the CPU baseline.
+The baseline GPT binaries came from `c43fdf27b` with identical training
+code. Repeat the three builds on this revision using the after suffix.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/cpu-before ./backend/cpu
+CGO_ENABLED=0 go test -c -o /tmp/gpt-before ./internal/benchcompare
+CGO_ENABLED=1 GOEXPERIMENT=simd go test -c -o /tmp/accel-before ./internal/benchcompare
+fixtures=$(mktemp -d)
+GOMAXPROCS=8 GOAI_BENCH_ADAMW_EXPORT="$fixtures" /tmp/gpt-before -test.run=^$ -test.bench=^BenchmarkCPUAdamWTraining$ -test.benchtime=1x
+python3 internal/benchcompare/wide_gradient_compare.py /tmp/cpu-before /tmp/cpu-after /tmp/gpt-before /tmp/gpt-after /tmp/accel-before /tmp/accel-after "$fixtures"
+```
+
 ## FP32 AdamW and GPT training on Apple M2 Pro, 2027-01-01
 
 The portable GPT session uses AdamWF32, which keeps both moments in FP32.

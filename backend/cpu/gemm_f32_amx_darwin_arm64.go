@@ -35,6 +35,12 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if !okA || !okB {
 		return false
 	}
+	// For vocabulary reductions bound both the packed inputs and the
+	// FP64 output tile storage by the existing cache budget.
+	if !transposedA && transposedB && m >= 64 && m <= 512 && m%rowTile == 0 &&
+		n >= 128 && n <= 1024 && k >= 8192 && m*k >= maxCachedAMXScratch {
+		return wideLogitGradientAMX(a, b, out, m, k, n, lda, ldb)
+	}
 	if k < 32 && !adapter {
 		if !transposedA || transposedB {
 			return false

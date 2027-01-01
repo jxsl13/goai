@@ -22,3 +22,16 @@ func (b *gptAdamWWorkspaceBackend) GPTCrossEntropyGradIntoLogits(ctx *backend.Co
 	}
 	return gptCrossEntropyGradIntoLogits(ctx, logits, targets)
 }
+
+// Kernel keeps the reference embedding scatter on the session's CPU
+// device. Ordinary backend fallback would allocate a fresh vocabulary-sized
+// gradient on the heap for every step.
+func (b *gptAdamWWorkspaceBackend) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) {
+	k, ok := b.Backend.Kernel(op, dt)
+	if !ok && dt == tensor.F32 && op == backend.OpEmbedBackward {
+		if ref := backend.Reference(); ref != nil {
+			return ref.Kernel(op, dt)
+		}
+	}
+	return k, ok
+}
