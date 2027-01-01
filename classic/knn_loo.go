@@ -158,24 +158,6 @@ func excludeNeighbor(i int, nb []neighbour, k int, s *knnScratch, body func(int,
 // compare all coordinates before sharing a neighbor list.
 func queryKey(row []float64) [3]float64 { return [3]float64{row[0], row[len(row)/2], row[len(row)-1]} }
 
-func repeatedQueries(x [][]float64) bool {
-	var seen [128]int
-	hits := 0
-	for i, r := range x[:128] {
-		key := queryKey(r)
-		h := math.Float64bits(key[0]) ^ math.Float64bits(key[1]) ^ math.Float64bits(key[2])
-		j := (h ^ (h >> 32)) % 128
-		if seen[j] > 0 && slices.Equal(x[seen[j]-1], r) {
-			hits++
-			if hits >= 8 {
-				return true
-			}
-		}
-		seen[j] = i + 1
-	}
-	return false
-}
-
 func groupQueries(x [][]float64) ([][]float64, []int, []int, bool) {
 	unique := true
 	byKey := make(map[[3]float64]int)

@@ -1577,6 +1577,14 @@ A separate run including output allocation took 197 µs in GoAI,
 245 µs in NumPy and 297 µs in scikit-learn.
 [Probability timings, class counts and buffer reuse](internal/benchcompare/leadership/evidence/m2-softmax-proba-20261231/README.md).
 
+### Repeated prediction queries
+
+On M2 Pro, eight native prediction APIs ran 2.48× to 35.57× faster
+at one worker on 1024 queries with 16 distinct feature rows. RBF SVC fell from 1050.29 to 29.53 µs, and k-NN
+classification from 494.06 to 21.08 µs. Distinct batches can incur
+sampling overhead.
+[Paired timings, external comparisons and output checks](internal/benchcompare/leadership/evidence/m2-query-reuse-20270101/README.md).
+
 ### Gaussian naive Bayes
 
 At 12 workers on M2 Pro, predicting probabilities for 1024 rows with

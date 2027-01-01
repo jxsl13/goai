@@ -96,6 +96,18 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 		}
 	}
 	out := make([]float64, len(x))
+	if len(m.sv) >= 8 && !(labels && m.linear != nil) {
+		if b := compactQueries(x); b != nil {
+			m.scoreQueries(out[:len(b.rows)], b.rows, labels)
+			expandPredictions(b, out)
+			return out, nil
+		}
+	}
+	m.scoreQueries(out, x, labels)
+	return out, nil
+}
+
+func (m *SVC) scoreQueries(out []float64, x [][]float64, labels bool) {
 	linear := labels && m.linear != nil
 	poly := labels && m.poly != nil
 	// Keep complete groups of eight together, even across workers.
@@ -116,7 +128,7 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 		if labels {
 			m.scoreLabels(out)
 		}
-		return out, nil
+		return
 	}
 	if workers <= 1 {
 		m.scoreRows(out, x, labels)
@@ -126,7 +138,6 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 			m.scoreRows(out[start:end], x[start:end], labels)
 		})
 	}
-	return out, nil
 }
 
 func (m *SVC) scoreRows(out []float64, x [][]float64, labels bool) {

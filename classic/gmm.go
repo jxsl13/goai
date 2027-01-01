@@ -372,6 +372,38 @@ func (m *GaussianMixture) logWeights(dst []float64) {
 	}
 }
 
+// Reuse exact duplicates only during prediction. EM keeps its original
+// sample count and responsibility matrix. Scatter backwards so each
+// compact result survives until its last use.
+func (m *GaussianMixture) evaluatePrediction(x [][]float64, out gmmOutputs) {
+	var b *queryBatch
+	if m.cfg.covariance != GMMDiag || m.cfg.k*m.nFeat >= 32 {
+		b = compactQueries(x)
+	}
+	if b == nil {
+		m.evaluate(x, nil, out)
+		return
+	}
+	m.evaluate(b.rows, nil, out)
+	k := m.cfg.k
+	for i := len(b.index) - 1; i >= 0; i-- {
+		j := b.index[i]
+		if out.labels != nil {
+			out.labels[i] = out.labels[j]
+		}
+		if out.scores != nil {
+			out.scores[i] = out.scores[j]
+		}
+		if out.rows != nil {
+			copy(out.rows[i], out.rows[j])
+		}
+		if out.probabilities != nil {
+			copy(out.probabilities[i*k:][:k], out.probabilities[j*k:][:k])
+		}
+	}
+	b.release()
+}
+
 // Evaluate all requested outputs in one density pass. A serial call can
 // borrow the worker's log weights. Parallel evaluation shares one copy.
 func (m *GaussianMixture) evaluate(x [][]float64, logW []float64, out gmmOutputs) {
@@ -849,7 +881,7 @@ func (m *GaussianMixture) EvaluateInto(scores, probabilities []float64, labels [
 			return nil
 		}
 	}
-	m.evaluate(x, nil, gmmOutputs{scores: scores, probabilities: probabilities, labels: labels})
+	m.evaluatePrediction(x, gmmOutputs{scores: scores, probabilities: probabilities, labels: labels})
 	return nil
 }
 
@@ -861,7 +893,7 @@ func (m *GaussianMixture) ScoreSamples(x [][]float64) ([]float64, error) {
 		return nil, err
 	}
 	out := make([]float64, len(x))
-	m.evaluate(x, nil, gmmOutputs{scores: out})
+	m.evaluatePrediction(x, gmmOutputs{scores: out})
 	return out, nil
 }
 
@@ -887,7 +919,7 @@ func (m *GaussianMixture) PredictProba(x [][]float64) ([][]float64, error) {
 	}
 	k := m.cfg.k
 	out := gmmRows(len(x), k)
-	m.evaluate(x, nil, gmmOutputs{rows: out})
+	m.evaluatePrediction(x, gmmOutputs{rows: out})
 	return out, nil
 }
 
@@ -914,7 +946,7 @@ func (m *GaussianMixture) Predict(x [][]float64) ([]int, error) {
 	if m.cfg.k == 1 {
 		return out, nil
 	}
-	m.evaluate(x, nil, gmmOutputs{labels: out})
+	m.evaluatePrediction(x, gmmOutputs{labels: out})
 	return out, nil
 }
 
