@@ -15,6 +15,79 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Gradient clipping on Apple M2 Pro, 2027-01-01
+
+`ClipGradNorm` now widens contiguous half gradients in tiles and gathers
+strided matrices in logical order. For transposed projections, reading
+four adjacent rows together reduces strided loads. The clipped gradient
+is still a fresh contiguous tensor on each lookup. Its storage doubles
+as the gather buffer, so changes to the source after the norm pass are
+visible on the next read.
+
+Compared with `8fb7de159`, transposed clipping improved 4.17–8.84× and
+dense half clipping improved 1.16–1.20×. Dense FP32 and FP64 paths are
+unchanged. The faster of the two PyTorch 2.12.1 CPU implementations won
+all 24 cases. These measurements cover a norm and one clipped read,
+excluding backpropagation and optimizer updates.
+
+Median microseconds per call, eight alternating rounds of 24 calls.
+Shapes describe storage before transposition. The tile pilot used the
+general matrix gather throughout. PyTorch uses `torch.linalg.vector_norm`
+and an out-of-place multiply into contiguous storage, either in native
+precision or with FP64 conversion and a cast back. Neither guarantees
+GoAI's reduction order. Native arithmetic may also change the scale.
+
+| Workers | Type | Storage | Layout | Before | Tile | After | Torch FP64 | Native |
+|---:|---|---|---|---:|---:|---:|---:|---:|
+| 1 | F16 | 4096 × 16 | transpose | 855.3 | 146.4 | 133.0 | 94.5 | 104.0 |
+| 1 | F16 | 1024 × 512 | transpose | 6984.6 | 1110.4 | 931.6 | 815.4 | 938.5 |
+| 1 | F16 | 1024 × 512 | dense | 781.4 | 680.1 | 665.4 | 432.7 | 647.6 |
+| 1 | BF16 | 4096 × 16 | transpose | 776.1 | 131.4 | 119.2 | 113.9 | 59.8 |
+| 1 | BF16 | 1024 × 512 | transpose | 6227.8 | 1086.9 | 919.6 | 974.5 | 566.9 |
+| 1 | BF16 | 1024 × 512 | dense | 777.4 | 659.3 | 670.7 | 593.5 | 198.2 |
+| 1 | F32 | 4096 × 16 | transpose | 643.9 | 130.1 | 120.4 | 93.7 | 60.7 |
+| 1 | F32 | 1024 × 512 | transpose | 5169.8 | 1006.0 | 873.5 | 814.0 | 448.1 |
+| 1 | F32 | 1024 × 512 | dense | 569.6 | 558.9 | 566.0 | 435.1 | 160.1 |
+| 1 | F64 | 4096 × 16 | transpose | 724.5 | 166.2 | 161.2 | 76.7 | 76.6 |
+| 1 | F64 | 1024 × 512 | transpose | 5711.8 | 1208.4 | 1103.8 | 690.6 | 687.5 |
+| 1 | F64 | 1024 × 512 | dense | 771.6 | 754.0 | 773.7 | 311.4 | 310.1 |
+| 8 | F16 | 4096 × 16 | transpose | 852.8 | 151.5 | 139.4 | 168.0 | 113.7 |
+| 8 | F16 | 1024 × 512 | transpose | 6960.0 | 891.4 | 787.1 | 496.0 | 206.7 |
+| 8 | F16 | 1024 × 512 | dense | 732.9 | 614.7 | 612.4 | 420.0 | 168.4 |
+| 8 | BF16 | 4096 × 16 | transpose | 781.7 | 139.4 | 124.9 | 171.8 | 77.4 |
+| 8 | BF16 | 1024 × 512 | transpose | 6213.6 | 890.3 | 780.8 | 505.7 | 224.1 |
+| 8 | BF16 | 1024 × 512 | dense | 732.0 | 616.2 | 610.7 | 433.0 | 174.9 |
+| 8 | F32 | 4096 × 16 | transpose | 643.8 | 135.3 | 122.1 | 168.9 | 75.3 |
+| 8 | F32 | 1024 × 512 | transpose | 5144.4 | 864.5 | 761.2 | 509.9 | 206.6 |
+| 8 | F32 | 1024 × 512 | dense | 251.3 | 242.0 | 244.6 | 430.4 | 168.9 |
+| 8 | F64 | 4096 × 16 | transpose | 718.3 | 172.0 | 172.3 | 89.2 | 90.1 |
+| 8 | F64 | 1024 × 512 | transpose | 5664.7 | 1085.4 | 982.2 | 357.0 | 355.5 |
+| 8 | F64 | 1024 × 512 | dense | 326.1 | 319.2 | 320.0 | 294.7 | 297.8 |
+
+On eight workers, norm-only time accounted for 77–79% of full time on
+the 1,024 × 512 transpose in a separate eight-round comparison with
+128 calls per trial. Norm-only versus full medians were 618 vs 789 µs
+for FP16, 615 vs 781 µs for BF16, 573 vs 743 µs for FP32 and 742 vs
+959 µs for FP64. Computing independent subtotals can change whether
+the threshold is crossed. The new paths preserve the previous running
+sum across parameters and tiles.
+
+With Go 1.27.5, build the test binary below and repeat at the baseline
+with only `nn/clip_matrix_bench_test.go` copied in, writing to
+`/tmp/before`. For the optional pilot binary, remove the `rs == 1`
+branch of `gatherClip` and pass the binary as the third argument.
+For the norm-only diagnostic, set the maximum to `1e30` and omit the
+returned gradient lookup. Alternate it with the final binary using
+`GOMAXPROCS=8`, `-test.run=^$`, `-test.benchtime=128x` and
+`-test.bench=^BenchmarkClipMatrix$/1024x512-transpose`.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/clip_matrix_compare.py /tmp/before /tmp/after
+```
+
+[Clipping trials](../internal/benchcompare/leadership/evidence/m2-clip-matrix-20270101/timings.csv) · [Norm breakdown](../internal/benchcompare/leadership/evidence/m2-clip-matrix-20270101/norm.csv)
+
 ## Mixed embedding AdamW on Apple M2 Pro, 2027-01-01
 
 Default Adam and AdamW keep FP64 moments even for half-precision

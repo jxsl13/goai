@@ -504,19 +504,20 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 			sumsq = parSumSqF32(gf, sumsq)
 			continue
 		}
-		// The half fallback accumulated in strict parameter and element
-		// order. Keep that order even above the parallel F32 threshold.
+		// Keep the incoming sum and logical order even above the
+		// parallel threshold. Reassociation can change whether we clip.
 		if gf := flatHalf(g); gf != nil {
-			if g.Dtype() == tensor.F16 {
-				for _, h := range gf {
-					v := float64(half.WidenF16(h))
-					sumsq += v * v
-				}
-			} else {
-				for _, h := range gf {
-					v := float64(half.WidenBF16(h))
-					sumsq += v * v
-				}
+			sumsq = sumHalfSquares(gf, g.Dtype(), sumsq)
+			continue
+		}
+		if g.Ndim() == 2 {
+			switch g.Dtype() {
+			case tensor.F64:
+				sumsq = matrixSquares(g, g.Storage().F64(), sumsq)
+			case tensor.F32:
+				sumsq = matrixSquares(g, g.Storage().F32(), sumsq)
+			default:
+				sumsq = matrixSquares(g, g.Storage().U16(), sumsq)
 			}
 			continue
 		}
@@ -561,6 +562,17 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 			parStep(len(gf), func(lo, hi int) {
 				scaleHalfGradients(of[lo:hi], gf[lo:hi], g.Dtype(), scale)
 			})
+			return out
+		}
+		if g.Ndim() == 2 {
+			switch g.Dtype() {
+			case tensor.F64:
+				clipMatrix(g, out.Storage().F64(), g.Storage().F64(), scale)
+			case tensor.F32:
+				clipMatrix(g, out.Storage().F32(), g.Storage().F32(), scale)
+			default:
+				clipMatrix(g, out.Storage().U16(), g.Storage().U16(), scale)
+			}
 			return out
 		}
 		for i := range g.Numel() {

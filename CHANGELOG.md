@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated gradient clipping for transposed projections and dense half gradients. Eight-worker FP16 clipping of a transposed 1,024 × 512 projection fell from 6.96 to 0.79 ms on M2 Pro. [Clipping measurements](docs/benchmarking.md#gradient-clipping-on-apple-m2-pro-2027-01-01)
+
 - Accelerated ARM64 Adam and AdamW updates for sparse embedding gradients with FP64 moments. On eight M2 Pro workers a BF16 table with 32,768 × 256 weights and 128 active rows fell from 2.90 to 0.81 ms. [Mixed embedding measurements](docs/benchmarking.md#mixed-embedding-adamw-on-apple-m2-pro-2027-01-01)
 
 - Accelerated FP32 AdamW on ARM64 for embedding gradients with untouched rows. A 32,768 × 256 table with 128 active rows fell from 1.36 to 0.58 ms on eight M2 Pro workers. [Embedding AdamW measurements](docs/benchmarking.md#embedding-adamw-on-apple-m2-pro-2027-01-01)
