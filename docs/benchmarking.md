@@ -15,6 +15,53 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed D-Adaptation on Apple M2 Pro, 2027-01-01
+
+Index reconstruction and offset calculations took a third of the sampled
+time in a 1024 × 1024 BF16 D-Adapted Adam step. The new implementation
+widens half precision inputs in tiles and gathers transposed gradients
+by row. Both distance sums retain their previous order across tiles and
+parameters. Contiguous FP32 and FP64 gradients keep the existing parallel
+partition. Once the global estimate is available, workers can update
+contiguous weights independently.
+
+Median milliseconds per warmed optimizer step, previous GoAI → new GoAI.
+T marks a transposed gradient. Torch columns show eager PyTorch 2.12.1
+using reusable buffers with FP64 / native state. Native uses FP32 except
+for FP64 weights. GoAI keeps FP64 state throughout.
+
+| Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.468 → 0.159 | 0.272 / 0.148 | 0.460 → 0.156 | 0.797 / 0.651 |
+| F32 | F16 | 1024 × 1024 | 7.348 → 2.598 | 4.515 / 2.141 | 6.422 → 1.828 | 2.303 / 1.199 |
+| F32 | BF16 | 1024 × 1024 | 7.389 → 2.533 | 4.509 / 2.139 | 6.478 → 1.780 | 2.346 / 1.198 |
+| F16 | F16 | 1024 × 1024 | 15.245 → 2.755 | 4.514 / 2.418 | 15.071 → 1.821 | 2.321 / 1.341 |
+| BF16 | BF16 | 1024 × 1024 | 14.374 → 2.709 | 4.830 / 2.522 | 14.277 → 1.757 | 2.304 / 1.351 |
+| BF16 | F32 | 1024 × 1024 | 9.890 → 2.651 | 4.823 / 2.384 | 8.586 → 0.610 | 2.298 / 1.285 |
+| F64 | BF16 | 1024 × 1024 | 7.407 → 2.498 | 4.246 / 4.249 | 6.563 → 1.847 | 2.099 / 2.095 |
+| F32 | F32 | 1024 × 1024 | 2.934 → 2.465 | 4.536 / 1.999 | 0.666 → 0.502 | 2.280 / 1.124 |
+| F32 | F32 | 512 × 512 T | 1.721 → 0.763 | 1.221 / 1.159 | 1.668 → 0.745 | 1.092 / 0.895 |
+| F32 | BF16 | 512 × 512 T | 1.893 → 0.766 | 1.218 / 0.653 | 1.759 → 0.718 | 1.069 / 0.855 |
+
+With eight workers, BF16 weights and FP32 gradients improved 14.08× over
+GoAI and ran 2.11× faster than the faster Torch control. Dense half
+gradients still lost to native FP32 state on the large FP32 and half
+weight cases. These measurements cover an eager CPU recurrence. They
+do not establish a speedup against fused kernels or full training runs.
+
+Build pure Go test binaries with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/after ./nn` and repeat for
+`/tmp/before` with `nn/dadaptation.go` from `1bb78efe5`, retaining
+the new benchmark. Run
+`python3 internal/benchcompare/dadapt_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-dadapt-20270101/timings.csv)
+cover eight rounds alternating execution order, one warmup and six timed
+steps per trial with initial distance 1/1024 and weight decay 0.01.
+After seven steps all ten GoAI parameter buffers matched the previous
+implementation byte for byte. Maximum absolute differences from the
+FP64 Torch control were 0.00390625 for FP16, zero for BF16, 4.77e-7
+for FP32 and 6.16e-11 for FP64 weights.
+
 ## ARM64 Cautious AdamW on Apple M2 Pro, 2027-01-01
 
 The direction and mask pass accounted for 85% of samples on one worker

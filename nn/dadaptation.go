@@ -210,52 +210,26 @@ func (o *DAdaptAdam) Step(grad GradFn) error {
 			return fmt.Errorf("nn: DAdaptAdam grad shape %v != param %v", g.Shape(), p.Shape())
 		}
 		m, v, s := o.m[pi], o.v[pi], o.s[pi]
-		n := g.Numel()
-		// Typed fast paths (contiguous f64/f32 grads): flat loops with all arithmetic in
-		// float64 exactly as the generic path computes it. Phase 1 never touches p. The m/v/s
-		// writes are per-index (disjoint), so parSumF64x2 fans them across cores BIT-IDENTICALLY
-		// on DRAM-resident params while accumulating this param's numerator ⟨g,s/(√v+ε)⟩ and
-		// ‖s‖₁ partials in the same memory pass (both reassociated → tol, like Prodigy/LAMB).
+		// Preserve the existing worker partition for dense F32/F64
+		// gradients, including the per-parameter subtotal boundary.
 		if gf := flatF64(g); gf != nil {
-			numP, sklP := parSumF64x2(n, func(lo, hi int) (float64, float64) {
-				var num, skl float64
-				//perfscan:ignore PS3010 numAcum reduction over streamed g/v/s, memory-bound optimizer moment
-				for i := lo; i < hi; i++ {
-					gv := gf[i]
-					num += dlr * gv * s[i] / (math.Sqrt(v[i]) + o.Eps) // old s, old v
-					//perfscan:ignore PS3084 m two-product, bandwidth-bound streaming update (archsimd axpy regresses)
-					m[i] = o.Beta1*m[i] + (1-o.Beta1)*dlr*gv
-					//perfscan:ignore PS3084 v two-product, memory-bound streaming moment
-					v[i] = o.Beta2*v[i] + (1-o.Beta2)*gv*gv
-					//perfscan:ignore PS3084 s two-product, memory-bound streaming moment
-					s[i] = sqb2*s[i] + (1-sqb2)*dlr*gv
-					skl += math.Abs(s[i])
-				}
-				return num, skl
-			})
-			numAcum += numP
-			skl1 += sklP
+			num, den := dAdaptDense(o, gf, m, v, s, dlr, sqb2)
+			numAcum += num
+			skl1 += den
 			continue
 		}
 		if gf := flatF32(g); gf != nil {
-			numP, sklP := parSumF64x2(n, func(lo, hi int) (float64, float64) {
-				var num, skl float64
-				//perfscan:ignore PS3010 f32 phase-1 reduction, memory-bound optimizer streaming
-				for i := lo; i < hi; i++ {
-					gv := float64(gf[i])
-					num += dlr * gv * s[i] / (math.Sqrt(v[i]) + o.Eps)
-					//perfscan:ignore PS3084 two-product, memory-bound streaming moment
-					m[i] = o.Beta1*m[i] + (1-o.Beta1)*dlr*gv
-					//perfscan:ignore PS3084 two-product, memory-bound streaming moment
-					v[i] = o.Beta2*v[i] + (1-o.Beta2)*gv*gv
-					//perfscan:ignore PS3084 two-product, memory-bound streaming moment
-					s[i] = sqb2*s[i] + (1-sqb2)*dlr*gv
-					skl += math.Abs(s[i])
-				}
-				return num, skl
-			})
-			numAcum += numP
-			skl1 += sklP
+			num, den := dAdaptDense(o, gf, m, v, s, dlr, sqb2)
+			numAcum += num
+			skl1 += den
+			continue
+		}
+		if g.IsContiguous() || g.Ndim() == 2 {
+			if g.Dtype() == tensor.F64 {
+				numAcum, skl1 = dAdaptTiles[float64](o, g, m, v, s, dlr, sqb2, numAcum, skl1)
+			} else {
+				numAcum, skl1 = dAdaptTiles[float32](o, g, m, v, s, dlr, sqb2, numAcum, skl1)
+			}
 			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
@@ -292,19 +266,20 @@ func (o *DAdaptAdam) Step(grad GradFn) error {
 			continue
 		}
 		m, v := o.m[pi], o.v[pi]
-		// Pure per-index apply (each pf[i] from m[i]/v[i] only) → parStep, bit-identical to serial.
-		if pf := flatF64(p); pf != nil {
-			parStep(len(pf), func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					pf[i] = pf[i]*(1-wd) - m[i]/(math.Sqrt(v[i])+o.Eps)
-				}
-			})
-			continue
-		}
-		if pf := flatF32(p); pf != nil {
-			parStep(len(pf), func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					pf[i] = float32(float64(pf[i])*(1-wd) - m[i]/(math.Sqrt(v[i])+o.Eps))
+		if p.IsContiguous() {
+			parStep(p.Numel(), func(lo, hi int) {
+				if pf := flatF64(p); pf != nil {
+					dAdaptApply(pf[lo:hi], m[lo:hi], v[lo:hi], wd, o.Eps)
+				} else if pf := flatF32(p); pf != nil {
+					dAdaptApply(pf[lo:hi], m[lo:hi], v[lo:hi], wd, o.Eps)
+				} else {
+					var buf [stepTile]float32
+					for start := lo; start < hi; start += stepTile {
+						end := min(hi, start+stepTile)
+						weights := loadStepTile(p, start, end, buf[:end-start])
+						dAdaptApply(weights, m[start:end], v[start:end], wd, o.Eps)
+						storeStepTile(p, start, end, weights)
+					}
 				}
 			})
 			continue
