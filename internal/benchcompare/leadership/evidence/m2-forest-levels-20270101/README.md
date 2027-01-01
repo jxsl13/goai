@@ -100,7 +100,7 @@ and [pure Go twelve](pairedpurego-12.txt).
 ## Short requests
 
 The suffix is the number of held-out rows. Times are native serial
-medians over three interleaved 120 ms samples per build. The [raw
+medians over three interleaved 120 ms samples per build. The
 [raw measurements](latency.txt) also include allocation counts.
 
 | Case | Before µs | After µs | Speedup |
