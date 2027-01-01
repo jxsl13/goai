@@ -60,19 +60,6 @@ func rawCopyLE[T any](dst []T, src []byte, elemSize int) bool {
 	return true
 }
 
-// rawStoreLE is the write-side mirror of rawCopyLE: it bulk-copies the backing
-// bytes of a verbatim-bit numeric slice into a little-endian byte buffer,
-// collapsing a per-element PutUintN loop into one memmove. It returns false on
-// a big-endian host or an empty slice so the caller falls back to element-wise
-// encoding (identical bytes on any host).
-func rawStoreLE[T any](dst []byte, src []T, elemSize int) bool {
-	if !nativeLittleEndian || len(src) == 0 {
-		return false
-	}
-	copy(dst, unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*elemSize))
-	return true
-}
-
 // verbatimStorageBytes returns the raw backing bytes of t's storage for the
 // verbatim-bit dtypes (F32/F64/F16/BF16), whose on-disk little-endian layout
 // equals their in-memory layout, so the data section streams straight in with
@@ -291,19 +278,19 @@ func Save(w io.Writer, tensors map[string]*tensor.Tensor, meta map[string]string
 	}
 	sort.Strings(names)
 
-	// Pass 1: contiguize once, compute offsets, build the header. Pass 2 then
-	// streams each tensor's bytes through a fixed scratch chunk directly to w —
-	// no full-size intermediate buffer and no per-element bytes.Buffer.Write
-	// call (the old inner loop paid a Write() call per 2–8 byte element;
-	// bulk-encoding is ~2.5× faster, docs/perf-notes-lowlevel.md).
+	// Keep contiguous views, including nonzero offsets. Materialize
+	// strided inputs once before streaming their logical payload.
 	header := make(map[string]any, len(tensors)+1)
 	if len(meta) > 0 {
 		header["__metadata__"] = meta
 	}
 	contig := make([]*tensor.Tensor, len(names))
-	offset, maxSize := 0, 0
+	offset := 0
 	for i, n := range names {
-		t := tensors[n].Contiguous()
+		t := tensors[n]
+		if !t.IsContiguous() {
+			t = t.Contiguous()
+		}
 		contig[i] = t
 		dn, err := dtypeName(t.Dtype())
 		if err != nil {
@@ -312,7 +299,6 @@ func Save(w io.Writer, tensors map[string]*tensor.Tensor, meta map[string]string
 		size := t.Numel() * t.Dtype().Size()
 		header[n] = entry{Dtype: dn, Shape: append([]int{}, t.Shape()...), DataOffsets: [2]int{offset, offset + size}}
 		offset += size
-		maxSize = max(maxSize, size)
 	}
 
 	hj, err := json.Marshal(header) // Go maps marshal key-sorted → deterministic
@@ -322,67 +308,79 @@ func Save(w io.Writer, tensors map[string]*tensor.Tensor, meta map[string]string
 	if pad := (8 - (len(hj) % 8)) % 8; pad > 0 {
 		hj = append(hj, bytes.Repeat([]byte{' '}, pad)...)
 	}
-	if err := binary.Write(w, binary.LittleEndian, uint64(len(hj))); err != nil {
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], uint64(len(hj)))
+	if err := writeBytes(w, length[:]); err != nil {
 		return err
 	}
-	if _, err := w.Write(hj); err != nil {
+	if err := writeBytes(w, hj); err != nil {
 		return err
-	}
-
-	const chunkBytes = 256 << 10
-	var b []byte
-	if maxSize > 0 {
-		b = make([]byte, min(maxSize, chunkBytes))
 	}
 	for _, t := range contig {
+		if t.Numel() == 0 {
+			continue
+		}
+		dt := t.Dtype()
+		if nativeLittleEndian {
+			name, _ := dtypeName(dt)
+			data := verbatimStorageBytes(t, name)
+			start := t.Offset() * dt.Size()
+			end := start + t.Numel()*dt.Size()
+			if err := writeBytes(w, data[start:end:end]); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := writeConverted(w, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Bound each write even for multi-gigabyte projections. io.Writer
+// consumes the bytes synchronously and must not modify or retain them.
+func writeBytes(w io.Writer, data []byte) error {
+	const maxWrite = 16 << 20
+	for len(data) > 0 {
+		n := min(len(data), maxWrite)
+		written, err := w.Write(data[:n:n])
+		if err != nil {
+			return err
+		}
+		if written != n {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+// Big-endian hosts need a bounded conversion buffer.
+func writeConverted(w io.Writer, t *tensor.Tensor) error {
+	width := t.Dtype().Size()
+	buf := make([]byte, min(256<<10, t.Numel()*width))
+	end := t.Offset() + t.Numel()
+	for start := t.Offset(); start < end; {
+		stop := min(start+len(buf)/width, end)
 		switch t.Dtype() {
 		case tensor.F32:
-			src := t.Storage().F32()
-			for len(src) > 0 {
-				m := min(len(src), len(b)/4)
-				c := b[:4*m]
-				if !rawStoreLE(c, src[:m], 4) {
-					for i, v := range src[:m] {
-						binary.LittleEndian.PutUint32(c[i*4:], math.Float32bits(v))
-					}
-				}
-				if _, err := w.Write(c); err != nil {
-					return err
-				}
-				src = src[m:]
+			for i, v := range t.Storage().F32()[start:stop] {
+				binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(v))
 			}
 		case tensor.F64:
-			src := t.Storage().F64()
-			for len(src) > 0 {
-				m := min(len(src), len(b)/8)
-				c := b[:8*m]
-				if !rawStoreLE(c, src[:m], 8) {
-					for i, v := range src[:m] {
-						binary.LittleEndian.PutUint64(c[i*8:], math.Float64bits(v))
-					}
-				}
-				if _, err := w.Write(c); err != nil {
-					return err
-				}
-				src = src[m:]
+			for i, v := range t.Storage().F64()[start:stop] {
+				binary.LittleEndian.PutUint64(buf[i*8:], math.Float64bits(v))
 			}
 		case tensor.F16, tensor.BF16:
-			// 16-bit floats are kept as their raw uint16 bits; write them verbatim.
-			src := t.Storage().U16()
-			for len(src) > 0 {
-				m := min(len(src), len(b)/2)
-				c := b[:2*m]
-				if !rawStoreLE(c, src[:m], 2) {
-					for i, bits := range src[:m] {
-						binary.LittleEndian.PutUint16(c[i*2:], bits)
-					}
-				}
-				if _, err := w.Write(c); err != nil {
-					return err
-				}
-				src = src[m:]
+			for i, v := range t.Storage().U16()[start:stop] {
+				binary.LittleEndian.PutUint16(buf[i*2:], v)
 			}
 		}
+		if err := writeBytes(w, buf[:(stop-start)*width]); err != nil {
+			return err
+		}
+		start = stop
 	}
 	return nil
 }
@@ -448,10 +446,9 @@ func loadFrom(r io.Reader, fileSize int64) (map[string]*tensor.Tensor, map[strin
 
 	// Parse entries and validate strictly: sizes match shape·dtype, and the
 	// offsets tile the data section exactly (no gaps, no overlaps). The data
-	// section is then STREAMED — each tensor is read straight from r into its
-	// storage in offset order, so a verbatim-bit tensor never lands in an
-	// intermediate buffer (no io.ReadAll copy; §T723). Validation is done from
-	// the header offsets alone (below), so it does not need the data materialized.
+	// section streams directly into tensor storage. A file can fill
+	// disjoint destinations in parallel once their offsets are validated.
+	// An arbitrary reader still supplies the data in offset order (§T723).
 	type namedEntry struct {
 		name string
 		e    entry
@@ -476,6 +473,14 @@ func loadFrom(r io.Reader, fileSize int64) (map[string]*tensor.Tensor, map[strin
 	})
 
 	out := make(map[string]*tensor.Tensor, len(entries))
+	// Only file loads have a known payload size and support
+	// parallel positional reads. Load(io.Reader) remains sequential.
+	var file *os.File
+	var batch []fileRange
+	dataStart := int64(8 + hlen)
+	if parallelRead(availPayload) {
+		file, _ = r.(*os.File)
+	}
 	cursor := 0
 	var buf []byte // reused scratch for the decode fallback (widening / big-endian)
 	for _, ne := range entries {
@@ -496,12 +501,17 @@ func loadFrom(r io.Reader, fileSize int64) (map[string]*tensor.Tensor, map[strin
 			return nil, nil, fmt.Errorf("safetensors: tensor %q: data ends at %d but the file holds only %d bytes of payload — refusing to allocate from a malformed file", ne.name, end, max(availPayload, 0))
 		}
 		t := tensor.New(dt.out, shape)
-		// Fast path: a verbatim-bit dtype on a little-endian host streams straight
-		// into the tensor's storage — one copy from r, no decode, no intermediate
-		// buffer. A short stream is caught here as io.ErrUnexpectedEOF (this is the
-		// streaming replacement for the old end>len(data) bounds check).
+		// Verbatim little-endian values need no intermediate buffer.
 		if bv := verbatimStorageBytes(t, e.Dtype); bv != nil && nativeLittleEndian {
-			if _, err := io.ReadFull(r, bv); err != nil {
+			if file != nil {
+				batch = appendRanges(batch, ne.name, bv, dataStart+int64(begin))
+				if len(batch) >= 64 {
+					if err := readRanges(file, batch); err != nil {
+						return nil, nil, err
+					}
+					batch = batch[:0]
+				}
+			} else if _, err := io.ReadFull(r, bv); err != nil {
 				return nil, nil, fmt.Errorf("safetensors: tensor %q: read data: %w", ne.name, err)
 			}
 			out[ne.name] = t
@@ -514,7 +524,12 @@ func loadFrom(r io.Reader, fileSize int64) (map[string]*tensor.Tensor, map[strin
 			buf = make([]byte, want)
 		}
 		src := buf[:want]
-		if _, err := io.ReadFull(r, src); err != nil {
+		if file != nil {
+			_, err = file.ReadAt(src, dataStart+int64(begin))
+		} else {
+			_, err = io.ReadFull(r, src)
+		}
+		if err != nil {
 			return nil, nil, fmt.Errorf("safetensors: tensor %q: read data: %w", ne.name, err)
 		}
 		decodeTensorData(t, e.Dtype, src)
@@ -525,7 +540,18 @@ func loadFrom(r io.Reader, fileSize int64) (map[string]*tensor.Tensor, map[strin
 	// exactly. Probe for a trailing byte (streaming replacement for the old
 	// cursor!=len(data) check).
 	var probe [1]byte
-	if n, _ := io.ReadFull(r, probe[:]); n > 0 {
+	var n int
+	if file != nil {
+		if len(batch) > 0 {
+			if err := readRanges(file, batch); err != nil {
+				return nil, nil, err
+			}
+		}
+		n, _ = file.ReadAt(probe[:], dataStart+int64(cursor))
+	} else {
+		n, _ = io.ReadFull(r, probe[:])
+	}
+	if n > 0 {
 		return nil, nil, fmt.Errorf("safetensors: trailing data after last tensor at offset %d", cursor)
 	}
 	return out, meta, nil

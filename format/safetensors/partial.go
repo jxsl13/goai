@@ -105,7 +105,11 @@ func LoadTensor(path, name string) (*tensor.Tensor, error) {
 	t := tensor.New(dt.out, shape)
 	offset := dataStart + int64(begin)
 	if dst := verbatimStorageBytes(t, e.Dtype); dst != nil && nativeLittleEndian {
-		if _, err := f.ReadAt(dst, offset); err != nil {
+		if parallelRead(int64(len(dst))) {
+			if err := readRanges(f, appendRanges(nil, name, dst, offset)); err != nil {
+				return nil, err
+			}
+		} else if _, err := f.ReadAt(dst, offset); err != nil {
 			return nil, fmt.Errorf("safetensors: tensor %q: read data: %w", name, err)
 		}
 		return t, nil
