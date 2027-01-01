@@ -1,0 +1,120 @@
+package gguf
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+
+	"github.com/jxsl13/goai/tensor"
+)
+
+func TestQMatMulDecodeRows(t *testing.T) {
+	rng := rand.New(rand.NewPCG(2363, 35))
+	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K} {
+		for _, k := range []int{256, 768, 2048, 6144} {
+			const n = 37
+			w := tensor.New(tensor.F32, tensor.Shape{n, k})
+			for i := range w.Storage().F32() {
+				w.Storage().F32()[i] = rng.Float32()*2 - 1
+			}
+			packed, err := Quantize(w, qt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := append([]byte{0}, packed...)[1:]
+			src := tensor.New(tensor.F32, tensor.Shape{33, k})
+			for i := range src.Storage().F32() {
+				src.Storage().F32()[i] = rng.Float32()*2 - 1
+			}
+			for _, m := range []int{2, 3, 4, 5, 7, 8, 15, 32} {
+				x, err := src.Slice(0, 1, m+1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, ok := QMatMulDecodeRows(x, raw, qt, n, k)
+				if !ok || !slices.Equal(got.Shape(), tensor.Shape{m, n}) {
+					t.Fatalf("declined %v %d %d", qt, k, m)
+				}
+				for r := range m {
+					row, err := x.Slice(0, r, r+1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want, err := QMatMul(row, raw, qt, n, k)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for col, v := range want.Storage().F32()[:n] {
+						if g := got.Storage().F32()[r*n+col]; math.Float32bits(g) != math.Float32bits(v) {
+							t.Fatalf("type %v k %d m %d row %d col %d got %g want %g", qt, k, m, r, col, g, v)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkQMatMulDecodeRows(b *testing.B) {
+	const n, k = 2048, 2048
+	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K} {
+		w := tensor.WrapFloat32(tensor.Shape{n, k}, benchF32(n*k))
+		raw, err := Quantize(w, qt)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, m := range []int{4, 32} {
+			x := tensor.WrapFloat32(tensor.Shape{m, k}, benchF32(m*k))
+			for _, mode := range []string{"serial", "batch"} {
+				b.Run(fmt.Sprintf("%v/%d/%s", qt, m, mode), func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						if mode == "batch" {
+							if _, ok := QMatMulDecodeRows(x, raw, qt, n, k); !ok {
+								b.Fatal("declined")
+							}
+							continue
+						}
+						for r := range m {
+							row, _ := x.Slice(0, r, r+1)
+							if _, err := QMatMul(row, raw, qt, n, k); err != nil {
+								b.Fatal(err)
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestQMatMulDecodeRowsFallback(t *testing.T) {
+	const k = 256
+	raw := make([]byte, q4kBlockSize)
+	x := tensor.New(tensor.F32, tensor.Shape{4, k})
+	for _, tc := range []struct {
+		x    *tensor.Tensor
+		raw  []byte
+		qt   QuantType
+		n, k int
+	}{
+		{nil, raw, Q4_K, 1, k},
+		{tensor.New(tensor.F32, tensor.Shape{1, k}), raw, Q4_K, 1, k},
+		{tensor.New(tensor.F32, tensor.Shape{33, k}), raw, Q4_K, 1, k},
+		{tensor.New(tensor.F64, tensor.Shape{4, k}), raw, Q4_K, 1, k},
+		{x, raw[:len(raw)-1], Q4_K, 1, k},
+		{x, raw, Q4_K, 2, k},
+		{x, raw, Q4_K, 1, k / 2},
+		{x, raw, Q8_0, 1, k},
+	} {
+		if y, ok := QMatMulDecodeRows(tc.x, tc.raw, tc.qt, tc.n, tc.k); ok || y != nil {
+			t.Fatalf("invalid projection accepted for %d x %d", tc.n, tc.k)
+		}
+	}
+	x.Storage().F32()[3*k+1] = float32(math.NaN())
+	if y, ok := QMatMulDecodeRows(x, raw, Q4_K, 1, k); ok || y != nil {
+		t.Fatal("nonfinite dot must fall back")
+	}
+}

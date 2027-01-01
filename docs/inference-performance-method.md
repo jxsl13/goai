@@ -2346,6 +2346,15 @@ Compare complete output and response time in both cases.
      Test short chunks after a full prefix, then compare complete
      continuations. [Mini CPU batches](nvidia-models.md#short-mini-cpu-batches).
 
+231. When a recurrent decoder projects one token at a time,
+     first measure ordinary matrix batching as a speed ceiling.
+     Compare it with single-token execution and multi-token
+     verification. If the arithmetic changes, preserve the
+     original feature order, partial sums and rounding boundaries
+     while sharing decoded weights. Compare cache contents and
+     score bits before checking greedy continuations.
+     [Qwen3.5 CPU projections](perf-notes-omlx.md#qwen35-cpu-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

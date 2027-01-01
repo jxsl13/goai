@@ -174,7 +174,59 @@ func (m *QuantQwen35) newDecodeState(cacheRows int) *Qwen35DecodeState {
 	return st
 }
 
+// Use complete four-input tiles before paying for weight expansion.
+// Preserve single-row dispatch for small tails and custom backends.
+func qwen35CPURows(ctx *backend.Context, x *tensor.Tensor) bool {
+	if ctx == nil || ctx.Backend == nil || ctx.Backend.Name() != backend.CPU ||
+		ctx.Recorder != nil || ctx.HasOpBackendOverrides() ||
+		x.Shape()[0] < 4 || x.Shape()[0] > qwen35PrefillRows {
+		return false
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	return ok && cpu == ctx.Backend
+}
+
+// Keep the single-row paired gate arithmetic. Eight-column alignment
+// ensures that the activation kernel has no cross-row SIMD tails.
+func qwen35CPUFFN(ctx *backend.Context, x *tensor.Tensor, s *nn.QuantSwiGLU) ([]float32, bool) {
+	if !qwen35CPURows(ctx, x) || s.Gate.QT != gguf.Q4_K || s.Up.QT != gguf.Q4_K ||
+		s.Gate.Out != s.Up.Out || s.Gate.Out%8 != 0 {
+		return nil, false
+	}
+	switch s.Down.QT {
+	case gguf.Q4_K, gguf.Q5_K, gguf.Q6_K:
+	default:
+		return nil, false
+	}
+	f, ok := ctx.Backend.(backend.SwiGLUF32ChunkFuser)
+	if !ok {
+		return nil, false
+	}
+	project := func(x *tensor.Tensor, w *nn.QuantLinear) (*tensor.Tensor, bool) {
+		return gguf.QMatMulDecodeRows(x, w.Weight, w.QT, w.Out, w.In)
+	}
+	g, ok := project(x, s.Gate)
+	if !ok {
+		return nil, false
+	}
+	u, ok := project(x, s.Up)
+	if !ok {
+		return nil, false
+	}
+	f.FuseSwiGLUF32Chunk(qwen35ProjectionData(g), qwen35ProjectionData(u))
+	out, ok := project(g, s.Down)
+	if !ok {
+		return nil, false
+	}
+	return qwen35ProjectionData(out), true
+}
+
 func qwen35Project(ctx *backend.Context, work *qwen35ProjectionWorkspace, w *nn.QuantLinear, x *tensor.Tensor) ([]float32, error) {
+	if qwen35CPURows(ctx, x) {
+		if out, ok := gguf.QMatMulDecodeRows(x, w.Weight, w.QT, w.Out, w.In); ok {
+			return qwen35ProjectionData(out), nil
+		}
+	}
 	return qwen35ProjectRows(ctx, work, x, w.Out, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
 		return scratch.Project(ctx, w, row)
 	})
@@ -367,6 +419,10 @@ func (m *QuantQwen35) forwardRows(ctx *backend.Context, st *Qwen35DecodeState, x
 		var ff []float32
 		switch {
 		case layer.MoE == nil:
+			if y, ok := qwen35CPUFFN(ctx, input, layer.FFN); ok {
+				ff = y
+				break
+			}
 			ff, err = qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
 				return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
 			})
