@@ -8064,3 +8064,91 @@ sizes matched serial execution on scores, keys, values,
 convolution history and DeltaNet state. The projection tests
 also exercise one, two and three output columns with three
 inputs to catch incorrect handling of either tile edge.
+
+## CPUQ8K SIMD batching
+
+A chunk-size trial on ordinary CPU used the 2B Q4_K_M file and
+256 input tokens. With limits of 32, 64, 128 and 256 rows the
+first sweep took 2250, 2295, 2007 and 1984 ms. Peak process
+footprint increased from 136 to 188 MB. The final 32-row control
+took 2284 ms. Keep the existing limit while testing an independent
+CPUQ8K bottleneck.
+
+In macOS ARM64 builds with cgo and SIMD, the grouped CPUQ8K
+backend could compute both gate and up matrices together.
+The strict batch workspace then looked for an activation method
+present only in the non-SIMD build. The caller discarded those
+projections and retried the whole feed-forward block one token
+at a time.
+
+Count the attempts at the entry to `qwen35ProjectRows` and record
+whether the batch returned successfully. Use one process with a
+three-token warmup, then 32 and 128 inputs. On Qwen3.5 2B the
+parent retried 115 batches of shape 32 × 2048 to 2048. That is
+23 feed-forward blocks across five prompt chunks. The last layer
+already projects just the sampling row.
+
+The SIMD path can use the same in-place SiLU and multiply
+operation as decode. Require whole four-lane vectors per row,
+independent private buffers and finite results. A failed
+activation still triggers the existing fallback. The non-SIMD
+path keeps its own fused activation and quantization kernel.
+
+After the change, zero of those 115 batches retried. The counter
+was removed before measuring latency. Use Go 1.27.5 on M2 Pro
+with cgo and `GOEXPERIMENT=simd`. Register CPUQ8K and verify
+that the Qwen3.5 projection context selects it. Compare against
+`b91fb3a58` with 12 logical CPUs and llama.cpp build 10566 with
+eight CPU threads. Follow the [CPU timing protocol](#cpu-timing-protocol)
+with the 2B Q4_K_M file. Repeat the six-process sequence twice.
+The table reports median milliseconds for one greedy output
+over four monitored processes per implementation.
+
+| Input | Parent | Revision | llama.cpp | Speedup over parent |
+| --- | --- | --- | --- | --- |
+| 2 | 27.5 | 28 | 27 | 0.98× |
+| 3 | 38.5 | 37.5 | 34 | 1.03× |
+| 4 | 45 | 38 | 34 | 1.18× |
+| 8 | 70 | 57 | 53.5 | 1.23× |
+| 16 | 123.5 | 97 | 98 | 1.27× |
+| 31 | 227 | 182 | 174.5 | 1.25× |
+| 32 | 237.5 | 179 | 169 | 1.33× |
+| 33 | 289 | 188 | 184.5 | 1.54× |
+| 64 | 477.5 | 324.5 | 349.5 | 1.47× |
+| 128 | 957.5 | 640 | 676 | 1.50× |
+
+All three implementations selected the same token at every length.
+The two-token control took 0.5 ms longer than the parent. GoAI
+had a lower median than llama.cpp at 64 and 128 inputs. Treat the
+1 ms difference at 16 inputs as inconclusive. The median peak
+process footprint across the 2B runs rose from 1.89 to 2.02 GB.
+
+For the 9B Q4_K_M file, run parent, revision, revision and parent.
+At 4, 8, 32 and 64 inputs the mean times in milliseconds changed
+from 192, 324.5, 1277 and 2634 to 85, 157, 530 and 1054. At 64
+inputs both revised runs took 1054 ms and the parent took 2493
+and 2775 ms.
+
+In a separate 9B comparison, run revision, llama.cpp twice
+and revision using the same four input lengths. Use eight CPU
+threads for llama.cpp. Mean milliseconds follow.
+
+| Input | GoAI | llama.cpp |
+| --- | --- | --- |
+| 4 | 87.5 | 124.5 |
+| 8 | 167 | 218.5 |
+| 32 | 529.5 | 780.5 |
+| 64 | 1059.5 | 1548 |
+
+All selected tokens matched. Additional single runs with six,
+ten and twelve llama.cpp threads took 2025, 1770 and 1617 ms
+at 64 inputs. GoAI led these CPU trials on this file. These
+measurements do not cover GPU offload or sustained generation.
+
+Repeat the [score comparison](#verify-exact-results) with the
+CPUQ8K backend registered and selected. All 96 complete score
+vectors matched the parent bit for bit across both checkpoints.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/cpuq8k ./nlp -run 'StrictSIMD|Qwen35' -count=1
+```

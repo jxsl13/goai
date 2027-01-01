@@ -2361,6 +2361,14 @@ Compare complete output and response time in both cases.
      with worker boundaries, and remeasure the smallest useful batch.
      [Two-by-two ARM64 tile](perf-notes-omlx.md#two-by-two-arm64-tile).
 
+233. Count completed batched operations by shape and build tag.
+     A grouped projection can succeed but still be discarded when
+     a later activation lacks a batch implementation. Time the
+     entire attempt including the single-row retry. Compare every
+     activation and final output bit with individual calls before
+     counting avoided retries.
+     [CPUQ8K SIMD batching](perf-notes-omlx.md#cpuq8k-simd-batching).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
