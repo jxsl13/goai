@@ -1971,6 +1971,20 @@ unmeasured axis. Lesson worth the table: on a dispatch-bound decoder the
 *round cost*, not the acceptance rate, decides the win — free-drafting
 schemes (Medusa, prompt-lookup) pay off where a draft *model* does not.
 
+### Watermark detection — vs Transformers
+
+Time to score 512 tokens on one M2 Pro thread:
+
+| Vocabulary | Transformers 5.14.1 | GoAI, default lists | GoAI, hashed lists |
+|---:|---:|---:|---:|
+| 32,000 | 54.1 ms | 17.0 ms | 1.47 µs |
+| 128,256 | 208.9 ms | 67.2 ms | 1.44 µs |
+
+Hashed lists (`nlp.WithWatermarkHashedLists`) test a token directly instead of
+shuffling the vocabulary, so most of the 36,800× and 145,000× ratios is the
+algorithm. The text must have been marked with the same option.
+[Method, ranges and limits](internal/benchcompare/leadership/evidence/m2-watermark-20270101/README.md).
+
 ## 9. File-format loading — GGUF and safetensors
 
 *M2 Pro, macOS 26.5.1, warm page cache, full eager materialization. GoAI at this
