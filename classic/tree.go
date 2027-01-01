@@ -196,6 +196,7 @@ type cartBuilder struct {
 // A random forest built 7 of these per tree and threw them away: initIdx was 32% of the fit's
 // allocated bytes.
 type cartScratch struct {
+	sparseEntries     []cartEntry
 	nodes             forestTree
 	sortBuf           []int
 	radixKeys         []uint64

@@ -90,7 +90,7 @@ func resolveMaxFeatures(m, d int, regression bool) int {
 // Claim each tree together with its bootstrap draws and split seed.
 // Only the draw sequence is serialized. The worker keeps its sample
 // indices until the fit completes and then reuses them for its next tree.
-func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes, d int) *forest {
+func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64, classes, d int) *forest {
 	n, nt := len(x), cfg.nTrees
 	regression := yf != nil
 	cfg.tree.maxFeatures = resolveMaxFeatures(cfg.maxFeatures, d, regression)
@@ -98,14 +98,25 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 	var codes []uint64
 	if regression {
 		codes = regressionCodes(x)
+	} else if csr != nil {
+		n = len(yi)
 	} else {
 		binary = newCartBits(x, classes)
+		if binary == nil && n >= 128 && n <= 1<<26 && d >= 64 && d <= binaryMaxFeatures && nt >= 4 {
+			csr = compressSparseRows(x)
+			if csr != nil {
+				defer releaseCompressedRows(csr)
+			}
+		}
 		if binary != nil && nt >= 4 && cfg.tree.maxFeatures < d {
 			binary.indexSparse(yi, d)
 		}
 	}
 	var ranks *forestRanks
-	if binary == nil && codes == nil {
+	var columns *forestColumns
+	if csr != nil {
+		columns = newForestColumns(*csr)
+	} else if binary == nil && codes == nil {
 		ranks = makeForestRanks(x, nt, cfg.tree.maxFeatures)
 	}
 	trees := make([]forestTree, nt)
@@ -119,6 +130,11 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 			gatherPool.Put(gb)
 		}()
 		gb.sample = grownTo(gb.sample, n)
+		var sparse *sparseForestBuilder
+		if columns != nil {
+			sparse = columns.builder(cfg.tree, yi, classes)
+			defer sparse.release()
+		}
 		for {
 			mu.Lock()
 			if next >= nt {
@@ -133,6 +149,10 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 			seed := rng.next()
 			mu.Unlock()
 
+			if sparse != nil {
+				trees[t] = sparse.build(gb.sample, seed)
+				continue
+			}
 			b := cartBuilder{
 				cfg: cfg.tree, nClasses: classes, regression: regression,
 				binary: binary, ranks: ranks, sample: gb.sample, rng: &lcg{state: nonzero(seed)},
@@ -195,7 +215,7 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 		return err
 	}
 	classes, indices := encodeLabels(y)
-	m.trees = m.cfg.fitTrees(x, indices, nil, len(classes), d)
+	m.trees = m.cfg.fitTrees(x, nil, indices, nil, len(classes), d)
 	m.classes = classes
 	m.nFeature = d
 	m.quick = m.settlesQuickly(x)
@@ -489,7 +509,7 @@ func (m *RandomForestRegressor) Fit(x [][]float64, y []float64) error {
 	if err != nil {
 		return err
 	}
-	m.trees = m.cfg.fitTrees(x, nil, y, 0, d)
+	m.trees = m.cfg.fitTrees(x, nil, nil, y, 0, d)
 	m.nFeature = d
 	return nil
 }

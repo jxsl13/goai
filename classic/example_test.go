@@ -293,3 +293,17 @@ func ExampleDecisionTreeClassifier_FitCSR() {
 	fmt.Println(labels)
 	// Output: [4 7 4 7]
 }
+
+func ExampleRandomForestClassifier_FitCSR() {
+	x := classic.CSR{Cols: 1, RowPtr: []int{0, 0, 0, 0, 1, 2, 3}, ColInd: []int{0, 0, 0}, Values: []float64{2, 3, 4}}
+	m := classic.NewRandomForestClassifier(classic.WithNumTrees(31), classic.WithSeed(17))
+	if err := m.FitCSR(x, []int{-1, -1, -1, 1, 1, 1}); err != nil {
+		panic(err)
+	}
+	labels, err := m.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels)
+	// Output: [-1 -1 -1 1 1 1]
+}

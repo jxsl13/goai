@@ -148,6 +148,27 @@ type cartSparseSplit struct {
 	cut             int
 }
 
+func (b *cartBuilder) sparseBounds(n int, imp float64) (lower, gainPerRow, totalSq float64) {
+	// One child contains no implicit zeros, so it has at most as
+	// many rows as the column has entries. For a split of sizes l,r
+	// Gini gain is l*r/n times the squared distance between the two
+	// class distributions, bounded by 2*min(l,r). Entropy gain is
+	// bounded by split entropy, at most min(l,r)*(1+log(n)).
+	// Leave slack for rounding in the ordered class sums.
+	nf := float64(n)
+	gainPerRow = 2.
+	margin := 0x1p-42 * nf
+	if b.cfg.criterion == Entropy {
+		gainPerRow = 1 + math.Log(nf)
+		margin *= b.clogc[n]
+	}
+	lower = nf*imp - margin
+	for _, v := range b.totCnt {
+		totalSq += float64(v) * float64(v)
+	}
+	return
+}
+
 func (b *cartBuilder) growSparseTree(idx []int, data, tmp []cartEntry, depth int) *cartNode {
 	node := b.newNode()
 	n := len(idx)
@@ -156,24 +177,7 @@ func (b *cartBuilder) growSparseTree(idx []int, data, tmp []cartEntry, depth int
 	if b.stop(n, depth, imp) {
 		return node
 	}
-	// One child contains no implicit zeros, so it has at most as
-	// many rows as the column has entries. For a split of sizes l,r
-	// Gini gain is l*r/n times the squared distance between the two
-	// class distributions, bounded by 2*min(l,r). Entropy gain is
-	// bounded by split entropy, at most min(l,r)*(1+log(n)).
-	// Leave slack for rounding in the ordered class sums.
-	nf := float64(n)
-	gainPerRow := 2.
-	margin := 0x1p-42 * nf
-	if b.cfg.criterion == Entropy {
-		gainPerRow = 1 + math.Log(nf)
-		margin *= b.clogc[n]
-	}
-	lower := nf*imp - margin
-	var totalSq float64
-	for _, v := range b.totCnt {
-		totalSq += float64(v) * float64(v)
-	}
+	lower, gainPerRow, totalSq := b.sparseBounds(n, imp)
 	best := cartSparseSplit{cost: math.Inf(1)}
 	for rest := data; len(rest) > 0; {
 		end := 1
