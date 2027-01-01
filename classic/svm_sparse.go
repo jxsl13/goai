@@ -110,7 +110,14 @@ func (p *svcSparse) column(dst []float64, i int, m *SVC) {
 		p.products(dst, q)
 	}
 	if m.cfg.kernel == SVMKernelRBF {
-		simd.ExpScaledF64(dst, dst, -m.gammaVal)
+		// Match fillColumn's band boundaries. SIMD exponentials and
+		// scalar tails can round differently, changing the SMO trajectory.
+		workers := max(1, svcBandWorkers(len(dst), p.x.Cols, classicBandGrain))
+		chunk := (len(dst) + workers - 1) / workers
+		for lo := 0; lo < len(dst); lo += chunk {
+			band := dst[lo:min(lo+chunk, len(dst))]
+			simd.ExpScaledF64(band, band, -m.gammaVal)
+		}
 	} else {
 		m.transformKernels(dst)
 	}

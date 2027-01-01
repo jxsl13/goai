@@ -66,50 +66,51 @@ for all timings and allocation counts.
 The nine exports matched the baseline byte for byte within each
 build and worker limit for both Go APIs. Exports include solver step
 count, support vectors, dual coefficients, intercept, gamma, scores
-and labels. At one worker the native polyWide fit fell from 74.04
-to 4.71 ms. LinearWide decision scores improved 17.22×. The
+and labels. At one worker the native polyWide fit fell from 76.37
+to 4.77 ms. LinearWide decision scores improved 17.55×. The
 existing linear label shortcut was already faster than evaluating
-all support contributions and changed little. The 256-feature RBF
-dense control fit took about 2% longer at one worker.
+all support contributions and changed little. Linear label time rose by about 3% at twelve workers.
+The sparse RBF exponential pass follows the same worker boundaries
+as dense scoring so vector and scalar tails round identically.
 
 | Case | Build | Workers | Prior fit | New fit | Fit ratio | CSR fit | Score ratio | Label ratio |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| linear | native | 1 | 18.32 | 9.89 | 1.85× | 9.55 | 4.86× | 0.99× |
-| linearWide | native | 1 | 68.96 | 5.34 | 12.92× | 4.13 | 17.22× | 0.99× |
-| poly | native | 1 | 10.92 | 2.16 | 5.06× | 1.90 | 3.19× | 3.22× |
-| polyWide | native | 1 | 74.04 | 4.71 | 15.73× | 3.80 | 10.65× | 10.69× |
-| rbf | native | 1 | 10.61 | 10.83 | 0.98× | 20.34 | 1.00× | 1.00× |
-| rbfWide | native | 1 | 76.09 | 76.99 | 0.99× | 71.24 | 1.00× | 1.00× |
-| rbfLong | native | 1 | 35.16 | 6.34 | 5.55× | 5.98 | 4.60× | 4.65× |
-| odd | native | 1 | 2.66 | 0.88 | 3.01× | 0.78 | 1.91× | 1.93× |
-| dense | native | 1 | 5.82 | 5.84 | 1.00× | 6.09 | 1.00× | 0.98× |
-| linear | native | 12 | 18.08 | 9.87 | 1.83× | 9.53 | 2.93× | 0.98× |
-| linearWide | native | 12 | 40.52 | 5.19 | 7.81× | 4.14 | 9.35× | 0.98× |
-| poly | native | 12 | 10.62 | 2.11 | 5.03× | 1.92 | 2.53× | 2.54× |
-| polyWide | native | 12 | 41.69 | 4.42 | 9.43× | 3.88 | 7.91× | 7.93× |
-| rbf | native | 12 | 10.15 | 10.13 | 1.00× | 20.32 | 1.00× | 1.00× |
-| rbfWide | native | 12 | 42.87 | 42.62 | 1.01× | 36.23 | 1.00× | 1.00× |
-| rbfLong | native | 12 | 24.52 | 6.31 | 3.88× | 5.99 | 4.50× | 4.47× |
-| odd | native | 12 | 2.70 | 0.89 | 3.04× | 0.80 | 1.63× | 1.61× |
-| dense | native | 12 | 5.89 | 5.88 | 1.00× | 5.96 | 1.00× | 0.99× |
-| linear | purego | 1 | 34.79 | 11.93 | 2.92× | 11.54 | 26.43× | 1.00× |
-| linearWide | purego | 1 | 181.40 | 6.68 | 27.15× | 5.15 | 96.02× | 1.00× |
-| poly | purego | 1 | 27.21 | 2.50 | 10.90× | 2.16 | 15.46× | 15.45× |
-| polyWide | purego | 1 | 197.51 | 5.57 | 35.49× | 4.36 | 59.00× | 59.46× |
-| rbf | purego | 1 | 28.18 | 28.15 | 1.00× | 20.60 | 1.00× | 1.00× |
-| rbfWide | purego | 1 | 209.86 | 210.77 | 1.00× | 72.06 | 1.00× | 1.00× |
-| rbfLong | purego | 1 | 97.81 | 6.66 | 14.69× | 6.07 | 16.05× | 16.08× |
-| odd | purego | 1 | 5.92 | 1.01 | 5.84× | 0.88 | 7.36× | 7.35× |
-| dense | purego | 1 | 9.66 | 9.67 | 1.00× | 9.69 | 1.01× | 1.00× |
-| linear | purego | 12 | 26.09 | 11.88 | 2.20× | 11.55 | 11.00× | 0.99× |
-| linearWide | purego | 12 | 59.77 | 6.14 | 9.73× | 5.11 | 44.42× | 1.01× |
-| poly | purego | 12 | 17.51 | 2.39 | 7.34× | 2.15 | 8.86× | 9.06× |
-| polyWide | purego | 12 | 62.69 | 5.05 | 12.41× | 4.34 | 36.64× | 36.49× |
-| rbf | purego | 12 | 17.69 | 17.66 | 1.00× | 21.14 | 1.00× | 1.00× |
-| rbfWide | purego | 12 | 64.43 | 64.20 | 1.00× | 37.38 | 1.00× | 1.00× |
-| rbfLong | purego | 12 | 30.62 | 6.53 | 4.69× | 6.26 | 13.35× | 13.18× |
-| odd | purego | 12 | 5.17 | 0.99 | 5.22× | 0.88 | 4.31× | 4.26× |
-| dense | purego | 12 | 9.85 | 9.79 | 1.01× | 9.80 | 1.00× | 1.00× |
+| linear | native | 1 | 18.51 | 10.13 | 1.83× | 9.80 | 4.93× | 0.99× |
+| linearWide | native | 1 | 70.44 | 5.45 | 12.91× | 4.25 | 17.55× | 1.00× |
+| poly | native | 1 | 11.26 | 2.21 | 5.10× | 1.95 | 3.23× | 3.24× |
+| polyWide | native | 1 | 76.37 | 4.77 | 16.00× | 3.93 | 10.73× | 10.80× |
+| rbf | native | 1 | 10.93 | 10.90 | 1.00× | 20.45 | 1.00× | 1.00× |
+| rbfWide | native | 1 | 78.27 | 77.98 | 1.00× | 70.72 | 1.00× | 1.00× |
+| rbfLong | native | 1 | 36.18 | 6.59 | 5.49× | 5.97 | 4.74× | 4.77× |
+| odd | native | 1 | 2.74 | 0.91 | 3.02× | 0.80 | 1.94× | 1.95× |
+| dense | native | 1 | 5.99 | 6.00 | 1.00× | 6.06 | 1.00× | 0.98× |
+| linear | native | 12 | 18.18 | 10.02 | 1.82× | 9.80 | 2.95× | 0.97× |
+| linearWide | native | 12 | 41.20 | 5.25 | 7.85× | 4.22 | 9.49× | 0.98× |
+| poly | native | 12 | 10.58 | 2.14 | 4.94× | 1.94 | 2.56× | 2.56× |
+| polyWide | native | 12 | 42.17 | 4.53 | 9.31× | 3.91 | 7.69× | 7.74× |
+| rbf | native | 12 | 10.30 | 10.29 | 1.00× | 20.76 | 1.00× | 1.00× |
+| rbfWide | native | 12 | 43.09 | 43.27 | 1.00× | 36.05 | 1.00× | 1.00× |
+| rbfLong | native | 12 | 24.54 | 6.61 | 3.72× | 6.18 | 4.46× | 4.43× |
+| odd | native | 12 | 2.74 | 0.91 | 3.00× | 0.81 | 1.64× | 1.62× |
+| dense | native | 12 | 6.04 | 6.04 | 1.00× | 6.08 | 1.00× | 0.98× |
+| linear | purego | 1 | 34.76 | 11.92 | 2.91× | 11.56 | 26.37× | 1.00× |
+| linearWide | purego | 1 | 186.54 | 6.64 | 28.08× | 5.16 | 95.89× | 1.02× |
+| poly | purego | 1 | 27.70 | 2.50 | 11.09× | 2.16 | 15.46× | 15.50× |
+| polyWide | purego | 1 | 202.85 | 5.53 | 36.71× | 4.36 | 58.80× | 59.99× |
+| rbf | purego | 1 | 28.20 | 28.22 | 1.00× | 21.00 | 1.00× | 1.00× |
+| rbfWide | purego | 1 | 210.38 | 210.57 | 1.00× | 73.05 | 1.00× | 1.00× |
+| rbfLong | purego | 1 | 97.92 | 6.95 | 14.10× | 6.22 | 15.68× | 15.65× |
+| odd | purego | 1 | 5.90 | 1.01 | 5.82× | 0.88 | 7.37× | 7.36× |
+| dense | purego | 1 | 9.67 | 9.64 | 1.00× | 9.71 | 1.00× | 1.00× |
+| linear | purego | 12 | 26.37 | 11.89 | 2.22× | 11.54 | 10.96× | 1.00× |
+| linearWide | purego | 12 | 61.29 | 6.17 | 9.93× | 5.14 | 44.15× | 1.01× |
+| poly | purego | 12 | 17.73 | 2.41 | 7.37× | 2.15 | 8.82× | 8.99× |
+| polyWide | purego | 12 | 64.12 | 5.01 | 12.80× | 4.36 | 35.54× | 35.71× |
+| rbf | purego | 12 | 17.77 | 17.64 | 1.01× | 20.98 | 1.00× | 1.00× |
+| rbfWide | purego | 12 | 65.86 | 66.03 | 1.00× | 36.95 | 1.00× | 1.00× |
+| rbfLong | purego | 12 | 31.71 | 6.76 | 4.69× | 6.30 | 13.13× | 12.98× |
+| odd | purego | 12 | 5.19 | 1.01 | 5.15× | 0.88 | 4.33× | 4.32× |
+| dense | purego | 12 | 9.83 | 9.81 | 1.00× | 9.81 | 1.00× | 1.00× |
 
 ## External comparison
 
@@ -136,24 +137,24 @@ worker, including the fully populated control.
 
 | Case | Workers | GoAI CSR | sklearn CSR | Ratio | Different labels |
 |---|---:|---:|---:|---:|---:|
-| dense | 1 | 6.05 | 28.68 | 4.74× | 0 |
-| linear | 1 | 9.79 | 10.57 | 1.08× | 0 |
-| linearWide | 1 | 4.24 | 32.02 | 7.56× | 0 |
-| odd | 1 | 0.79 | 3.50 | 4.41× | 0 |
-| poly | 1 | 1.94 | 11.04 | 5.68× | 0 |
-| polyWide | 1 | 3.88 | 33.67 | 8.67× | 0 |
-| rbf | 1 | 20.89 | 11.91 | 0.57× | 0 |
-| rbfLong | 1 | 6.14 | 3.95 | 0.64× | 0 |
-| rbfWide | 1 | 73.22 | 35.48 | 0.48× | 0 |
-| dense | 12 | 6.08 | 28.61 | 4.71× | 0 |
-| linear | 12 | 9.78 | 10.54 | 1.08× | 0 |
-| linearWide | 12 | 4.22 | 32.75 | 7.76× | 0 |
-| odd | 12 | 0.80 | 3.49 | 4.36× | 0 |
-| poly | 12 | 1.93 | 10.98 | 5.70× | 0 |
-| polyWide | 12 | 3.88 | 34.65 | 8.94× | 0 |
-| rbf | 12 | 20.80 | 11.86 | 0.57× | 0 |
-| rbfLong | 12 | 6.13 | 3.95 | 0.64× | 0 |
-| rbfWide | 12 | 35.99 | 36.41 | 1.01× | 0 |
+| dense | 1 | 6.06 | 28.70 | 4.74× | 0 |
+| linear | 1 | 9.80 | 10.63 | 1.09× | 0 |
+| linearWide | 1 | 4.25 | 32.93 | 7.75× | 0 |
+| odd | 1 | 0.80 | 3.47 | 4.33× | 0 |
+| poly | 1 | 1.94 | 11.11 | 5.72× | 0 |
+| polyWide | 1 | 3.89 | 34.50 | 8.87× | 0 |
+| rbf | 1 | 20.77 | 11.96 | 0.58× | 0 |
+| rbfLong | 1 | 6.13 | 3.95 | 0.64× | 0 |
+| rbfWide | 1 | 72.28 | 36.55 | 0.51× | 0 |
+| dense | 12 | 6.08 | 28.69 | 4.72× | 0 |
+| linear | 12 | 9.79 | 10.61 | 1.08× | 0 |
+| linearWide | 12 | 4.23 | 32.99 | 7.80× | 0 |
+| odd | 12 | 0.80 | 3.49 | 4.38× | 0 |
+| poly | 12 | 1.94 | 11.13 | 5.74× | 0 |
+| polyWide | 12 | 3.89 | 34.60 | 8.91× | 0 |
+| rbf | 12 | 20.80 | 11.91 | 0.57× | 0 |
+| rbfLong | 12 | 6.18 | 3.97 | 0.64× | 0 |
+| rbfWide | 12 | 36.07 | 36.61 | 1.01× | 0 |
 
 ## Reproduction
 

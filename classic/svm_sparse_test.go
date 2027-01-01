@@ -118,3 +118,25 @@ func TestSVCCSRWideAndInvalid(t *testing.T) {
 		t.Fatal("accepted invalid query")
 	}
 }
+
+func TestSVCCSRColumnTails(t *testing.T) {
+	for _, n := range []int{257, 283, 514} {
+		tc := sparseSVCFixture{"tails", SVMKernelRBF, n, 131, 7}
+		x, _, _, _ := tc.data()
+		compressed := olsCSR(x)
+		a, b := tc.model(), tc.model()
+		a.nFeat, b.nFeat = tc.d, tc.d
+		a.gammaVal, b.gammaVal = .25, .25
+		dense := newKernelCache(a, x, n)
+		sparse := kernelCacheFor(b, nil, &compressed, n, tc.d)
+		for _, i := range []int{0, 17, n - 1} {
+			if !slices.Equal(dense.column(i), sparse.column(i)) {
+				t.Fatalf("n=%d column=%d changed across layouts", n, i)
+			}
+		}
+		for _, cache := range []*kernelCache{dense, sparse} {
+			cache.releasePanels()
+			cache.storage.release()
+		}
+	}
+}
