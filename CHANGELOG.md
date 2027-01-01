@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated FP32 AdamW on ARM64 for embedding gradients with untouched rows. A 32,768 × 256 table with 128 active rows fell from 1.36 to 0.58 ms on eight M2 Pro workers. [Embedding AdamW measurements](docs/benchmarking.md#embedding-adamw-on-apple-m2-pro-2027-01-01)
+
 - Reduced temporary allocation during wide-vocabulary GPT training on supported M2 processors. On eight M2 Pro workers the pure Go step fell from 33.73 to 29.42 ms and from 36.39 to 1.01 MB allocated. [Wide vocabulary measurements](docs/benchmarking.md#wide-vocabulary-training-on-apple-m2-pro-2027-01-01)
 
 - Accelerated FP32 AdamW updates on ARM64 and removed worker allocations for small tensors. Updating 64 vectors of length 512 fell from 65 allocations to zero. [FP32 AdamW and GPT measurements](docs/benchmarking.md#fp32-adamw-and-gpt-training-on-apple-m2-pro-2027-01-01)

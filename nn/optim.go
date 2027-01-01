@@ -341,8 +341,9 @@ type AdamF32 struct {
 	Eps         float64 // positive denominator floor outside the square root
 	WeightDecay float64 // non-negative decoupled AdamW decay coefficient
 
-	m, v [][]float32
-	t    int
+	m, v   [][]float32
+	active [][]bool // blocks that have needed a full moment update
+	t      int
 }
 
 // NewAdamF32 builds an F32-state Adam optimizer with canonical Adam defaults.
@@ -353,6 +354,12 @@ func NewAdamF32(params []*tensor.Tensor, lr float64) *AdamF32 {
 	for i, p := range params {
 		a.m[i] = make([]float32, p.Numel())
 		a.v[i] = make([]float32, p.Numel())
+		if runtime.GOARCH == "arm64" && p.Ndim() == 2 && p.Numel() >= 1<<18 {
+			if a.active == nil {
+				a.active = make([][]bool, len(params))
+			}
+			a.active[i] = make([]bool, 1+(p.Numel()-1)/adamBlock)
+		}
 	}
 	return a
 }
@@ -399,7 +406,17 @@ func (a *AdamF32) Step(grad GradFn) error {
 		m, v := a.m[pi], a.v[pi]
 		// A wrapped gradient can overlap a weight even with distinct
 		// storage objects. Preserve scalar order for shifted views.
-		if strided.OverlapF32(pf, gf) {
+		overlap := strided.OverlapF32(pf, gf)
+		if a.active != nil && a.active[pi] != nil {
+			active := a.active[pi]
+			if !overlap && len(gf) == len(m) && adamSparseCandidate(gf, active, &rates) {
+				adamSparseStep(pf, gf, m, v, active, rates)
+				continue
+			}
+			// Once a dense update runs the zero-moment proof is lost.
+			a.active[pi] = nil
+		}
+		if overlap {
 			adamF32Range(pf, gf, m, v, &rates, false)
 		} else if len(gf) < parStepMinElems || runtime.GOMAXPROCS(0) == 1 {
 			adamF32Range(pf, gf, m, v, &rates, true)
