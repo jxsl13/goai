@@ -11,7 +11,7 @@ import (
 // (Ω += ω/((Δθ)²+ξ), advance the anchor) over a critic-sized MLP (~131k params). The
 // omega/bigOmega math already runs on flat []float64 masters; the typed contiguous fast
 // path removes the remaining per-element AtF64(Unravel) read of each parameter. NewSI in
-// setup also exercises the typed snapshot() path (3 full-parameter copies).
+// setup also exercises the typed snapshot() path (2 full-parameter copies).
 func BenchmarkSIConsolidate(b *testing.B) {
 	shapes := []tensor.Shape{{256, 256}, {256, 256}, {256, 1}}
 	params := make([]*tensor.Tensor, len(shapes))

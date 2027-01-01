@@ -1,0 +1,33 @@
+#include "textflag.h"
+
+// Match the scalar ARM64 fused multiply-subtract. Each lane uses the
+// previous snapshot before replacing it with the current parameter.
+#define LOAD32 \
+ VLD1.P 32(R0), [V16.S4,V17.S4]; VLD1.P 32(R1), [V18.S4,V19.S4]; \
+ VFCVTL V16.S2,V0.D2; VFCVTL2 V16.S4,V1.D2; \
+ VFCVTL V17.S2,V2.D2; VFCVTL2 V17.S4,V3.D2; \
+ VFCVTL V18.S2,V4.D2; VFCVTL2 V18.S4,V5.D2; \
+ VFCVTL V19.S2,V6.D2; VFCVTL2 V19.S4,V7.D2
+#define LOAD64 \
+ VLD1.P 64(R0), [V0.D2,V1.D2,V2.D2,V3.D2]; \
+ VLD1.P 64(R1), [V4.D2,V5.D2,V6.D2,V7.D2]
+#define SI(LOAD) \
+ MOVD p+0(FP),R0; MOVD grad+8(FP),R1; MOVD omega+16(FP),R2; \
+ MOVD prev+24(FP),R3; MOVD count+32(FP),R4; \
+ loop: \
+ LOAD; \
+ VLD1 (R3),[V8.D2,V9.D2,V10.D2,V11.D2]; \
+ VLD1 (R2),[V12.D2,V13.D2,V14.D2,V15.D2]; \
+ VFSUB V8.D2,V0.D2,V8.D2; VFSUB V9.D2,V1.D2,V9.D2; \
+ VFSUB V10.D2,V2.D2,V10.D2; VFSUB V11.D2,V3.D2,V11.D2; \
+ VST1.P [V0.D2,V1.D2,V2.D2,V3.D2],64(R3); \
+ VFMLS V4.D2,V8.D2,V12.D2; VFMLS V5.D2,V9.D2,V13.D2; \
+ VFMLS V6.D2,V10.D2,V14.D2; VFMLS V7.D2,V11.D2,V15.D2; \
+ VST1.P [V12.D2,V13.D2,V14.D2,V15.D2],64(R2); \
+ SUBS $8,R4,R4; BNE loop; RET
+
+TEXT ·siF32NEON(SB), NOSPLIT, $0-40
+ SI(LOAD32)
+
+TEXT ·siF64NEON(SB), NOSPLIT, $0-40
+ SI(LOAD64)
