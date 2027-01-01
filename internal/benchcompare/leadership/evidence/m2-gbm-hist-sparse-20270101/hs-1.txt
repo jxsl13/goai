@@ -1,0 +1,120 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseHistogram/narrow/reg                   12          11618663 ns/op         1790985 B/op        292 allocs/op
+BenchmarkSparseHistogram/narrow/cls                   10          12739371 ns/op         1823633 B/op        291 allocs/op
+BenchmarkSparseHistogram/topics/reg                    3          45494139 ns/op         6121288 B/op        484 allocs/op
+BenchmarkSparseHistogram/topics/cls                    3          46528264 ns/op         6153842 B/op        481 allocs/op
+BenchmarkSparseHistogram/wide/reg                      2          98269084 ns/op        19037000 B/op       1252 allocs/op
+BenchmarkSparseHistogram/wide/cls                      2          99008167 ns/op        19052400 B/op       1233 allocs/op
+BenchmarkSparseHistogram/quantized/reg                 5          24084667 ns/op         5964376 B/op        676 allocs/op
+BenchmarkSparseHistogram/quantized/cls                 5          24195775 ns/op         5976417 B/op        587 allocs/op
+BenchmarkSparseHistogram/sample/reg                    8          17376896 ns/op         3727496 B/op        420 allocs/op
+BenchmarkSparseHistogram/sample/cls                    7          17789405 ns/op         3743379 B/op        411 allocs/op
+BenchmarkSparseHistogram/flags/reg                    28           4890835 ns/op         1181816 B/op        485 allocs/op
+BenchmarkSparseHistogram/flags/cls                    26           5360684 ns/op         1198176 B/op        486 allocs/op
+BenchmarkSparseHistogram/control/reg                  31           4546396 ns/op         1152009 B/op        292 allocs/op
+BenchmarkSparseHistogram/control/cls                  30           4770617 ns/op         1160368 B/op        297 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseHistogram/narrow/reg                   38           3540463 ns/op         1588817 B/op        256 allocs/op
+BenchmarkSparseHistogram/narrow/cls                   30           4697794 ns/op         1588229 B/op        249 allocs/op
+BenchmarkSparseHistogram/topics/reg                   27           5044133 ns/op         2136798 B/op        256 allocs/op
+BenchmarkSparseHistogram/topics/cls                   21           6361534 ns/op         2125093 B/op        246 allocs/op
+BenchmarkSparseHistogram/wide/reg                     42           3328562 ns/op         1093623 B/op        257 allocs/op
+BenchmarkSparseHistogram/wide/cls                     36           3889605 ns/op         1092336 B/op        230 allocs/op
+BenchmarkSparseHistogram/quantized/reg                46           3116538 ns/op         1051210 B/op        460 allocs/op
+BenchmarkSparseHistogram/quantized/cls                31           4633184 ns/op         1051141 B/op        359 allocs/op
+BenchmarkSparseHistogram/sample/reg                   54           2633296 ns/op          989615 B/op        254 allocs/op
+BenchmarkSparseHistogram/sample/cls                   43           3292465 ns/op         1002693 B/op        240 allocs/op
+BenchmarkSparseHistogram/flags/reg                    28           4911174 ns/op         1181816 B/op        485 allocs/op
+BenchmarkSparseHistogram/flags/cls                    26           5373104 ns/op         1198176 B/op        486 allocs/op
+BenchmarkSparseHistogram/control/reg                  31           4556681 ns/op         1152008 B/op        292 allocs/op
+BenchmarkSparseHistogram/control/cls                  28           4774222 ns/op         1160368 B/op        297 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseHistogram/narrow/reg                   39           3478878 ns/op         1588367 B/op        256 allocs/op
+BenchmarkSparseHistogram/narrow/cls                   31           4614633 ns/op         1588226 B/op        249 allocs/op
+BenchmarkSparseHistogram/topics/reg                   28           5027560 ns/op         2135755 B/op        257 allocs/op
+BenchmarkSparseHistogram/topics/cls                   22           6093958 ns/op         2125090 B/op        246 allocs/op
+BenchmarkSparseHistogram/wide/reg                     44           3175315 ns/op         1093229 B/op        257 allocs/op
+BenchmarkSparseHistogram/wide/cls                     38           3749454 ns/op         1092335 B/op        230 allocs/op
+BenchmarkSparseHistogram/quantized/reg                48           3019997 ns/op         1051209 B/op        460 allocs/op
+BenchmarkSparseHistogram/quantized/cls                30           4745892 ns/op         1051142 B/op        359 allocs/op
+BenchmarkSparseHistogram/sample/reg                   54           2771018 ns/op          989615 B/op        254 allocs/op
+BenchmarkSparseHistogram/sample/cls                   40           3469939 ns/op         1002697 B/op        240 allocs/op
+BenchmarkSparseHistogram/flags/reg                    26           5480651 ns/op         1181816 B/op        485 allocs/op
+BenchmarkSparseHistogram/flags/cls                    22           5773369 ns/op         1198176 B/op        486 allocs/op
+BenchmarkSparseHistogram/control/reg                  30           4826819 ns/op         1152008 B/op        292 allocs/op
+BenchmarkSparseHistogram/control/cls                  28           5285065 ns/op         1160368 B/op        297 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseHistogram/narrow/reg                   10          13444450 ns/op         1790985 B/op        292 allocs/op
+BenchmarkSparseHistogram/narrow/cls                    8          16292302 ns/op         1823634 B/op        291 allocs/op
+BenchmarkSparseHistogram/topics/reg                    3          52013625 ns/op         6121288 B/op        484 allocs/op
+BenchmarkSparseHistogram/topics/cls                    3          49327583 ns/op         6153842 B/op        481 allocs/op
+BenchmarkSparseHistogram/wide/reg                      2         104580834 ns/op        19037000 B/op       1252 allocs/op
+BenchmarkSparseHistogram/wide/cls                      2         104469230 ns/op        19052400 B/op       1233 allocs/op
+BenchmarkSparseHistogram/quantized/reg                 5          25021775 ns/op         5964376 B/op        676 allocs/op
+BenchmarkSparseHistogram/quantized/cls                 5          25143083 ns/op         5976417 B/op        587 allocs/op
+BenchmarkSparseHistogram/sample/reg                    7          17907048 ns/op         3727496 B/op        420 allocs/op
+BenchmarkSparseHistogram/sample/cls                    7          18386720 ns/op         3743377 B/op        411 allocs/op
+BenchmarkSparseHistogram/flags/reg                    26           5157864 ns/op         1181816 B/op        485 allocs/op
+BenchmarkSparseHistogram/flags/cls                    25           6184037 ns/op         1198176 B/op        486 allocs/op
+BenchmarkSparseHistogram/control/reg                  30           7020549 ns/op         1152009 B/op        292 allocs/op
+BenchmarkSparseHistogram/control/cls                  28           6724565 ns/op         1160369 B/op        297 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseHistogram/narrow/reg                   10          12069938 ns/op         1790985 B/op        292 allocs/op
+BenchmarkSparseHistogram/narrow/cls                   10          13181021 ns/op         1823633 B/op        291 allocs/op
+BenchmarkSparseHistogram/topics/reg                    3          48469472 ns/op         6121288 B/op        484 allocs/op
+BenchmarkSparseHistogram/topics/cls                    3          48717806 ns/op         6153842 B/op        481 allocs/op
+BenchmarkSparseHistogram/wide/reg                      2          97584312 ns/op        19037000 B/op       1252 allocs/op
+BenchmarkSparseHistogram/wide/cls                      2          98279416 ns/op        19052400 B/op       1233 allocs/op
+BenchmarkSparseHistogram/quantized/reg                 5          24518733 ns/op         5964376 B/op        676 allocs/op
+BenchmarkSparseHistogram/quantized/cls                 5          24374442 ns/op         5976417 B/op        587 allocs/op
+BenchmarkSparseHistogram/sample/reg                    8          17080766 ns/op         3727496 B/op        420 allocs/op
+BenchmarkSparseHistogram/sample/cls                    7          17674286 ns/op         3743379 B/op        411 allocs/op
+BenchmarkSparseHistogram/flags/reg                    28           4939248 ns/op         1181816 B/op        485 allocs/op
+BenchmarkSparseHistogram/flags/cls                    26           5377223 ns/op         1198176 B/op        486 allocs/op
+BenchmarkSparseHistogram/control/reg                  31           4561431 ns/op         1152008 B/op        292 allocs/op
+BenchmarkSparseHistogram/control/cls                  30           4767065 ns/op         1160368 B/op        297 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseHistogram/narrow/reg                   38           3531612 ns/op         1588810 B/op        256 allocs/op
+BenchmarkSparseHistogram/narrow/cls                   30           4691740 ns/op         1588229 B/op        249 allocs/op
+BenchmarkSparseHistogram/topics/reg                   27           5038914 ns/op         2136798 B/op        256 allocs/op
+BenchmarkSparseHistogram/topics/cls                   21           6404903 ns/op         2125093 B/op        246 allocs/op
+BenchmarkSparseHistogram/wide/reg                     42           3343964 ns/op         1093623 B/op        257 allocs/op
+BenchmarkSparseHistogram/wide/cls                     36           3907764 ns/op         1092336 B/op        230 allocs/op
+BenchmarkSparseHistogram/quantized/reg                46           3107746 ns/op         1051211 B/op        460 allocs/op
+BenchmarkSparseHistogram/quantized/cls                30           4680158 ns/op         1051133 B/op        359 allocs/op
+BenchmarkSparseHistogram/sample/reg                   54           2659927 ns/op          996330 B/op        254 allocs/op
+BenchmarkSparseHistogram/sample/cls                   43           3323883 ns/op         1002693 B/op        240 allocs/op
+BenchmarkSparseHistogram/flags/reg                    28           4868103 ns/op         1181816 B/op        485 allocs/op
+BenchmarkSparseHistogram/flags/cls                    26           5428333 ns/op         1198176 B/op        486 allocs/op
+BenchmarkSparseHistogram/control/reg                  31           4552179 ns/op         1152008 B/op        292 allocs/op
+BenchmarkSparseHistogram/control/cls                  30           4770917 ns/op         1160369 B/op        297 allocs/op
+PASS

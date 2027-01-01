@@ -1,4 +1,4 @@
-"""Compare exact boosting on zero-heavy features with independent tree libraries."""
+"""Compare exact or histogram boosting on zero-heavy features with independent tree libraries."""
 import argparse
 import csv
 import filecmp
@@ -24,6 +24,13 @@ def build(lib, classification, depth, rounds, fraction, workers):
     suffix = "Classifier" if classification else "Regressor"
     params = dict(n_estimators=rounds, max_depth=depth, learning_rate=.1,
                   subsample=fraction, random_state=17)
+    if lib == "sklearn_hist":
+        return getattr(ensemble, "HistGradientBoosting" + suffix)(
+            max_depth=depth, max_iter=rounds, learning_rate=.1, random_state=17,
+            max_leaf_nodes=2**depth, min_samples_leaf=1, max_bins=255, early_stopping=False)
+    if lib == "xgboost_hist":
+        return getattr(xgboost, "XGB" + suffix)(
+            **params, n_jobs=workers, tree_method="hist", max_bin=255)
     if lib.startswith("sklearn"):
         return getattr(ensemble, "GradientBoosting" + suffix)(**params)
     if lib == "xgboost":
@@ -34,11 +41,12 @@ def build(lib, classification, depth, rounds, fraction, workers):
 
 
 def compare(args, directory):
+    suite = "SparseHistogram" if args.histogram else "SparseBoost"
     env = dict(os.environ, GOMAXPROCS=str(args.workers))
     for phase, binary in (("old", args.base), ("new", args.binary)):
         folder = directory / phase
         folder.mkdir()
-        subprocess.run([binary, "-test.run=^TestExportSparseBoost$"],
+        subprocess.run([binary, f"-test.run=^TestExport{suite}$"],
                        env=dict(env, GOAI_BOOST_SPARSE=str(folder)),
                        stdout=subprocess.DEVNULL, check=True)
     paths = sorted((directory / "new").glob("*.bin"))
@@ -46,15 +54,17 @@ def compare(args, directory):
         if not filecmp.cmp(directory / "old" / path.name, path, shallow=False):
             raise ValueError(f"changed trees, losses or predictions on {path.stem}")
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkSparseBoost$",
+        [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{suite}$",
          "-test.benchtime=120ms", f"-test.count={args.samples}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkSparseBoost/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^Benchmark{suite}/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     libs = ["sklearn", "sklearn_csc", "xgboost", "lightgbm"]
+    if args.histogram:
+        libs = ["sklearn_hist", "sklearn_csc", "xgboost_hist", "lightgbm"]
     fields = [f"{lib}_{field}" for lib in libs for field in ("ns", "score")]
     writer.writerow(["case", "operation", "n", "d", "depth", "rounds", "fraction",
                      "workers", "go_ns", "go_score", *fields])
@@ -78,6 +88,10 @@ def compare(args, directory):
                 row = [path.stem, op, n, d, depth, rounds, fraction, args.workers,
                        median(samples), score(target, pred >= .5 if cls else pred)]
                 for lib in libs:
+                    if lib == "sklearn_hist" and fraction != 1:
+                        # HistGradientBoosting has no corresponding row subsample setting.
+                        row.extend(["", ""])
+                        continue
                     train = sparse if lib == "sklearn_csc" else x
                     runs = []
                     for _ in range(args.samples + 1):
@@ -94,6 +108,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
     parser.add_argument("binary")
+    parser.add_argument("--histogram", action="store_true")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()

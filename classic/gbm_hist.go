@@ -522,6 +522,15 @@ func (b *gbmBuilder) grow(y []float64, idx []int) *gbmTree { b.y = y; return b.f
 // newGBMGrower builds the histogram grower when cfg enables it, else the exact one.
 func newGBMGrower(c gbmConfig, x [][]float64, n, d int) gbmGrower {
 	if c.histBins > 0 {
+		if n >= histRadixCutoff && n <= 1<<24 && d >= 64 && d <= binaryMaxFeatures &&
+			c.histBins >= 32 && c.histBins <= 1024 && n <= math.MaxInt/max(d, c.histBins) &&
+			c.maxDepth <= 8 && probeHistogramValues(x) {
+			if csr := compressSparseRows(x); csr != nil {
+				b := newSparseHistogram(c, x, *csr)
+				releaseCompressedRows(csr)
+				return b
+			}
+		}
 		b := newHistBuilder(x, n, d, c.maxDepth, c.minSamplesLeaf, c.histBins)
 		b.newton = c.newton
 		return b
