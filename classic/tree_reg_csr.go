@@ -108,18 +108,7 @@ func (b *cartBuilder) buildSparseRegression(x CSR) *cartNode {
 	if n < treeRadixCutoff {
 		r.tiny = &x
 	} else if b.x == nil {
-		for i := range n {
-			q := x.row(i)
-			for h, v := range q.vals {
-				if v == 0 && math.Signbit(v) {
-					if r.negative == nil {
-						r.negative = make(map[uint32][]int)
-					}
-					f := uint32(q.cols[h])
-					r.negative[f] = append(r.negative[f], i)
-				}
-			}
-		}
+		r.negative = csrNegativeZeros(x)
 	}
 	return r.grow(allIndices(n), data, 0)
 }
@@ -379,4 +368,39 @@ func (r *sparseRegressionTree) exactSplit(order, col []cartEntry, best *cartSpar
 			*best = cartSparseSplit{cost, thr, col, p}
 		}
 	}
+}
+
+func csrNegativeZeros(x CSR) map[uint32][]int {
+	// Keep signed zeros in contiguous storage even for quantized
+	// features with many explicit zeros. Ordinary CSR needs no table.
+	var counts map[uint32]int
+	total := 0
+	for h, v := range x.Values {
+		if v == 0 && math.Signbit(v) {
+			if counts == nil {
+				counts = make(map[uint32]int)
+			}
+			counts[uint32(x.ColInd[h])]++
+			total++
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	negative := make(map[uint32][]int, len(counts))
+	ids := make([]int, total)
+	for f, n := range counts {
+		negative[f] = ids[:0:n]
+		ids = ids[n:]
+	}
+	for i := range len(x.RowPtr) - 1 {
+		q := x.row(i)
+		for h, v := range q.vals {
+			if v == 0 && math.Signbit(v) {
+				f := uint32(q.cols[h])
+				negative[f] = append(negative[f], i)
+			}
+		}
+	}
+	return negative
 }
