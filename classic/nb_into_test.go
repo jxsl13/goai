@@ -3,6 +3,7 @@ package classic
 import (
 	"math"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -140,5 +141,33 @@ func TestNBHalfSafeLimits(t *testing.T) {
 		}
 		q[1][0] = v
 		checkNBInto(t, m, q)
+	}
+}
+
+// Exercise overlapping calls on the same fitted parameters, both
+// packing buffer sizes, odd feature tails and incomplete row groups.
+func TestGaussianNBConcurrentTiles(t *testing.T) {
+	for _, d := range []int{9, 127, 128, 129, 257} {
+		tc := nbCase{"shared", 131, d, 25, 547}
+		x, y, q := tc.data()
+		m := NewGaussianNB()
+		if err := m.Fit(x, y); err != nil {
+			t.Fatal(err)
+		}
+		expected := make([]float64, 0, len(q)*tc.k)
+		for _, row := range q {
+			expected = append(expected, m.jointRow(row)...)
+		}
+		var wg sync.WaitGroup
+		for j := range 5 {
+			wg.Go(func() {
+				query := q[j:]
+				out := make([]float64, len(query)*tc.k)
+				if err := m.JointLogLikelihoodInto(out, query); err != nil || !slices.Equal(out, expected[j*tc.k:]) {
+					t.Errorf("d=%d offset=%d score mismatch, err=%v", d, j, err)
+				}
+			})
+		}
+		wg.Wait()
 	}
 }

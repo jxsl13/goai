@@ -1,0 +1,234 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBInto/single/labels-12         	12838658	        11.18 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/joint-12          	10414344	        13.82 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/proba-12          	 4221769	        34.10 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/labels-12          	  109047	      1381 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/joint-12           	  118768	      1250 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/proba-12           	   37761	      3835 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/binary/labels-12         	    5792	     24624 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/binary/joint-12          	    5418	     24604 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/binary/proba-12          	    3772	     37611 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/three/labels-12          	    4287	     35130 ns/op	     185 B/op	       4 allocs/op
+BenchmarkNBInto/three/joint-12           	    4072	     34955 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/three/proba-12           	    2618	     54612 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/labels-12            	    6248	     21770 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/joint-12             	    6213	     22230 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/proba-12             	    5240	     27480 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/labels-12           	    3787	     37585 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/joint-12            	    3752	     37349 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/proba-12            	    2835	     48061 ns/op	     185 B/op	       4 allocs/op
+BenchmarkNBInto/medium/labels-12         	    2145	     61226 ns/op	     188 B/op	       4 allocs/op
+BenchmarkNBInto/medium/joint-12          	    2349	     61308 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/medium/proba-12          	    1854	     74753 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/labels-12          	     945	    147975 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/joint-12           	     962	    148445 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/proba-12           	     766	    189553 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/labels-12           	    2070	     69053 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/joint-12            	    2114	     67350 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/proba-12            	    1348	    105838 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/labels-12           	    1128	    116397 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/joint-12            	    1339	    105929 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/proba-12            	    1162	    121107 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/labels-12         	     505	    284729 ns/op	    3302 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/joint-12          	     489	    289451 ns/op	     187 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/proba-12          	     492	    291319 ns/op	     187 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBInto/single/labels-12         	12831937	        11.18 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/joint-12          	10421408	        13.82 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/proba-12          	 4222646	        34.07 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/labels-12          	  137576	      1044 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/joint-12           	  154752	       928.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/proba-12           	   40909	      3504 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/binary/labels-12         	    6806	     19383 ns/op	     180 B/op	       3 allocs/op
+BenchmarkNBInto/binary/joint-12          	    6057	     23884 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/binary/proba-12          	    3870	     37469 ns/op	     130 B/op	       2 allocs/op
+BenchmarkNBInto/three/labels-12          	    4496	     32052 ns/op	     197 B/op	       3 allocs/op
+BenchmarkNBInto/three/joint-12           	    4578	     31061 ns/op	     171 B/op	       3 allocs/op
+BenchmarkNBInto/three/proba-12           	    2697	     50228 ns/op	     174 B/op	       3 allocs/op
+BenchmarkNBInto/odd/labels-12            	    8740	     17106 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/odd/joint-12             	    8616	     16265 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/odd/proba-12             	    6181	     22988 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/tail/labels-12           	    4516	     32909 ns/op	     175 B/op	       3 allocs/op
+BenchmarkNBInto/tail/joint-12            	    4351	     32371 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/tail/proba-12            	    3354	     43989 ns/op	     179 B/op	       3 allocs/op
+BenchmarkNBInto/medium/labels-12         	    2322	     57572 ns/op	     241 B/op	       3 allocs/op
+BenchmarkNBInto/medium/joint-12          	    2527	     57495 ns/op	     175 B/op	       3 allocs/op
+BenchmarkNBInto/medium/proba-12          	    1903	     75228 ns/op	     180 B/op	       3 allocs/op
+BenchmarkNBInto/large/labels-12          	     861	    167028 ns/op	     405 B/op	       3 allocs/op
+BenchmarkNBInto/large/joint-12           	     858	    166703 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/large/proba-12           	     750	    191424 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/many/labels-12           	    1951	     68908 ns/op	     169 B/op	       3 allocs/op
+BenchmarkNBInto/many/joint-12            	    2157	     66528 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/many/proba-12            	    1351	    104210 ns/op	     181 B/op	       3 allocs/op
+BenchmarkNBInto/wide/labels-12           	    1336	    107400 ns/op	     316 B/op	       3 allocs/op
+BenchmarkNBInto/wide/joint-12            	    1333	    105683 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/wide/proba-12            	    1197	    119516 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/labels-12         	     549	    261678 ns/op	    3037 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/joint-12          	     546	    261736 ns/op	     171 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/proba-12          	     517	    287551 ns/op	     171 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBInto/single/labels-12         	12803604	        11.20 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/joint-12          	10421881	        13.83 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/proba-12          	 4224008	        34.08 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/labels-12          	  137638	      1044 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/joint-12           	  154977	       930.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/proba-12           	   40942	      3516 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/binary/labels-12         	    6769	     19334 ns/op	     180 B/op	       3 allocs/op
+BenchmarkNBInto/binary/joint-12          	    5994	     23785 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/binary/proba-12          	    3924	     37004 ns/op	     129 B/op	       2 allocs/op
+BenchmarkNBInto/three/labels-12          	    4028	     31146 ns/op	     202 B/op	       3 allocs/op
+BenchmarkNBInto/three/joint-12           	    4827	     30268 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/three/proba-12           	    2822	     50154 ns/op	     182 B/op	       3 allocs/op
+BenchmarkNBInto/odd/labels-12            	    8800	     15565 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/odd/joint-12             	    9176	     15140 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/odd/proba-12             	    6860	     21337 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/tail/labels-12           	    4695	     31909 ns/op	     175 B/op	       3 allocs/op
+BenchmarkNBInto/tail/joint-12            	    4600	     31176 ns/op	     171 B/op	       3 allocs/op
+BenchmarkNBInto/tail/proba-12            	    3189	     43724 ns/op	     220 B/op	       3 allocs/op
+BenchmarkNBInto/medium/labels-12         	    2595	     55935 ns/op	     242 B/op	       3 allocs/op
+BenchmarkNBInto/medium/joint-12          	    2454	     55594 ns/op	     175 B/op	       3 allocs/op
+BenchmarkNBInto/medium/proba-12          	    2070	     69350 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/large/labels-12          	     956	    142989 ns/op	     381 B/op	       3 allocs/op
+BenchmarkNBInto/large/joint-12           	    1014	    142457 ns/op	     175 B/op	       3 allocs/op
+BenchmarkNBInto/large/proba-12           	     775	    181572 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/many/labels-12           	    2281	     62745 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/many/joint-12            	    2412	     59537 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/many/proba-12            	    1454	     99925 ns/op	     169 B/op	       3 allocs/op
+BenchmarkNBInto/wide/labels-12           	    1342	    106734 ns/op	     316 B/op	       3 allocs/op
+BenchmarkNBInto/wide/joint-12            	    1336	    105813 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/wide/proba-12            	    1216	    119329 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/labels-12         	     547	    261166 ns/op	    3047 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/joint-12          	     546	    264019 ns/op	     171 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/proba-12          	     536	    266231 ns/op	     171 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBInto/single/labels-12         	12836083	        11.17 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/joint-12          	10413684	        13.83 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/proba-12          	 4221692	        34.10 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/labels-12          	  108038	      1354 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/joint-12           	  118228	      1234 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/proba-12           	   37539	      3797 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/binary/labels-12         	    5438	     24179 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/binary/joint-12          	    5991	     23924 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/binary/proba-12          	    3882	     37348 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/three/labels-12          	    4003	     35587 ns/op	     185 B/op	       4 allocs/op
+BenchmarkNBInto/three/joint-12           	    4208	     34232 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/three/proba-12           	    2641	     54669 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/labels-12            	    6949	     20784 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/joint-12             	    6849	     20585 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/proba-12             	    5047	     27903 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/labels-12           	    3715	     38227 ns/op	     185 B/op	       4 allocs/op
+BenchmarkNBInto/tail/joint-12            	    3812	     37985 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/proba-12            	    2839	     48475 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/medium/labels-12         	    1820	     69263 ns/op	     187 B/op	       4 allocs/op
+BenchmarkNBInto/medium/joint-12          	    2074	     70075 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/medium/proba-12          	    1750	     80929 ns/op	     187 B/op	       4 allocs/op
+BenchmarkNBInto/large/labels-12          	     867	    166675 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/joint-12           	     848	    168305 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/proba-12           	     728	    197193 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/labels-12           	    1888	     75881 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/joint-12            	    1950	     75226 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/proba-12            	    1227	    115316 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/labels-12           	    1026	    124701 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/joint-12            	    1291	    111680 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/proba-12            	    1078	    133964 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/labels-12         	     471	    304209 ns/op	    3527 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/joint-12          	     471	    305238 ns/op	     188 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/proba-12          	     459	    311196 ns/op	     188 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBInto/single/labels-12         	12637491	        11.33 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/joint-12          	10274064	        14.02 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/proba-12          	 4165988	        34.51 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/labels-12          	  108120	      1345 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/joint-12           	  119060	      1221 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/proba-12           	   37848	      3798 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/binary/labels-12         	    5118	     24052 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/binary/joint-12          	    6186	     23924 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/binary/proba-12          	    3903	     37340 ns/op	     129 B/op	       2 allocs/op
+BenchmarkNBInto/three/labels-12          	    4009	     35550 ns/op	     186 B/op	       4 allocs/op
+BenchmarkNBInto/three/joint-12           	    4159	     34763 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/three/proba-12           	    2569	     55274 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/labels-12            	    6546	     20739 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/joint-12             	    6922	     20999 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/odd/proba-12             	    5332	     27765 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/labels-12           	    3831	     38022 ns/op	     185 B/op	       4 allocs/op
+BenchmarkNBInto/tail/joint-12            	    3872	     37411 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/tail/proba-12            	    2949	     48372 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/medium/labels-12         	    2085	     62752 ns/op	     186 B/op	       4 allocs/op
+BenchmarkNBInto/medium/joint-12          	    2311	     63235 ns/op	     186 B/op	       4 allocs/op
+BenchmarkNBInto/medium/proba-12          	    1767	     78001 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/labels-12          	     951	    147631 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/joint-12           	     956	    151450 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/large/proba-12           	     748	    189519 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/labels-12           	    1968	     70794 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/many/joint-12            	    1995	     71463 ns/op	     186 B/op	       4 allocs/op
+BenchmarkNBInto/many/proba-12            	    1314	    107803 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/labels-12           	    1053	    122082 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/joint-12            	    1363	    106447 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/wide/proba-12            	    1184	    120188 ns/op	     184 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/labels-12         	     526	    273087 ns/op	    3177 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/joint-12          	     525	    271759 ns/op	     187 B/op	       4 allocs/op
+BenchmarkNBInto/pixels/proba-12          	     514	    277969 ns/op	     187 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBInto/single/labels-12         	12831507	        11.17 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/joint-12          	10416572	        13.82 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/single/proba-12          	 4224385	        34.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/labels-12          	  137640	      1044 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/joint-12           	  154674	       928.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/short/proba-12           	   40982	      3492 ns/op	       0 B/op	       0 allocs/op
+BenchmarkNBInto/binary/labels-12         	    6879	     19437 ns/op	     180 B/op	       3 allocs/op
+BenchmarkNBInto/binary/joint-12          	    5990	     23931 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/binary/proba-12          	    3866	     37251 ns/op	     128 B/op	       2 allocs/op
+BenchmarkNBInto/three/labels-12          	    4636	     31517 ns/op	     196 B/op	       3 allocs/op
+BenchmarkNBInto/three/joint-12           	    4552	     30258 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/three/proba-12           	    2845	     50724 ns/op	     182 B/op	       3 allocs/op
+BenchmarkNBInto/odd/labels-12            	    8642	     15800 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/odd/joint-12             	    9508	     15116 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/odd/proba-12             	    6750	     21518 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/tail/labels-12           	    4718	     31832 ns/op	     178 B/op	       3 allocs/op
+BenchmarkNBInto/tail/joint-12            	    4509	     31454 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/tail/proba-12            	    3350	     43646 ns/op	     173 B/op	       3 allocs/op
+BenchmarkNBInto/medium/labels-12         	    2490	     54704 ns/op	     252 B/op	       3 allocs/op
+BenchmarkNBInto/medium/joint-12          	    2721	     53720 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/medium/proba-12          	    2091	     68555 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/large/labels-12          	     985	    141989 ns/op	     370 B/op	       3 allocs/op
+BenchmarkNBInto/large/joint-12           	    1008	    141215 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/large/proba-12           	     776	    185564 ns/op	     170 B/op	       3 allocs/op
+BenchmarkNBInto/many/labels-12           	    2294	     62415 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/many/joint-12            	    2409	     59671 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/many/proba-12            	    1424	    100352 ns/op	     169 B/op	       3 allocs/op
+BenchmarkNBInto/wide/labels-12           	    1314	    109297 ns/op	     323 B/op	       3 allocs/op
+BenchmarkNBInto/wide/joint-12            	    1387	    105861 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/wide/proba-12            	    1164	    119819 ns/op	     168 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/labels-12         	     548	    261783 ns/op	    3042 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/joint-12          	     544	    261576 ns/op	     171 B/op	       3 allocs/op
+BenchmarkNBInto/pixels/proba-12          	     536	    266675 ns/op	     171 B/op	       3 allocs/op
+PASS
