@@ -1212,6 +1212,12 @@ for exact XGBoost and 33.77 ms for XGBoost histogram. All three scored
 0.6508 held-out R² to four decimals.
 [Exact boosting performance, control algorithms and quality](internal/benchcompare/leadership/evidence/m2-exact-gbm-20270101/README.md).
 
+On eight-level features, exact regression boosting fell from 43.50 to
+9.13 ms at one worker and 17.43 to 8.50 ms at twelve on M2 Pro. In a
+separate serial run GoAI took 8.95 ms versus 17.01 ms for histogram
+XGBoost, with held-out R² of 0.5618 versus 0.5551.
+[Ordinal boosting measurements, accuracy and numerical checks](internal/benchcompare/leadership/evidence/m2-ordinal-gbm-20270101/README.md).
+
 On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
 full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
 matrices. GoAI led by 2.20–6.24× on the three wide matrices.
