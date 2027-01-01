@@ -15,6 +15,57 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Wide Muon products on Apple M2 Pro, 2027-01-01
+
+Newton-Schulz took 81% of CPU samples on a 128 × 1024 BF16 projection.
+The Gram matrix and its square are symmetric. On supported M2 processors,
+Muon now packs each input once and computes the lower triangle in 32 × 32
+blocks, mirroring blocks across the diagonal. Each dot product retains its
+original FP64 accumulation order. Above 512 rows on the shorter axis,
+workers pair long and short rows of blocks and reuse the polynomial
+matrix storage for disjoint panels of the final product.
+
+Median milliseconds per update, previous GoAI → new GoAI. T marks a
+transposed gradient. Torch columns show a matching FP64 recurrence /
+native PyTorch 2.12.1 Muon with BF16 Newton-Schulz iterations. The
+first five shapes are controls outside the new dispatch.
+
+| Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.612 → 0.614 | 0.704 / 4.093 | 0.659 → 0.644 | 1.153 / 4.350 |
+| BF16 | BF16 | 16 × 4096 | 0.537 → 0.534 | 0.708 / 4.424 | 0.540 → 0.541 | 1.141 / 5.014 |
+| F16 | F16 | 4096 × 16 | 0.646 → 0.641 | 0.703 / 3.835 | 0.643 → 0.650 | 1.082 / 4.283 |
+| F32 | F32 | 16 × 4096 T | 0.549 → 0.547 | 0.723 / 3.809 | 0.549 → 0.555 | 1.110 / 4.220 |
+| F64 | F64 | 31 × 513 | 0.516 → 0.517 | 0.315 / 0.897 | 0.520 → 0.530 | 0.319 / 1.014 |
+| F32 | F32 | 128 × 128 | 0.605 → 0.371 | 0.332 / 7.144 | 0.639 → 0.378 | 0.340 / 6.947 |
+| BF16 | BF16 | 128 × 1024 | 2.764 → 1.754 | 1.485 / 56.788 | 3.442 → 1.791 | 1.868 / 54.021 |
+| F32 | F32 | 1024 × 128 | 3.198 → 1.927 | 1.633 / 48.134 | 4.095 → 1.928 | 1.921 / 44.964 |
+| F32 | F32 | 256 × 256 | 2.834 → 1.849 | 1.954 / 59.102 | 2.900 → 1.862 | 2.583 / 56.116 |
+| F32 | F32 | 64 × 512 | 0.969 → 0.364 | 0.330 / 4.339 | 0.958 → 0.374 | 0.338 / 4.233 |
+| F32 | F32 | 256 × 1024 | 8.002 → 5.108 | 4.741 / 252.309 | 9.652 → 5.251 | 4.671 / 235.445 |
+| F32 | F32 | 512 × 512 | 16.806 → 10.994 | 9.495 / 863.850 | 14.929 → 11.283 | 9.866 / 837.691 |
+| F32 | F32 | 1024 × 1024 | 107.502 → 83.709 | 64.085 / 7037.669 | 71.978 → 60.876 | 65.371 / 6816.763 |
+
+All 16 targeted medians improved by 1.18–2.66× over prior GoAI.
+Eight-worker 1024 × 1024 updates reached 60.88 ms versus 65.37 ms for
+FP64 Torch. Native Torch was substantially slower on this CPU. The FP64
+Torch control won 12 of the 16 targeted cases. The other ten control
+medians moved by less than 3% in either direction. These measurements
+cover optimizer steps with fixed gradients.
+
+All 13 parameter buffers matched prior GoAI byte for byte after seven
+updates. Tests check ordered dot products, unaligned block strides,
+uneven triangular work distribution and replay before any input
+mutation on NaN results.
+
+Use Go 1.27.5 with `CGO_ENABLED=0 go test -c -o /tmp/after ./nn` and
+repeat for `/tmp/before` on `fe47cdcbac` with the expanded
+`nn/muon_precision_bench_test.go`. Run
+`python3 internal/benchcompare/muon_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-muon-wide-20270101/timings.csv)
+cover eight alternating rounds of six updates after warmup, five
+Newton-Schulz iterations, learning rate 0.02 and weight decay 0.01.
+
 ## Rank-16 Muon on Apple M2 Pro, 2027-01-01
 
 Newton-Schulz took 87% of sampled CPU time on a 16 × 4096 BF16

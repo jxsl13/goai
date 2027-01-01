@@ -44,3 +44,23 @@ func TestGram16AndStridedTile(t *testing.T) {
 		}
 	}
 }
+
+func TestTransposeBlockF64(t *testing.T) {
+	const rows, cols, srcStride, dstStride = 12, 20, 23, 17
+	src := make([]float64, rows*srcStride)
+	dst := make([]float64, cols*dstStride)
+	for i := range src {
+		src[i] = float64(i + 1)
+	}
+	TransposeBlockF64(&dst[2], &src[1], rows, cols, srcStride, dstStride)
+	for i, v := range dst {
+		col, row := i/dstStride, i%dstStride-2
+		var want float64
+		if row >= 0 && row < rows {
+			want = src[row*srcStride+1+col]
+		}
+		if v != want {
+			t.Fatalf("destination %d got %g want %g", i, v, want)
+		}
+	}
+}

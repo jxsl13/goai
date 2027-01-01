@@ -99,7 +99,7 @@ bf16_amx_pack:
 
 // X has four packed eight-column vectors and Y has two eight-row
 // vectors. The eight FP64 banks visit features in ascending order.
-#define BF16_AMX_PRODUCTS(STEP) \
+#define BF16_AMX_PRODUCTS(LEFT, STEP) \
 	bf16_amx_features: \
 	WORD $0x00201020; \
 	WORD $0x00201001; \
@@ -111,7 +111,7 @@ bf16_amx_pack:
 	WORD $0x0020114f; \
 	WORD $0x00201150; \
 	WORD $0x00201151; \
-	ADD $128, R0, R0; \
+	ADD LEFT, R0, R0; \
 	ADD STEP, R1, R1; \
 	SUBS $1, R3, R3; \
 	BNE bf16_amx_features
@@ -124,7 +124,7 @@ TEXT ·TileF64(SB), NOSPLIT, $0-40
 	MOVD stride+32(FP), R4
 	BF16_AMX_SETUP
 	BF16_AMX_SET
-	BF16_AMX_PRODUCTS($256)
+	BF16_AMX_PRODUCTS($128, $256)
 	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
 	BF16_AMX_CLR
 	RET
@@ -140,7 +140,7 @@ TEXT ·TileF64Add(SB), NOSPLIT, $0-40
 	BF16_AMX_SET
 	BF16_AMX_TRANSFER(BF16_AMX_LOAD_BANK, loadUpper, loadLower)
 	MOVD R5, R2
-	BF16_AMX_PRODUCTS($256)
+	BF16_AMX_PRODUCTS($128, $256)
 	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
 	BF16_AMX_CLR
 	RET
@@ -217,7 +217,21 @@ TEXT ·TileF64Strided(SB), NOSPLIT, $0-40
 	LSL $3, R4, R5
 	BF16_AMX_SETUP
 	BF16_AMX_SET
-	BF16_AMX_PRODUCTS(R5)
+	BF16_AMX_PRODUCTS($128, R5)
+	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
+	BF16_AMX_CLR
+	RET
+
+// Both inputs are drawn from the same 32-wide Gram panel layout.
+TEXT ·GramPanelF64(SB), NOSPLIT, $0-40
+	MOVD activation+0(FP), R0
+	MOVD weights+8(FP), R1
+	MOVD output+16(FP), R2
+	MOVD k+24(FP), R3
+	MOVD stride+32(FP), R4
+	BF16_AMX_SETUP
+	BF16_AMX_SET
+	BF16_AMX_PRODUCTS($256, $256)
 	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
 	BF16_AMX_CLR
 	RET

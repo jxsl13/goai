@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated Muon by computing symmetric products in triangular blocks on supported M2 processors. A 128 × 1024 BF16 step fell from 3.44 to 1.79 ms on eight M2 Pro workers. [Wide Muon measurements](docs/benchmarking.md#wide-muon-products-on-apple-m2-pro-2027-01-01)
+
 - Accelerated rank-16 Muon updates on supported M2 processors. A 16 × 4096 BF16 step fell from 1.19 to 0.50 ms on one M2 Pro worker. [Muon kernel measurements](docs/benchmarking.md#rank-16-muon-on-apple-m2-pro-2027-01-01)
 
 - Reduced Muon workspace and tiled mixed gradient reads. Constructor allocation for a 4096 × 16 adapter fell from 3.01 to 1.51 MiB. [Muon measurements](docs/benchmarking.md#muon-workspace-on-apple-m2-pro-2027-01-01)
