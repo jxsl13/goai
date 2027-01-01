@@ -45,7 +45,7 @@ def bf16_conversion(case):
     return lambda: dst.copy_(src)
 
 
-def native_bf16_optimizer(case):
+def native_bf16_optimizer(case, *, tensor_momentum=False):
     # This control trades FP64 accumulation for BF16 state. Include
     # conversion of FP32 gradients inside the timed update.
     kind, _, gd, shape = case.split("-")
@@ -56,6 +56,15 @@ def native_bf16_optimizer(case):
     lr = 1 / 1024
     if kind == "sgd":
         return lambda: p.add_(grad, alpha=-lr)
+    if kind == "momentum" and tensor_momentum:
+        # The fused BF16 CPU kernel intermittently raised SIGBUS on M2 Pro.
+        velocity = torch.zeros_like(p)
+
+        def momentum():
+            velocity.mul_(0.9).add_(grad)
+            return p.add_(velocity, alpha=-lr)
+
+        return momentum
     if kind == "lion":
         m = torch.zeros_like(p)
         direction = torch.empty_like(p)
@@ -85,12 +94,18 @@ def native_bf16_optimizer(case):
 
 
 def main():
-    bf16 = sys.argv[1] == "--bf16"
-    before, after, opt_before, opt_after = sys.argv[2:6] if bf16 else sys.argv[1:]
+    sgd = sys.argv[1] == "--bf16-sgd"
+    bf16 = sgd or sys.argv[1] == "--bf16"
+    if sgd:
+        opt_before, opt_after = sys.argv[2:]
+        before, after = opt_before, opt_after
+    else:
+        before, after, opt_before, opt_after = sys.argv[2:6] if bf16 else sys.argv[1:]
     arms = [("before", before, opt_before), ("after", after, opt_after),
             ("torch", None, None)]
     if bf16:
-        arms.insert(1, ("integer", sys.argv[6], sys.argv[7]))
+        if not sgd:
+            arms.insert(1, ("integer", sys.argv[6], sys.argv[7]))
         arms.append(("native", None, None))
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "ns_per_op",
@@ -108,7 +123,10 @@ def main():
                             fn = bf16_conversion(case) if bf16 else conversion(case)
                             count = max(32, 16000000 // int(case.split("-")[-1]))
                         else:
-                            fn = native_bf16_optimizer(case) if label == "native" else optimizer(case)
+                            if label == "native":
+                                fn = native_bf16_optimizer(case, tensor_momentum=sgd)
+                            else:
+                                fn = optimizer(case)
                             count = 12
                         fn()
                         ns = timeit.timeit(fn, number=count) * 1e9 / count
@@ -117,7 +135,9 @@ def main():
                 seen = []
                 suffix = "^[^-]+-bf16-" if bf16 else ".*-f16-"
                 jobs = [(nn, "nn", "^BenchmarkMixedOptimizerStep$/" + suffix, "12x")]
-                if threads == 1:
+                if sgd:
+                    jobs = [(nn, "nn", "^BenchmarkBF16SGD$", "12x")]
+                elif threads == 1:
                     name = "BF16Narrow" if bf16 else "HalfConvert"
                     jobs.append((half, "internal/half", f"^Benchmark{name}$", "50ms"))
                 for exe, cwd, bench, duration in jobs:
@@ -131,7 +151,7 @@ def main():
                             case = name.split("/")[1].removesuffix(f"-{threads}")
                             seen.append(case)
                             out.writerow((threads, trial, label, case, ns, size, allocs))
-                expected = 8 + ((15 if bf16 else 24) if threads == 1 else 0)
+                expected = 16 if sgd else 8 + ((15 if bf16 else 24) if threads == 1 else 0)
                 assert len(seen) == expected and (not cases or cases == seen)
                 cases = seen
                 sys.stdout.flush()
