@@ -1,0 +1,96 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2584            205089 ns/op          221910 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2704            224299 ns/op          205284 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2821            209360 ns/op          221909 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2641            226702 ns/op          205300 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2835            208635 ns/op          221908 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2636            223927 ns/op          205300 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2914            202932 ns/op          221887 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2715            220853 ns/op          205284 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2932            202604 ns/op          221886 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2718            220918 ns/op          205284 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2875            205355 ns/op          221905 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2678            223675 ns/op          205300 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2790            210275 ns/op          221911 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2650            226496 ns/op          205300 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2874            206726 ns/op          221889 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2659            225476 ns/op          205284 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2899            204439 ns/op          221888 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2716            221266 ns/op          205284 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2900            204705 ns/op          221904 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2696            223847 ns/op          205300 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2857            204646 ns/op          221906 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2689            223110 ns/op          205300 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkImageFFT/patch/forward             2904            205995 ns/op          221887 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse             2718            221082 ns/op          205284 B/op          6 allocs/op
+PASS

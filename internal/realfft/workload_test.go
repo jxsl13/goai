@@ -54,8 +54,10 @@ func (c imageCase) inputs(t testing.TB) (Geometry, Geometry) {
 	return build(tensor.Shape{c.batch, c.h, c.w}, false), build(tensor.Shape{c.batch, c.h, c.w/2 + 1, 2}, true)
 }
 
-func BenchmarkImageFFT(b *testing.B) {
-	for _, c := range imageCases {
+func BenchmarkImageFFT(b *testing.B) { benchmarkImages(b, imageCases) }
+
+func benchmarkImages(b *testing.B, cases []imageCase) {
+	for _, c := range cases {
 		b.Run(c.name, func(b *testing.B) {
 			f, i := c.inputs(b)
 			for index, g := range []Geometry{f, i} {
@@ -71,12 +73,14 @@ func BenchmarkImageFFT(b *testing.B) {
 	}
 }
 
-func TestExportImageFFT(t *testing.T) {
+func TestExportImageFFT(t *testing.T) { exportImageFFT(t, imageCases) }
+func TestExportPrimeFFT(t *testing.T) { exportImageFFT(t, primeImageCases) }
+func exportImageFFT(t *testing.T, cases []imageCase) {
 	dir := os.Getenv("GOAI_FFT_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_FFT_DIR to export image fixtures")
 	}
-	for _, c := range imageCases {
+	for _, c := range cases {
 		f, i := c.inputs(t)
 		for index, g := range []Geometry{f, i} {
 			name := [2]string{"forward", "inverse"}[index]

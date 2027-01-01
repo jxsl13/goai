@@ -29,19 +29,26 @@ def arrays(path):
 
 
 def compare(args, directory):
-    env = dict(os.environ, GOAI_FFT_DIR=str(directory), GOMAXPROCS=str(args.workers))
-    subprocess.run([args.binary, "-test.run=^TestExportImageFFT$"], check=True,
-                   env=env, stdout=subprocess.DEVNULL)
+    suite = "(?:Image|Prime)" if args.include_prime else "Image"
+    for binary, folder in ((args.binary, directory), (args.base, directory / "base")):
+        if not binary:
+            continue
+        folder.mkdir(exist_ok=True)
+        env = dict(os.environ, GOAI_FFT_DIR=str(folder), GOMAXPROCS=str(args.workers))
+        subprocess.run([binary, f"-test.run=^TestExport{suite}FFT$"], check=True,
+                       env=env, stdout=subprocess.DEVNULL)
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkImageFFT$",
+        [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{suite}FFT$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkImageFFT/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^Benchmark{suite}FFT/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, direction, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, direction), []).append(float(ns))
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["case", "direction", "workers", "go_ns", "scipy_ns", "max_error", "relative_l2"])
+    extra = ["base_relative_l2", "base_bitwise_equal"] if args.base else []
+    writer.writerow(["case", "direction", "workers", "go_ns", "scipy_ns",
+                     "max_error", "relative_l2", *extra])
     if not times:
         raise ValueError("no benchmark timings")
     for path in sorted(directory.glob("*.bin")):
@@ -66,6 +73,15 @@ def compare(args, directory):
         tol = 1e-5 if x.real.dtype == np.float32 else 1e-12
         if relative > tol or delta.max() > tol * magnitude.max():
             raise ValueError(f"{case} {direction} relative error {relative}, max {delta.max()}")
+        baseline = []
+        if args.base:
+            _, _, old_x, old = arrays(directory / "base" / path.name)
+            np.testing.assert_array_equal(x, old_x)
+            old_delta = np.abs(got - old).astype(np.float64)
+            old_relative = np.linalg.norm(old_delta) / np.linalg.norm(np.abs(old).astype(np.float64))
+            if not (old_relative <= tol and old_delta.max() <= tol * np.abs(old).max()):
+                raise ValueError(f"{case} {direction} baseline error {old_relative}")
+            baseline = [old_relative, old.tobytes() == got.tobytes()]
         elapsed = []
         for _ in range(args.rounds):
             start = perf_counter_ns()
@@ -73,7 +89,7 @@ def compare(args, directory):
             elapsed.append(perf_counter_ns() - start)
             del result
         writer.writerow([case, direction, args.workers, median(samples), median(elapsed),
-                         delta.max(), relative])
+                         delta.max(), relative, *baseline])
     if times:
         raise ValueError(f"missing fixtures {list(times)}")
 
@@ -81,6 +97,8 @@ def compare(args, directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
+    parser.add_argument("--include-prime", action="store_true", help="also measure prime and fallback cases")
+    parser.add_argument("--base", help="check results against this baseline test binary too")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()

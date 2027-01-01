@@ -8,12 +8,13 @@ import (
 )
 
 // CPU axes use Stockham passes when every factor has a small butterfly.
-// Other lengths use a Bluestein convolution on a supported grid. Vulkan
+// Other lengths use Rader or Bluestein convolution on a supported grid. Vulkan
 // keeps its own power-of-two convolution layout in Plan.
 type cpuAxis struct {
 	size, work    int
 	stages        []fftStage
 	chirp, kernel []complex128
+	rader         []int
 	rotations     []complex128
 }
 
@@ -59,6 +60,9 @@ func newCPUAxis(n int) *cpuAxis {
 		p.rotations[k] = phase(-math.Pi * float64(k) / float64(n))
 	}
 	if !p.factor(n) {
+		if p.planRader() {
+			return p
+		}
 		// A cyclic convolution of at least 2*n-1 samples contains every
 		// needed lag. Round up to a smooth length rather than doubling it.
 		length := smoothLength(2*n - 1)
@@ -127,6 +131,9 @@ func (p *cpuAxis) factor(n int) bool {
 // groups in the next stage's order. Return the final buffer directly so
 // neither a digit reversal nor a final copy is needed.
 func (p *cpuAxis) apply(work []complex128) []complex128 {
+	if p.rader != nil {
+		return p.applyRader(work[:p.size], work)
+	}
 	length := p.work / 2
 	src, dst := work[:length], work[length:p.work]
 	if p.chirp != nil {
@@ -135,9 +142,7 @@ func (p *cpuAxis) apply(work []complex128) []complex128 {
 		}
 		clear(src[p.size:])
 		src, dst = p.forward(src, dst)
-		for i, v := range p.kernel {
-			src[i] = cmplx.Conj(src[i] * v)
-		}
+		conjugateProduct(src, p.kernel)
 		src, _ = p.forward(src, dst)
 		scale := 1 / float64(length)
 		for i, c := range p.chirp {
@@ -331,5 +336,11 @@ func (s *fftStage) scalarSeven(dst, src []complex128) {
 			dst[out+2*m], dst[out+5*m] = u2-v2, u2+v2
 			dst[out+3*m], dst[out+4*m] = u3-v3, u3+v3
 		}
+	}
+}
+
+func conjugateProduct(src, kernel []complex128) {
+	for i := conjugatePrefix(src, kernel); i < len(kernel); i++ {
+		src[i] = cmplx.Conj(src[i] * kernel[i])
 	}
 }

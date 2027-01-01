@@ -12,3 +12,5 @@ func (s *fftStage) five(dst, src []complex128)  { s.scalarFive(dst, src) }
 func splitPairs(_ []complex128, _ int, _, _ []complex128, _ float64) int { return 1 }
 
 func (s *fftStage) seven(dst, src []complex128) { s.scalarSeven(dst, src) }
+
+func conjugatePrefix(src, kernel []complex128) int { return 0 }

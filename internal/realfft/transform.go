@@ -35,8 +35,8 @@ func transform[T float32 | float64](g Geometry, input, output []T, parallelize b
 	h, w, half := g.Height, g.Width, g.Width/2+1
 	cols := cpuPlan(h)
 	// Keep large images row-major for the four-column pass. Short
-	// axes and Bluestein convolutions use less scratch one at a time.
-	blocked := h >= 64 && h <= 4096 && half >= 32 && cols.chirp == nil
+	// axes and convolution plans use less scratch one at a time.
+	blocked := h >= 64 && h <= 4096 && half >= 32 && cols.kernel == nil
 	// Pad transposed columns to avoid mapping all stores to the same cache sets.
 	pitch := h
 	if !blocked && !g.Inverse && h >= 128 && h%128 == 0 {
@@ -76,6 +76,11 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 	pitch, blocked := plan.pitch, plan.blocked
 	h, w, half := g.Height, g.Width, g.Width/2+1
 	scale := g.Scale()
+	pair := rotations == nil && h >= 2 && w >= 11
+	groups := h
+	if pair {
+		groups = (h + 1) / 2
+	}
 	if g.Inverse {
 		// Carry the conjugated spectrum through both passes so the same
 		// forward kernels serve both directions. Undo the sign on output
@@ -106,11 +111,16 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 				}
 			})
 		}
-		run(parallelize, g.Planes*h, w, func(lo, hi int) {
+		run(parallelize, g.Planes*groups, w, func(lo, hi int) {
 			buf, slot := acquireWorker(rows.work)
 			defer releaseWorker(buf, slot)
 			work := (*buf)[:rows.work]
-			for i := lo; i < hi; i++ {
+			for group := lo; group < hi; group++ {
+				i, paired := rowGroup(group, h, groups)
+				if paired {
+					oddInverse(temp[i*half:], work, output[i*w:], rows, scale)
+					continue
+				}
 				spectrum := temp[i*half:][:half]
 				if rotations != nil {
 					unpackHalfRow(work, spectrum, rotations)
@@ -143,20 +153,29 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 	if blocked {
 		stride = 1
 	}
-	run(parallelize, g.Planes*h, w, func(lo, hi int) {
+	run(parallelize, g.Planes*groups, w, func(lo, hi int) {
 		buf, slot := acquireWorker(rows.work)
 		defer releaseWorker(buf, slot)
 		work := (*buf)[:rows.work]
-		for i := lo; i < hi; i++ {
+		for group := lo; group < hi; group++ {
+			i, paired := rowGroup(group, h, groups)
 			row := input[i*w:][:w]
 			offset := i * half
 			if !blocked {
 				offset = (i/h)*half*pitch + i%h
 			}
 			dst := temp[offset:]
+			if paired {
+				step := 1
+				if blocked {
+					step = half
+				}
+				oddForward(input[i*w:], dst, work, rows, stride, step)
+				continue
+			}
 			if rotations != nil {
 				var result []complex128
-				if w%8 == 0 && rows.chirp == nil {
+				if w%8 == 0 && rows.kernel == nil {
 					startRow(work, row)
 					result, _ = runStages(rows.stages[1:], work[:w/2], work[w/2:w])
 				} else {
@@ -190,7 +209,7 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 			return
 		}
 		scratch := cols.work
-		if cols.chirp == nil {
+		if cols.kernel == nil {
 			scratch = h
 		}
 		buf, slot := acquireWorker(scratch)
@@ -200,8 +219,10 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 			plane, x := i/half, i%half
 			col := temp[i*pitch:][:h]
 			var result []complex128
-			if cols.chirp == nil {
+			if cols.kernel == nil {
 				result, _ = cols.forward(col, work)
+			} else if cols.rader != nil {
+				result = cols.applyRader(col, work)
 			} else {
 				copy(work[:h], col)
 				result = cols.apply(work)
