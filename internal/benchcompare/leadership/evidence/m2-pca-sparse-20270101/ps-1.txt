@@ -1,0 +1,99 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparsePCA/narrow                     62           2227868 ns/op          186624 B/op         17 allocs/op
+BenchmarkSparsePCA/tall                       16           7586297 ns/op        15025701 B/op         30 allocs/op
+BenchmarkSparsePCA/scattered                   8          15679094 ns/op        18582333 B/op         30 allocs/op
+BenchmarkSparsePCA/inactive                    3          45035917 ns/op        35659888 B/op         31 allocs/op
+BenchmarkSparsePCA/wide                       67           2114426 ns/op         5244405 B/op         40 allocs/op
+BenchmarkSparsePCA/offset                     60           2470055 ns/op          691840 B/op         17 allocs/op
+BenchmarkSparsePCA/control                    88           1610817 ns/op          691840 B/op         17 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow               265            538155 ns/op          179456 B/op         19 allocs/op
+BenchmarkCSRPCA/tall                  67           2165873 ns/op         1526400 B/op         19 allocs/op
+BenchmarkCSRPCA/scattered             15           8952333 ns/op         6004608 B/op         19 allocs/op
+BenchmarkCSRPCA/inactive             170            840434 ns/op          750400 B/op         21 allocs/op
+BenchmarkCSRPCA/wide                 174            827082 ns/op         1049408 B/op         25 allocs/op
+BenchmarkCSRPCA/offset               153            929561 ns/op          694080 B/op         21 allocs/op
+BenchmarkCSRPCA/control               74           1896584 ns/op          740992 B/op         18 allocs/op
+BenchmarkSparsePCA/narrow             74           1825560 ns/op          211300 B/op         20 allocs/op
+BenchmarkSparsePCA/tall               38           3644104 ns/op         1568102 B/op         20 allocs/op
+BenchmarkSparsePCA/scattered          14           9912628 ns/op         6066229 B/op         22 allocs/op
+BenchmarkSparsePCA/inactive          100           1253796 ns/op          751955 B/op         22 allocs/op
+BenchmarkSparsePCA/wide              157            910252 ns/op         1049515 B/op         26 allocs/op
+BenchmarkSparsePCA/offset             99           1417217 ns/op          697152 B/op         22 allocs/op
+BenchmarkSparsePCA/control            87           1648443 ns/op          691840 B/op         17 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow               266            537666 ns/op          179456 B/op         19 allocs/op
+BenchmarkCSRPCA/tall                  68           2130256 ns/op         1526400 B/op         19 allocs/op
+BenchmarkCSRPCA/scattered             15           8638014 ns/op         6004608 B/op         19 allocs/op
+BenchmarkCSRPCA/inactive             170            827147 ns/op          750400 B/op         21 allocs/op
+BenchmarkCSRPCA/wide                 180            794885 ns/op         1049408 B/op         25 allocs/op
+BenchmarkCSRPCA/offset               162            885254 ns/op          694080 B/op         21 allocs/op
+BenchmarkCSRPCA/control               78           1807666 ns/op          740992 B/op         18 allocs/op
+BenchmarkSparsePCA/narrow             76           1744551 ns/op          210464 B/op         20 allocs/op
+BenchmarkSparsePCA/tall               40           3433090 ns/op         1566028 B/op         20 allocs/op
+BenchmarkSparsePCA/scattered          14           9480944 ns/op         6004772 B/op         21 allocs/op
+BenchmarkSparsePCA/inactive          120           1194618 ns/op          753502 B/op         22 allocs/op
+BenchmarkSparsePCA/wide              165            865543 ns/op         1049520 B/op         26 allocs/op
+BenchmarkSparsePCA/offset            100           1355000 ns/op          701466 B/op         22 allocs/op
+BenchmarkSparsePCA/control            92           1586862 ns/op          691840 B/op         17 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparsePCA/narrow                     62           2224273 ns/op          186624 B/op         17 allocs/op
+BenchmarkSparsePCA/tall                       18           7622924 ns/op        14923643 B/op         30 allocs/op
+BenchmarkSparsePCA/scattered                   8          15766495 ns/op        18582339 B/op         30 allocs/op
+BenchmarkSparsePCA/inactive                    3          44178431 ns/op        35659888 B/op         31 allocs/op
+BenchmarkSparsePCA/wide                       63           2084765 ns/op         5248382 B/op         40 allocs/op
+BenchmarkSparsePCA/offset                     60           2386403 ns/op          691840 B/op         17 allocs/op
+BenchmarkSparsePCA/control                    92           1544943 ns/op          691840 B/op         17 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparsePCA/narrow                     61           2240680 ns/op          186624 B/op         17 allocs/op
+BenchmarkSparsePCA/tall                       19           7467961 ns/op        14880667 B/op         30 allocs/op
+BenchmarkSparsePCA/scattered                   8          15668943 ns/op        18714432 B/op         30 allocs/op
+BenchmarkSparsePCA/inactive                    3          44597458 ns/op        35659888 B/op         31 allocs/op
+BenchmarkSparsePCA/wide                       60           2103951 ns/op         5251710 B/op         40 allocs/op
+BenchmarkSparsePCA/offset                     60           2385392 ns/op          691840 B/op         17 allocs/op
+BenchmarkSparsePCA/control                    92           1546028 ns/op          691840 B/op         17 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow               278            515132 ns/op          179456 B/op         19 allocs/op
+BenchmarkCSRPCA/tall                  70           2066850 ns/op         1526400 B/op         19 allocs/op
+BenchmarkCSRPCA/scattered             15           8560425 ns/op         6004608 B/op         19 allocs/op
+BenchmarkCSRPCA/inactive             178            805571 ns/op          750400 B/op         21 allocs/op
+BenchmarkCSRPCA/wide                 180            795812 ns/op         1049408 B/op         25 allocs/op
+BenchmarkCSRPCA/offset               162            884758 ns/op          694080 B/op         21 allocs/op
+BenchmarkCSRPCA/control               78           1813630 ns/op          740992 B/op         18 allocs/op
+BenchmarkSparsePCA/narrow             79           1744484 ns/op          209290 B/op         20 allocs/op
+BenchmarkSparsePCA/tall               40           3435786 ns/op         1566028 B/op         20 allocs/op
+BenchmarkSparsePCA/scattered          14           9438676 ns/op         6004772 B/op         21 allocs/op
+BenchmarkSparsePCA/inactive          120           1193214 ns/op          753502 B/op         22 allocs/op
+BenchmarkSparsePCA/wide              164            869318 ns/op         1049521 B/op         26 allocs/op
+BenchmarkSparsePCA/offset            100           1353788 ns/op          701466 B/op         22 allocs/op
+BenchmarkSparsePCA/control            92           1570553 ns/op          691840 B/op         17 allocs/op
+PASS

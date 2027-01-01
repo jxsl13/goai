@@ -269,3 +269,13 @@ func ExampleGaussianNB_FitCSR() {
 	fmt.Println(labels, scores[0][0] > scores[0][1], probs[0])
 	// Output: [0 0 1 1] true [1 0]
 }
+
+func ExamplePCA_FitCSR() {
+	x := classic.CSR{Cols: 3, RowPtr: []int{0, 1, 1, 2}, ColInd: []int{1, 1}, Values: []float64{-2, 2}}
+	var p classic.PCA
+	if err := p.FitCSR(x, 1); err != nil {
+		panic(err)
+	}
+	fmt.Println(p.Mean, p.ExplainedVariance)
+	// Output: [0 0 0] [4]
+}

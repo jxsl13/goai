@@ -713,12 +713,18 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 	if ncomp < 1 || ncomp > d {
 		return fmt.Errorf("classic: ncomp %d outside [1,%d]", ncomp, d)
 	}
-	mean := make([]float64, d)
 	for _, row := range x {
 		if len(row) != d {
 			return fmt.Errorf("classic: PCA ragged X (row width %d, want %d)", len(row), d)
 		}
 	}
+	if n >= 64 && d >= 64 && d <= binaryMaxFeatures {
+		if csr := compressSparseRows(x); csr != nil {
+			defer releaseCompressedRows(csr)
+			return p.fitSparsePCA(*csr, ncomp)
+		}
+	}
+	mean := make([]float64, d)
 	first := pcaSumPrefix(mean, x)
 	for _, row := range x[first:] {
 		for j, v := range row {
