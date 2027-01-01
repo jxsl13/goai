@@ -15,6 +15,70 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Embedding AdamW on Apple M2 Pro, 2027-01-01
+
+For a 32,768-row vocabulary, 128 input tokens can touch at most 0.39%
+of the embedding rows. ARM64 AdamF32 now tracks which 256-element
+blocks in large matrices have required a full update. If both moments
+are known to be positive zero, NEON checks every gradient bit in the
+block before applying just the weight decay. Any previous activity
+requires the ordinary moment update even when the current gradient
+is zero. A sample selects the algorithm only. It never authorizes
+skipping arithmetic. Dense inputs retire tracking for that tensor.
+
+Tracking uses one byte per block (32 KiB for 32,768 × 256), in addition
+to the existing moments. Gains can shrink during training as more rows
+become active. The scalar scan pilot lost on one worker, so other
+architectures retain the existing update path.
+
+Median milliseconds per complete eight-worker GPT training step on
+the same initial FP32 weights. Arrows show previous → new. Each step
+includes attention, loss, backpropagation and AdamW. PyTorch 2.12.1
+uses causal scaled dot product attention and fused AdamW.
+
+| Workload | Pure Go | GoAI Accelerate | PyTorch |
+|---|---:|---:|---:|
+| GPT | 89.858 → 89.665 | 48.635 → 48.126 | 50.590 |
+| WideVocabulary | 29.482 → 28.717 | 17.864 → 17.088 | 18.659 |
+| Short | 6.665 → 6.518 | 3.000 → 2.966 | 4.448 |
+| Long | 32.003 → 31.908 | 13.315 → 13.181 | 14.791 |
+
+Accelerate led PyTorch by 1.05–1.50×. Pure Go remained slower than
+PyTorch. All four models matched their previous GoAI parameters byte
+for byte after seven updates on both builds.
+
+Isolated FP32 optimizer medians in milliseconds with dense gradient
+storage. Torch columns show fused / foreach. The rotating case includes
+clearing the old rows and filling the next batch. Other cases reuse
+the same gradient. The final row is a fully active control.
+
+| Table | Active rows | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---:|---:|---:|---:|---:|
+| 4096 × 128 | 128 | 0.2275 → 0.0825 | 0.2633 / 0.5057 | 0.0900 → 0.0515 | 0.1176 / 0.4251 |
+| 32768 × 256 | 128 | 3.5567 → 1.1505 | 3.8877 / 8.1480 | 1.3637 → 0.5822 | 1.4391 / 3.8990 |
+| 32768 × 256 | 128 rotating | 3.6020 → 1.2696 | 3.9683 / 8.2067 | 1.3805 → 0.6678 | 1.4820 / 3.9910 |
+| 32768 × 256 | 2048 | 3.5685 → 1.3533 | 3.8839 / 8.1381 | 1.3223 → 0.6547 | 1.4194 / 3.9101 |
+| 32768 × 256 | 32768 | 3.5650 → 3.5912 | 3.9035 / 8.1467 | 1.3227 → 1.3189 | 1.4388 / 3.9688 |
+
+Sparse cases improved 1.75–3.09× over prior GoAI. The dense control
+took 0.7% longer at one worker and 0.3% less time at eight workers.
+The [raw timings](../internal/benchcompare/leadership/evidence/m2-embedding-adam-20270101/timings.csv)
+cover eight alternating rounds with 16 timed optimizer updates or
+six GPT steps after one warmup, learning rate 0.001 and weight decay 0.1.
+
+Use Go 1.27.5 to build `4657239e3` with the expanded
+`nn/adam_f32_bench_test.go`, then repeat with the after suffix on this
+revision. Export the fixtures once from the baseline.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/nn-before ./nn
+CGO_ENABLED=0 go test -c -o /tmp/gpt-before ./internal/benchcompare
+CGO_ENABLED=1 GOEXPERIMENT=simd go test -c -o /tmp/accel-before ./internal/benchcompare
+fixtures=$(mktemp -d)
+GOMAXPROCS=8 GOAI_BENCH_ADAMW_EXPORT="$fixtures" /tmp/gpt-before -test.run=^$ -test.bench=^BenchmarkCPUAdamWTraining$ -test.benchtime=1x
+python3 internal/benchcompare/adam_f32_compare.py --embeddings /tmp/nn-before /tmp/nn-after /tmp/gpt-before /tmp/gpt-after "$fixtures" /tmp/accel-before /tmp/accel-after
+```
+
 ## Wide vocabulary training on Apple M2 Pro, 2027-01-01
 
 Two different allocations dominated a 32,768-token vocabulary training
