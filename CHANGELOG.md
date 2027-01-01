@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated SAM perturbation and restore. With fixed gradients and AdamW, a 1024 × 1024 BF16 update fell from 23.67 to 1.61 ms on eight M2 Pro workers. [SAM measurements](docs/benchmarking.md#mixed-sam-on-apple-m2-pro-2027-01-01)
+
 - Accelerated Lookahead initialization and synchronization. Five AdamW steps and one sync on 1024 × 1024 FP16 weights fell from 10.88 to 1.47 ms on eight M2 Pro workers. [Lookahead measurements](docs/benchmarking.md#lookahead-on-apple-m2-pro-2027-01-01)
 
 - Vectorized native and mixed AdEMAMix updates on ARM64. A 1024 × 1024 FP32 step fell from 2.49 to 1.03 ms on one M2 Pro worker. [AdEMAMix vector measurements](docs/benchmarking.md#arm64-ademamix-on-apple-m2-pro-2027-01-01)

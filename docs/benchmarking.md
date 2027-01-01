@@ -15,6 +15,65 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed SAM on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads and writes took 75% of CPU samples in a BF16 SAM
+update with AdamW. The new implementation carries the same FP64 sum of
+squares across gradient tiles in parameter order. Independent workers
+apply and restore perturbations. ARM64 vector instructions save the
+rounded perturbation separately from the fused ascent calculation.
+Strided parameters and overlapping inputs retain scalar ascent.
+
+These CPU benchmarks use fixed gradients for both calls, excluding both
+model evaluations. SAM measures the global norm, ascent and restore.
++AdamW also includes the base optimizer. T marks a transposed gradient.
+Median milliseconds per update, previous GoAI → tiled Go → final.
+PyTorch 2.12.1 uses eager SAM operations and fused AdamW with FP64 /
+parameter-precision state. A transposed gradient is copied to the
+parameter layout inside the timed AdamW case. GoAI keeps FP64 state.
+
+| Work | Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---|---:|---:|---:|---:|
+| SAM | F32 | BF16 | 4096 × 16 | 0.892 → 0.131 → 0.102 | 0.116 / 0.050 | 0.888 → 0.130 → 0.102 | 0.314 / 0.153 |
+| SAM | F32 | F16 | 1024 × 1024 | 14.434 → 2.150 → 1.684 | 1.845 / 0.730 | 14.381 → 1.433 → 1.381 | 1.103 / 0.505 |
+| SAM | F32 | BF16 | 1024 × 1024 | 14.459 → 2.053 → 1.586 | 1.841 / 0.727 | 14.416 → 1.343 → 1.339 | 1.081 / 0.511 |
+| SAM | F16 | F16 | 1024 × 1024 | 24.878 → 2.636 → 2.137 | 1.821 / 1.392 | 24.868 → 1.455 → 1.322 | 1.087 / 0.346 |
+| SAM | BF16 | BF16 | 1024 × 1024 | 23.528 → 2.554 → 2.046 | 2.454 / 1.107 | 23.525 → 1.420 → 1.289 | 1.116 / 0.520 |
+| SAM | BF16 | F32 | 1024 × 1024 | 19.469 → 2.426 → 1.933 | 2.482 / 1.333 | 19.443 → 1.308 → 1.221 | 1.245 / 0.607 |
+| SAM | F64 | BF16 | 1024 × 1024 | 14.983 → 2.306 → 1.947 | 1.319 / 1.315 | 14.912 → 1.550 → 1.585 | 0.822 / 0.816 |
+| SAM | F32 | F32 | 1024 × 1024 | 2.689 → 1.953 → 1.455 | 1.887 / 0.576 | 2.898 → 1.337 → 1.267 | 1.197 / 0.413 |
+| SAM | F32 | F32 | 512 × 512 T | 3.247 → 0.763 → 0.659 | 0.586 / 0.290 | 3.195 → 0.586 → 0.565 | 0.504 / 0.210 |
+| SAM | F32 | BF16 | 512 × 512 T | 3.612 → 0.806 → 0.701 | 0.586 / 0.310 | 3.587 → 0.586 → 0.569 | 0.506 / 0.243 |
+| +AdamW | F32 | BF16 | 4096 × 16 | 0.977 → 0.200 → 0.172 | 0.216 / 0.099 | 0.944 → 0.181 → 0.153 | 0.464 / 0.227 |
+| +AdamW | F32 | F16 | 1024 × 1024 | 15.699 → 3.394 → 2.977 | 3.195 / 1.246 | 14.619 → 1.629 → 1.625 | 1.581 / 0.658 |
+| +AdamW | F32 | BF16 | 1024 × 1024 | 15.689 → 3.260 → 2.843 | 3.199 / 1.254 | 14.660 → 1.584 → 1.591 | 1.574 / 0.658 |
+| +AdamW | F16 | F16 | 1024 × 1024 | 26.276 → 4.025 → 3.583 | 3.146 / 1.994 | 24.991 → 1.717 → 1.647 | 1.524 / 0.495 |
+| +AdamW | BF16 | BF16 | 1024 × 1024 | 25.020 → 4.002 → 3.554 | 4.077 / 2.002 | 23.667 → 1.680 → 1.610 | 1.640 / 0.699 |
+| +AdamW | BF16 | F32 | 1024 × 1024 | 20.836 → 3.793 → 3.371 | 4.100 / 2.235 | 19.621 → 1.589 → 1.527 | 1.688 / 0.763 |
+| +AdamW | F64 | BF16 | 1024 × 1024 | 16.147 → 3.442 → 3.214 | 2.377 / 2.373 | 15.175 → 1.806 → 1.794 | 1.158 / 1.166 |
+| +AdamW | F32 | F32 | 1024 × 1024 | 4.037 → 3.045 → 2.632 | 3.216 / 1.095 | 3.254 → 1.627 → 1.563 | 1.640 / 0.557 |
+| +AdamW | F32 | F32 | 512 × 512 T | 3.763 → 1.206 → 1.099 | 0.915 / 0.382 | 3.344 → 0.719 → 0.697 | 0.701 / 0.395 |
+| +AdamW | F32 | BF16 | 512 × 512 T | 4.068 → 1.278 → 1.171 | 0.917 / 0.461 | 3.718 → 0.740 → 0.708 | 0.696 / 0.335 |
+
+On eight workers, SAM with AdamW improved 15.18× for FP16 and 14.70×
+for BF16 against prior GoAI. The 4096 × 16 adapter beat the faster
+Torch control by 1.49× with AdamW and 1.50× without it. The faster
+Torch control won the remaining 38 comparisons. All twenty final
+parameter buffers matched prior GoAI byte for byte after seven updates.
+Maximum absolute differences were below 4e-16 against the FP64 control
+and at most 0.0078125 against native state. Separate tests check the
+weights observed during the second callback against a scalar oracle.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/after ./nn`.
+For `/tmp/before`, use `101f2be03` plus the new
+`nn/optim_mixed_bench_test.go`. For `/tmp/tiled`, use a Go overlay
+replacing `nn/sam_arm64.go` with the body of `nn/sam_other.go` without
+its build constraint and excluding `nn/sam_arm64.s`. Run
+`python3 internal/benchcompare/sam_compare.py /tmp/before /tmp/tiled /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-sam-20270101/timings.csv)
+cover eight alternating rounds with six measured iterations after warmup,
+radius 0.05, learning rate 1/1024 and weight decay 0.01.
+
 ## Lookahead on Apple M2 Pro, 2027-01-01
 
 Profiling a BF16 Lookahead cycle exposed repeated tensor indexing during

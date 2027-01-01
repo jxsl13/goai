@@ -1,0 +1,80 @@
+#include "textflag.h"
+
+#define CHECK_SELF(D, S) WORD $(0x4e60e400 | (S)<<16 | (S)<<5 | (D))
+
+#define WEIGHTS32 \
+	VLD1 (R0), [V8.S4, V9.S4]; \
+	VFCVTL V8.S2, V0.D2; VFCVTL2 V8.S4, V1.D2; \
+	VFCVTL V9.S2, V2.D2; VFCVTL2 V9.S4, V3.D2
+#define WEIGHTS64 VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+#define STORE32 \
+	VFCVTN V0.D2, V8.S2; VFCVTN2 V1.D2, V8.S4; \
+	VFCVTN V2.D2, V9.S2; VFCVTN2 V3.D2, V9.S4; \
+	VST1.P [V8.S4, V9.S4], 32(R0)
+#define STORE64 VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+
+// Round alpha*fast before accumulating (1-alpha)*slow. If a result
+// is NaN, replay from that group before either copy has been changed.
+#define SYNC(LOAD, STORE) \
+	MOVD fast+0(FP), R0; MOVD slow+8(FP), R1; MOVD n+32(FP), R2; MOVD ZR, R3; \
+	FMOVD alpha+16(FP), F16; VDUP V16.D[0], V16.D2; \
+	FMOVD beta+24(FP), F17; VDUP V17.D[0], V17.D2; \
+	loop: LOAD; VLD1 (R1), [V4.D2, V5.D2, V6.D2, V7.D2]; \
+	VFMUL V16.D2, V0.D2, V0.D2; VFMUL V16.D2, V1.D2, V1.D2; \
+	VFMUL V16.D2, V2.D2, V2.D2; VFMUL V16.D2, V3.D2, V3.D2; \
+	VFMLA V4.D2, V17.D2, V0.D2; VFMLA V5.D2, V17.D2, V1.D2; \
+	VFMLA V6.D2, V17.D2, V2.D2; VFMLA V7.D2, V17.D2, V3.D2; \
+	CHECK_SELF(12, 0); CHECK_SELF(13, 1); CHECK_SELF(14, 2); CHECK_SELF(15, 3); \
+	VAND V13.B16, V12.B16, V12.B16; VAND V15.B16, V14.B16, V14.B16; \
+	VAND V14.B16, V12.B16, V12.B16; WORD $0x6e31a98c; /* UMINV B12, V12.16B */ \
+	VMOV V12.B[0], R7; CBZ R7, done; \
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R1); STORE; \
+	ADD $8, R3, R3; CMP R2, R3; BLT loop; \
+	done: MOVD R3, done+40(FP); RET
+
+#define GRAD32 \
+	VLD1.P 32(R1), [V10.S4, V11.S4]; \
+	VFCVTL V10.S2, V4.D2; VFCVTL2 V10.S4, V5.D2; \
+	VFCVTL V11.S2, V6.D2; VFCVTL2 V11.S4, V7.D2
+#define GRAD64 VLD1.P 64(R1), [V4.D2, V5.D2, V6.D2, V7.D2]
+
+// Replay the first group with a NaN using scalar payload propagation.
+#define CHECK \
+	CHECK_SELF(12, 0); CHECK_SELF(13, 1); CHECK_SELF(14, 2); CHECK_SELF(15, 3); \
+	VAND V13.B16, V12.B16, V12.B16; VAND V15.B16, V14.B16, V14.B16; \
+	VAND V14.B16, V12.B16, V12.B16; WORD $0x6e31a98c; /* UMINV B12, V12.16B */ \
+	VMOV V12.B[0], R7; CBZ R7, done
+
+// The scalar ARM64 loop stores a rounded FP64 perturbation but
+// contracts the multiplication into the ascending weight update.
+#define ASCEND(LOAD, GRAD, STORE) \
+	MOVD p+0(FP), R0; MOVD grad+8(FP), R1; MOVD pert+16(FP), R2; \
+	FMOVD scale+24(FP), F16; VDUP V16.D[0], V16.D2; MOVD n+32(FP), R3; MOVD ZR, R4; \
+	loop: LOAD; GRAD; \
+	VFMUL V16.D2, V4.D2, V8.D2; VFMUL V16.D2, V5.D2, V9.D2; \
+	VFMUL V16.D2, V6.D2, V10.D2; VFMUL V16.D2, V7.D2, V11.D2; \
+	VFMLA V4.D2, V16.D2, V0.D2; VFMLA V5.D2, V16.D2, V1.D2; \
+	VFMLA V6.D2, V16.D2, V2.D2; VFMLA V7.D2, V16.D2, V3.D2; \
+	CHECK; VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], 64(R2); STORE; \
+	ADD $8, R4, R4; CMP R3, R4; BLT loop; \
+	done: MOVD R4, done+40(FP); RET
+
+#define RESTORE(LOAD, STORE) \
+	MOVD p+0(FP), R0; MOVD pert+8(FP), R1; MOVD n+16(FP), R3; MOVD ZR, R4; \
+	loop: LOAD; VLD1.P 64(R1), [V4.D2, V5.D2, V6.D2, V7.D2]; \
+	VFSUB V4.D2, V0.D2, V0.D2; VFSUB V5.D2, V1.D2, V1.D2; \
+	VFSUB V6.D2, V2.D2, V2.D2; VFSUB V7.D2, V3.D2, V3.D2; \
+	CHECK; STORE; ADD $8, R4, R4; CMP R3, R4; BLT loop; \
+	done: MOVD R4, done+24(FP); RET
+
+TEXT ·samAscend32NEON(SB), NOSPLIT, $0-48
+	ASCEND(WEIGHTS32, GRAD32, STORE32)
+
+TEXT ·samAscend64NEON(SB), NOSPLIT, $0-48
+	ASCEND(WEIGHTS64, GRAD64, STORE64)
+
+TEXT ·samRestore32NEON(SB), NOSPLIT, $0-32
+	RESTORE(WEIGHTS32, STORE32)
+
+TEXT ·samRestore64NEON(SB), NOSPLIT, $0-32
+	RESTORE(WEIGHTS64, STORE64)
