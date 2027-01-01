@@ -1268,8 +1268,17 @@ func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
 	if b.binary != nil {
 		m.root = b.buildBits(len(x), d)
 	} else {
-		b.initColumns(len(x), d)
-		m.root = b.build(0, len(x), 0)
+		var sparse *CSR
+		if len(x) >= 128 && len(x) <= 1<<26 && d >= 64 && d <= binaryMaxFeatures {
+			sparse = compressSparseRows(x)
+		}
+		if sparse != nil {
+			m.root = b.buildSparseTree(*sparse)
+			releaseCompressedRows(sparse)
+		} else {
+			b.initColumns(len(x), d)
+			m.root = b.build(0, len(x), 0)
+		}
 	}
 	m.nodes, m.levels = cartLayout(m.root, true)
 	m.classes = classes

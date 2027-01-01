@@ -279,3 +279,17 @@ func ExamplePCA_FitCSR() {
 	fmt.Println(p.Mean, p.ExplainedVariance)
 	// Output: [0 0 0] [4]
 }
+
+func ExampleDecisionTreeClassifier_FitCSR() {
+	x := classic.CSR{Cols: 3, RowPtr: []int{0, 1, 1, 2, 3}, ColInd: []int{1, 1, 2}, Values: []float64{-2, -1, 3}}
+	tree := classic.NewDecisionTreeClassifier()
+	if err := tree.FitCSR(x, []int{4, 7, 4, 7}); err != nil {
+		panic(err)
+	}
+	labels, err := tree.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels)
+	// Output: [4 7 4 7]
+}

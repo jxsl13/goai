@@ -1,0 +1,99 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseCART/topics-12                 12          11983264 ns/op        11760918 B/op        495 allocs/op
+BenchmarkSparseCART/wide-12                    9          14839782 ns/op        21664209 B/op       1114 allocs/op
+BenchmarkSparseCART/signed-12                 16           7743417 ns/op         6501740 B/op        306 allocs/op
+BenchmarkSparseCART/entropy-12                22           6014443 ns/op         5932649 B/op        423 allocs/op
+BenchmarkSparseCART/quantized-12              16           8251474 ns/op        11743066 B/op        376 allocs/op
+BenchmarkSparseCART/noisy-12                  16           8203612 ns/op         4580234 B/op        325 allocs/op
+BenchmarkSparseCART/control-12                84           1760255 ns/op          727116 B/op         89 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRCART/topics-12                    80           1764033 ns/op         1008387 B/op         15 allocs/op
+BenchmarkCSRCART/wide-12                     357            400571 ns/op          454453 B/op         15 allocs/op
+BenchmarkCSRCART/signed-12                    78           1856972 ns/op         1122745 B/op         15 allocs/op
+BenchmarkCSRCART/entropy-12                  150            961290 ns/op          482865 B/op         17 allocs/op
+BenchmarkCSRCART/quantized-12                156            922842 ns/op          859473 B/op         15 allocs/op
+BenchmarkCSRCART/noisy-12                    128           1108848 ns/op          383036 B/op         15 allocs/op
+BenchmarkCSRCART/control-12                   80           1846481 ns/op          754384 B/op         90 allocs/op
+BenchmarkSparseCART/topics-12                 72           1978150 ns/op         1306080 B/op         20 allocs/op
+BenchmarkSparseCART/wide-12                  253            556693 ns/op          489096 B/op         18 allocs/op
+BenchmarkSparseCART/signed-12                 69           2037400 ns/op         1568005 B/op         21 allocs/op
+BenchmarkSparseCART/entropy-12               130           1088836 ns/op          569122 B/op         21 allocs/op
+BenchmarkSparseCART/quantized-12             130           1094463 ns/op         1055728 B/op         20 allocs/op
+BenchmarkSparseCART/noisy-12                 100           1222254 ns/op          484190 B/op         21 allocs/op
+BenchmarkSparseCART/control-12                84           1751785 ns/op          727124 B/op         89 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRCART/topics-12                    81           1743800 ns/op         1008516 B/op         15 allocs/op
+BenchmarkCSRCART/wide-12                     363            395681 ns/op          454450 B/op         15 allocs/op
+BenchmarkCSRCART/signed-12                    80           1840454 ns/op         1122746 B/op         15 allocs/op
+BenchmarkCSRCART/entropy-12                  152            946750 ns/op          482864 B/op         17 allocs/op
+BenchmarkCSRCART/quantized-12                154            924707 ns/op          859472 B/op         15 allocs/op
+BenchmarkCSRCART/noisy-12                    128           1111756 ns/op          383042 B/op         15 allocs/op
+BenchmarkCSRCART/control-12                   78           1830904 ns/op          754379 B/op         90 allocs/op
+BenchmarkSparseCART/topics-12                 72           1975598 ns/op         1283661 B/op         20 allocs/op
+BenchmarkSparseCART/wide-12                  253            555715 ns/op          488513 B/op         18 allocs/op
+BenchmarkSparseCART/signed-12                 70           2022084 ns/op         1472472 B/op         21 allocs/op
+BenchmarkSparseCART/entropy-12               133           1081309 ns/op          558597 B/op         21 allocs/op
+BenchmarkSparseCART/quantized-12             132           1089898 ns/op         1065955 B/op         20 allocs/op
+BenchmarkSparseCART/noisy-12                 100           1207388 ns/op          475690 B/op         21 allocs/op
+BenchmarkSparseCART/control-12                85           1748157 ns/op          727126 B/op         89 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseCART/topics-12                 12          11783108 ns/op        11761323 B/op        495 allocs/op
+BenchmarkSparseCART/wide-12                    9          14439310 ns/op        21664222 B/op       1114 allocs/op
+BenchmarkSparseCART/signed-12                 18           7770729 ns/op         6501720 B/op        306 allocs/op
+BenchmarkSparseCART/entropy-12                24           5815547 ns/op         5932921 B/op        424 allocs/op
+BenchmarkSparseCART/quantized-12              16           8302633 ns/op        11743010 B/op        376 allocs/op
+BenchmarkSparseCART/noisy-12                  15           8623072 ns/op         4580224 B/op        325 allocs/op
+BenchmarkSparseCART/control-12                84           1760675 ns/op          727121 B/op         89 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseCART/topics-12                 12          11593806 ns/op        11760428 B/op        494 allocs/op
+BenchmarkSparseCART/wide-12                    8          15482750 ns/op        21664238 B/op       1114 allocs/op
+BenchmarkSparseCART/signed-12                 16           7610073 ns/op         6501732 B/op        306 allocs/op
+BenchmarkSparseCART/entropy-12                25           5776423 ns/op         5932633 B/op        423 allocs/op
+BenchmarkSparseCART/quantized-12              16           8081073 ns/op        11743036 B/op        376 allocs/op
+BenchmarkSparseCART/noisy-12                  16           8239125 ns/op         4580249 B/op        325 allocs/op
+BenchmarkSparseCART/control-12                84           1754310 ns/op          727126 B/op         89 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRCART/topics-12                    81           1759022 ns/op         1008448 B/op         15 allocs/op
+BenchmarkCSRCART/wide-12                     363            395601 ns/op          454451 B/op         15 allocs/op
+BenchmarkCSRCART/signed-12                    78           1846451 ns/op         1122746 B/op         15 allocs/op
+BenchmarkCSRCART/entropy-12                  148            969525 ns/op          482864 B/op         17 allocs/op
+BenchmarkCSRCART/quantized-12                150            957012 ns/op          859472 B/op         15 allocs/op
+BenchmarkCSRCART/noisy-12                    124           1143409 ns/op          383040 B/op         15 allocs/op
+BenchmarkCSRCART/control-12                   76           1985274 ns/op          754378 B/op         90 allocs/op
+BenchmarkSparseCART/topics-12                 66           1965770 ns/op         1208804 B/op         19 allocs/op
+BenchmarkSparseCART/wide-12                  252            556513 ns/op          488645 B/op         18 allocs/op
+BenchmarkSparseCART/signed-12                 70           2027019 ns/op         1465093 B/op         21 allocs/op
+BenchmarkSparseCART/entropy-12               135           1054301 ns/op          550614 B/op         21 allocs/op
+BenchmarkSparseCART/quantized-12             134           1072057 ns/op         1050811 B/op         20 allocs/op
+BenchmarkSparseCART/noisy-12                 100           1215427 ns/op          480850 B/op         20 allocs/op
+BenchmarkSparseCART/control-12                78           1823235 ns/op          727115 B/op         89 allocs/op
+PASS
