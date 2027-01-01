@@ -16,19 +16,29 @@ func decodeRowsARM64(x *tensor.Tensor, weight []byte, qt QuantType, m, n, k, rb 
 	src := x.Storage().F32()[x.Offset():][:m*k]
 	result := tensor.New(tensor.F32, tensor.Shape{m, n})
 	dst := result.Storage().F32()
-	qmatmulParallelChunks(n, m*k, func(lo, hi int) {
-		row, holder := borrowQuantScratch(k)
+	qmatmulParallelChunksAligned(n, m*k, 2, func(lo, hi int) {
+		buf, holder := borrowQuantScratch(2 * k)
 		defer releaseQuantScratch(holder)
-		for col := lo; col < hi; col++ {
-			decode(row, weight[col*rb:][:rb])
-			for r := 0; r < m; r += 4 {
+		for col := lo; col < hi; col += 2 {
+			decode(buf[:k:k], weight[col*rb:][:rb])
+			// Duplicate only the pointer for an odd tail and store valid cells.
+			w1 := &buf[0]
+			if col+1 < hi {
+				decode(buf[k:], weight[(col+1)*rb:][:rb])
+				w1 = &buf[k]
+			}
+			for r := 0; r < m; r += 2 {
 				var sums [4]float32
-				// Repeat the final valid input to fill a partial tile.
-				dotStrict4(&src[r*k], &src[min(r+1, m-1)*k],
-					&src[min(r+2, m-1)*k], &src[min(r+3, m-1)*k],
-					&row[0], order, &sums[0], k/qkK)
-				for j := range min(4, m-r) {
-					dst[(r+j)*n+col] = sums[j]
+				dotDecode2x2(&src[r*k], &src[min(r+1, m-1)*k], &buf[0], w1, order, &sums[0], k/qkK)
+				dst[r*n+col] = sums[0]
+				if col+1 < hi {
+					dst[r*n+col+1] = sums[1]
+				}
+				if r+1 < m {
+					dst[(r+1)*n+col] = sums[2]
+					if col+1 < hi {
+						dst[(r+1)*n+col+1] = sums[3]
+					}
 				}
 			}
 		}
@@ -45,4 +55,4 @@ var linearOrder = [16]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 var q6Order = [16]byte{0, 2, 4, 6, 1, 3, 5, 7, 8, 10, 12, 14, 9, 11, 13, 15}
 
 //go:noescape
-func dotStrict4(a, b, c, d, w *float32, order *byte, out *float32, blocks int)
+func dotDecode2x2(x0, x1, w0, w1 *float32, order *byte, out *float32, blocks int)
