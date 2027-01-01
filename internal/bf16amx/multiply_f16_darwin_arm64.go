@@ -31,7 +31,7 @@ var activationF16Pool = sync.Pool{New: func() any { return new(activationF16Scra
 
 // EligibleF16 reports whether a packed half-operand projection fits the AMX kernel.
 func EligibleF16(m, n, k int) bool {
-	return n%32 == 0 && k%4 == 0 && eligible(m, n, k, 16384)
+	return n%32 == 0 && k%4 == 0 && EligibleQuant(m, n, k)
 }
 
 // F16Projection is one output matrix and its weight-panel packer.

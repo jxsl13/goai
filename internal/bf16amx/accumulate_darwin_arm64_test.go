@@ -111,3 +111,24 @@ func BenchmarkDequantizedPanel(b *testing.B) {
 		})
 	}
 }
+
+func TestTransposePanelStride(t *testing.T) {
+	const width, features, stride = 32, 132, 148
+	src := make([]float32, width*stride+1)[1:]
+	for i := range src {
+		src[i] = math.Float32frombits(uint32(i) * 0x9e3779b9)
+	}
+	out := make([]float32, width*features+2)
+	out[0], out[len(out)-1] = 1, 2
+	transposePanel(&out[1], &src[0], width, features, stride)
+	if out[0] != 1 || out[len(out)-1] != 2 {
+		t.Fatal("panel overrun")
+	}
+	for row := range width {
+		for col := range features {
+			if math.Float32bits(out[1+col*width+row]) != math.Float32bits(src[row*stride+col]) {
+				t.Fatalf("incorrect transpose at row %d feature %d", row, col)
+			}
+		}
+	}
+}

@@ -142,7 +142,7 @@ func TestNemotronHChunkedCPU(t *testing.T) {
 			start := 0
 			for _, end := range ends {
 				part := tokens[start:end]
-				got, err := m.run(ctx, batch, part, true)
+				got, err := m.run(ctx, batch, part, len(part))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -216,7 +216,7 @@ func checkNemotronHCPU(t *testing.T, m *quantNemotronH, prompt []int, cpu backen
 	ctx := backend.NewContext().WithBackend(cpu)
 	serial := m.newState()
 	for i, id := range prompt {
-		score := i == 15 || i == 31 || i == 63 || i == 129 || i == 513
+		score := i == 1 || i == 2 || i == 3 || i == 7 || i == 14 || i == 15 || i == 16 || i == 31 || i == 63 || i == 129 || i == 513
 		logits, err := m.decode(ctx, serial, id, score)
 		if err != nil {
 			t.Fatal(err)
@@ -302,7 +302,7 @@ func BenchmarkNemotronHCPUGeneration(b *testing.B) {
 		}
 	}
 	generate(3)
-	sizes := []int{16, 32, 64, 128}
+	sizes := []int{4, 8, 15, 16, 17, 32, 64, 128}
 	if len(prompt) >= 512 {
 		sizes = append(sizes, 192, 512)
 	}
@@ -310,6 +310,58 @@ func BenchmarkNemotronHCPUGeneration(b *testing.B) {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
 			for b.Loop() {
 				generate(n)
+			}
+		})
+	}
+}
+
+func TestNemotronHLastPromptRow(t *testing.T) {
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Skip("requires CPU")
+	}
+	ctx := backend.NewContext().WithBackend(cpu)
+	for _, raw := range []*gguf.RawFileHandle{testutil.DenseNemotronHFixture(t), testutil.NemotronHFixture(t)} {
+		t.Run(raw.Metadata[ggufArch].(string), func(t *testing.T) {
+			m, err := loadQuantNemotronH(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			tokens := []int{1, 5, 8, 2, 7, 3, 11, 13, 9, 10, 15, 3, 4, 0, 9, 7, 14}
+			for _, n := range []int{1, 2, 3, 4, 15, 16, 17} {
+				all, last := m.newState(), m.newState()
+				full, err := m.run(ctx, all, tokens[:n], n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := m.run(ctx, last, tokens[:n], 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Shape()[0] != 1 || got.Shape()[1] != full.Shape()[1] {
+					t.Fatalf("prompt %d: unexpected score shape %v", n, got.Shape())
+				}
+				for j, v := range rowLogits(got) {
+					want := full.AtF64(n-1, j)
+					if !(math.Abs(v-want) <= 1e-5*max(1, math.Abs(want))) {
+						t.Fatalf("prompt %d score %d got %g want %g", n, j, v, want)
+					}
+				}
+				// Requesting fewer scores must leave the entire prompt in the state.
+				for _, id := range []int{6, 1} {
+					a, err := m.decode(ctx, all, id, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					b, err := m.decode(ctx, last, id, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(rowLogits(a), rowLogits(b)) {
+						t.Fatalf("prompt %d diverged on continuation %d", n, id)
+					}
+				}
 			}
 		})
 	}
