@@ -27,7 +27,11 @@ func (o samFixedGrad) Step(grad nn.GradFn) error {
 }
 
 func BenchmarkBF16SGD(b *testing.B) {
-	benchOptimizerShapes(b, []string{"sgd", "momentum"}, true)
+	benchOptimizerShapes(b, []string{"sgd", "momentum"}, "bf16-sgd")
+}
+
+func BenchmarkAdamWPrecision(b *testing.B) {
+	benchOptimizerShapes(b, []string{"adamw"}, "adamw")
 }
 
 func BenchmarkAdEMAMixPrecision(b *testing.B) {
@@ -77,10 +81,10 @@ func BenchmarkAdafactorPrecision(b *testing.B) {
 }
 
 func benchMixedOptimizerStep(b *testing.B, names []string) {
-	benchOptimizerShapes(b, names, false)
+	benchOptimizerShapes(b, names, "")
 }
 
-func benchOptimizerShapes(b *testing.B, names []string, bf16SGD bool) {
+func benchOptimizerShapes(b *testing.B, names []string, suite string) {
 	for _, name := range names {
 		type shapeCase struct {
 			p, g       tensor.Dtype
@@ -99,7 +103,10 @@ func benchOptimizerShapes(b *testing.B, names []string, bf16SGD bool) {
 			{tensor.F32, tensor.F32, 512, 512, true},
 			{tensor.F32, tensor.BF16, 512, 512, true},
 		}
-		if bf16SGD {
+		if suite == "adamw" {
+			cases = append(cases, shapeCase{tensor.F16, tensor.F32, 1024, 1024, false}, shapeCase{tensor.F64, tensor.F64, 1024, 1024, false}, shapeCase{tensor.BF16, tensor.BF16, 4096, 1024, false}, shapeCase{tensor.F32, tensor.BF16, 4096, 1024, false})
+		}
+		if suite == "bf16-sgd" {
 			cases = nil
 			for _, shape := range [][2]int{{4096, 16}, {513, 515}, {1024, 1024}, {4096, 1024}} {
 				for _, gd := range []tensor.Dtype{tensor.BF16, tensor.F32} {

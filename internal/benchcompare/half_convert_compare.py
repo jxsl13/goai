@@ -45,14 +45,16 @@ def bf16_conversion(case):
     return lambda: dst.copy_(src)
 
 
-def native_bf16_optimizer(case, *, tensor_momentum=False):
-    # This control trades FP64 accumulation for BF16 state. Include
+def native_optimizer(case, *, tensor_momentum=False):
+    # This control uses parameter-precision state. Include
     # conversion of FP32 gradients inside the timed update.
-    kind, _, gd, shape = case.split("-")
+    kind, pd, gd, shape, *layout = case.split("-")
     rows, cols = map(int, shape.split("x"))
     idx = torch.arange(rows * cols).view(rows, cols)
-    p = ((idx % 251 - 125).float() / 256).bfloat16()
+    p = ((idx % 251 - 125).float() / 256).to(DTYPES[pd])
     grad = ((idx % 239 - 119).float() / 1024).to(DTYPES[gd])
+    if layout:
+        grad = grad.t()
     lr = 1 / 1024
     if kind == "sgd":
         return lambda: p.add_(grad, alpha=-lr)
@@ -78,7 +80,7 @@ def native_bf16_optimizer(case, *, tensor_momentum=False):
 
         return lion
 
-    p.grad = grad if grad.dtype == p.dtype else torch.empty_like(p)
+    p.grad = grad if grad.dtype == p.dtype and grad.is_contiguous() else torch.empty_like(p)
     if kind == "adamw":
         opt = torch.optim.AdamW([p], lr=lr, weight_decay=0.01, fused=True)
     else:
@@ -95,8 +97,9 @@ def native_bf16_optimizer(case, *, tensor_momentum=False):
 
 def main():
     sgd = sys.argv[1] == "--bf16-sgd"
-    bf16 = sgd or sys.argv[1] == "--bf16"
-    if sgd:
+    adamw = sys.argv[1] == "--adamw"
+    bf16 = sys.argv[1] == "--bf16"
+    if sgd or adamw:
         opt_before, opt_after = sys.argv[2:]
         before, after = opt_before, opt_after
     else:
@@ -104,8 +107,8 @@ def main():
     arms = [("before", before, opt_before), ("after", after, opt_after),
             ("torch", None, None)]
     if bf16:
-        if not sgd:
-            arms.insert(1, ("integer", sys.argv[6], sys.argv[7]))
+        arms.insert(1, ("integer", sys.argv[6], sys.argv[7]))
+    if bf16 or sgd or adamw:
         arms.append(("native", None, None))
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "ns_per_op",
@@ -124,7 +127,7 @@ def main():
                             count = max(32, 16000000 // int(case.split("-")[-1]))
                         else:
                             if label == "native":
-                                fn = native_bf16_optimizer(case, tensor_momentum=sgd)
+                                fn = native_optimizer(case, tensor_momentum=sgd)
                             else:
                                 fn = optimizer(case)
                             count = 12
@@ -137,6 +140,8 @@ def main():
                 jobs = [(nn, "nn", "^BenchmarkMixedOptimizerStep$/" + suffix, "12x")]
                 if sgd:
                     jobs = [(nn, "nn", "^BenchmarkBF16SGD$", "12x")]
+                elif adamw:
+                    jobs = [(nn, "nn", "^BenchmarkAdamWPrecision$", "12x")]
                 elif threads == 1:
                     name = "BF16Narrow" if bf16 else "HalfConvert"
                     jobs.append((half, "internal/half", f"^Benchmark{name}$", "50ms"))
@@ -151,7 +156,9 @@ def main():
                             case = name.split("/")[1].removesuffix(f"-{threads}")
                             seen.append(case)
                             out.writerow((threads, trial, label, case, ns, size, allocs))
-                expected = 16 if sgd else 8 + ((15 if bf16 else 24) if threads == 1 else 0)
+                expected = 8 + ((15 if bf16 else 24) if threads == 1 else 0)
+                if sgd or adamw:
+                    expected = 16 if sgd else 14
                 assert len(seen) == expected and (not cases or cases == seen)
                 cases = seen
                 sys.stdout.flush()
