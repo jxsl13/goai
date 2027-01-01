@@ -15,6 +15,46 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Paired Adam-mini blocks on Apple M2 Pro, 2027-01-01
+
+The single-worker profile placed 94% of samples in the block update.
+Interleaving two full blocks gives the processor two independent sums of
+squared gradients without changing the order within either block. The
+pair uses two fixed-size conversion tiles per worker. An unpaired block
+and a short final block keep the existing loop. Dense blocks shorter than
+128 elements still use the grouped conversion path.
+
+Median milliseconds per warmed step. Each GoAI column shows previous →
+new. T indicates a transposed gradient. PyTorch 2.12.1 uses eager tensor
+operations and FP64 optimizer state, matching GoAI.
+
+| Shape | Parameter | Gradient | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| 4096 × 16 | F32 | BF16 | 0.131 → 0.130 | 0.114 | 0.055 → 0.052 | 0.321 |
+| 1024 × 1024 | F32 | F16 | 2.229 → 1.469 | 1.793 | 0.465 → 0.336 | 0.854 |
+| 1024 × 1024 | F32 | BF16 | 2.144 → 1.425 | 1.839 | 0.443 → 0.313 | 0.841 |
+| 1024 × 1024 | F16 | F16 | 2.539 → 1.696 | 1.812 | 0.504 → 0.379 | 0.827 |
+| 1024 × 1024 | BF16 | BF16 | 2.420 → 1.639 | 2.234 | 0.496 → 0.379 | 0.849 |
+| 1024 × 1024 | BF16 | F32 | 2.354 → 1.600 | 2.109 | 0.481 → 0.358 | 0.880 |
+| 1024 × 1024 | F64 | BF16 | 2.552 → 1.780 | 1.533 | 0.520 → 0.372 | 0.643 |
+| 1024 × 1024 | F32 | F32 | 2.176 → 1.332 | 1.790 | 0.441 → 0.312 | 0.790 |
+| 512 × 512 T | F32 | F32 | 0.708 → 0.510 | 0.588 | 0.191 → 0.151 | 0.360 |
+| 512 × 512 T | F32 | BF16 | 0.707 → 0.506 | 0.669 | 0.190 → 0.151 | 0.356 |
+
+The nine affected cases improved 1.39–1.63× on one worker and 1.26–1.42×
+on eight. The 16-column adapter is an unchanged control. GoAI led the FP64
+comparison in eight of ten one-worker cases and all ten on eight workers.
+Against the faster of both PyTorch controls, including reduced precision,
+GoAI led one case on one worker and nine on eight. No fused third-party
+Adam-mini kernel was measured.
+
+All ten parameter tensors matched baseline bitwise after seven updates.
+Tests also compare FP64 momentum and block variance against the scalar walk
+across odd block counts, partial blocks, multiple tiles and offset views.
+Repeat the [mixed Adam-mini procedure](#mixed-adam-mini-on-apple-m2-pro-2027-01-01)
+with complete baseline `0d016ae44` and this revision.
+[Raw timings and allocations for both controls](../internal/benchcompare/leadership/evidence/m2-adammini-pairs-20270101/timings.csv)
+
 ## Mixed Adam-mini on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes accounted for most of a 16.3 ms BF16

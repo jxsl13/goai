@@ -11,8 +11,8 @@ import (
 // A transposed parameter forces the scalar path. Compare all moments,
 // including a short final block and reductions spanning multiple tiles.
 func TestAdamMiniMixedBlocks(t *testing.T) {
-	for _, types := range [][2]tensor.Dtype{{tensor.F16, tensor.BF16}, {tensor.BF16, tensor.F32}, {tensor.F32, tensor.F16}, {tensor.F64, tensor.BF16}, {tensor.F16, tensor.F64}, {tensor.F32, tensor.F32}} {
-		for _, bs := range []int{1, 17, 127, 128, 257, 1031, 4099} {
+	for _, types := range [][2]tensor.Dtype{{tensor.F16, tensor.BF16}, {tensor.BF16, tensor.F32}, {tensor.F32, tensor.F16}, {tensor.F64, tensor.BF16}, {tensor.F64, tensor.F64}, {tensor.F16, tensor.F64}, {tensor.F32, tensor.F32}} {
+		for _, bs := range []int{1, 17, 127, 128, 257, 1024, 1031, 4096, 4099} {
 			t.Run(fmt.Sprintf("%v-%v-%d", types[0], types[1], bs), func(t *testing.T) {
 				const rows, cols = 131, 257
 				raw := tensor.New(types[0], tensor.Shape{rows + 2, cols})
@@ -43,7 +43,7 @@ func TestAdamMiniMixedBlocks(t *testing.T) {
 					return NewAdamMini([]*tensor.Tensor{x}, .003, WithAdamMiniBetas(.83, .951), WithAdamMiniWeightDecay(.07), WithAdamMiniBlockSizes([]int{bs}))
 				}
 				a, b := build(p), build(ref)
-				for step := range 4 {
+				for step := range 7 {
 					grad := g
 					if step == 1 {
 						grad = transposed(types[1])
