@@ -29,7 +29,9 @@
 //     the lazy instance-based baseline.
 //   - [GaussianNB] — Gaussian Naive Bayes, the fast probabilistic baseline.
 //   - [GaussianMixture] — Gaussian mixture models via EM (soft clustering /
-//     density estimation, diagonal or full covariance).
+//     density estimation, diagonal or full covariance). Diagonal models accept
+//     compressed rows through [GaussianMixture.FitCSR] and
+//     [GaussianMixture.EvaluateCSRInto].
 //   - [DBSCAN] — density-based clustering with noise (Ester et al. 1996), no K.
 //
 // [LinearRegression.LeaveOneOut], [GaussianNB.LeaveOneOut],

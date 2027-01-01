@@ -133,29 +133,52 @@ func TestExportMixture(t *testing.T) {
 				t.Fatalf("%s combined probabilities differ at %d", tc.name, i)
 			}
 		}
-		f, err := os.Create(filepath.Join(dir, tc.name+".bin"))
-		if err != nil {
+		writeMixture(t, dir, tc, m, x, q, prob, scores, labels)
+	}
+}
+
+func writeMixture(t *testing.T, dir string, tc mixtureCase, m *GaussianMixture, x, q, prob [][]float64, scores []float64, labels []int) {
+	f, err := os.Create(filepath.Join(dir, tc.name+".bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(v []float64) {
+		if err := binary.Write(f, binary.LittleEndian, v); err != nil {
 			t.Fatal(err)
 		}
-		write := func(v []float64) {
-			if err := binary.Write(f, binary.LittleEndian, v); err != nil {
-				t.Fatal(err)
-			}
+	}
+	write([]float64{float64(tc.n), float64(tc.d), float64(tc.k), float64(tc.q), float64(len(m.llHistory))})
+	for _, matrix := range [][][]float64{x, q, m.Means, m.cov, prob} {
+		for _, row := range matrix {
+			write(row)
 		}
-		write([]float64{float64(tc.n), float64(tc.d), float64(tc.k), float64(tc.q), float64(len(m.llHistory))})
-		for _, matrix := range [][][]float64{x, q, m.Means, m.cov, prob} {
-			for _, row := range matrix {
-				write(row)
-			}
-		}
-		write(m.Weights)
-		write(scores)
-		write(m.llHistory)
-		for _, v := range labels {
-			write([]float64{float64(v)})
-		}
-		if err := f.Close(); err != nil {
+	}
+	write(m.Weights)
+	write(scores)
+	write(m.llHistory)
+	for _, v := range labels {
+		write([]float64{float64(v)})
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExportMixtureCSR(t *testing.T) {
+	dir := os.Getenv("GOAI_MIXTURE_DIR")
+	if dir == "" {
+		t.Skip("set GOAI_MIXTURE_DIR to export")
+	}
+	for _, tc := range sparseMixtures {
+		x, q := tc.sparseData()
+		m := tc.model()
+		if err := m.FitCSR(olsCSR(x)); err != nil {
 			t.Fatal(err)
 		}
+		scores, p, labels := make([]float64, tc.q), make([]float64, tc.q*tc.k), make([]int, tc.q)
+		if err := m.EvaluateCSRInto(scores, p, labels, olsCSR(q)); err != nil {
+			t.Fatal(err)
+		}
+		writeMixture(t, dir, tc, m, x, q, [][]float64{p}, scores, labels)
 	}
 }
