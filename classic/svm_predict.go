@@ -22,20 +22,31 @@ type svcLinearPredictor struct {
 const svcLinearLimit = 0x1p300
 
 func (m *SVC) prepareLinearPredictor() *svcLinearPredictor {
-	if m.cfg.kernel != SVMKernelLinear || len(m.sv) < 4 || len(m.sv) > 1<<30 || m.nFeat > 1<<30 || !(math.Abs(m.b) <= svcLinearLimit) {
+	if m.cfg.kernel != SVMKernelLinear || len(m.dualCoef) < 4 || len(m.dualCoef) > 1<<30 || m.nFeat > 1<<30 || !(math.Abs(m.b) <= svcLinearLimit) {
+		return nil
+	}
+	if m.sv == nil && m.nFeat > 1<<20 {
 		return nil
 	}
 	w := make([]float64, m.nFeat)
 	var magnitude float64
-	for i, row := range m.sv {
-		a := m.dualCoef[i]
+	for i, a := range m.dualCoef {
 		if !(math.Abs(a) <= svcLinearLimit) {
 			return nil
 		}
 		var peak float64
-		for j, v := range row {
-			peak = max(peak, math.Abs(v))
-			w[j] += a * v
+		if m.sv == nil {
+			row := m.sparse.x.row(i)
+			for j, c := range row.cols {
+				v := row.vals[j]
+				peak = max(peak, math.Abs(v))
+				w[c] += a * v
+			}
+		} else {
+			for j, v := range m.sv[i] {
+				peak = max(peak, math.Abs(v))
+				w[j] += a * v
+			}
 		}
 		if !(peak <= svcLinearLimit) {
 			return nil
@@ -47,7 +58,7 @@ func (m *SVC) prepareLinearPredictor() *svcLinearPredictor {
 	// |b| + magnitude*||query||₁. Allow slack for both orders and for
 	// rounding the bound itself. Even 2^60 underflows, each amplified
 	// by 2^300, contribute less than 2^-600 in absolute error.
-	eps := 16 * 0x1p-52 * (float64(len(m.sv)) + float64(m.nFeat) + 2)
+	eps := 16 * 0x1p-52 * (float64(len(m.dualCoef)) + float64(m.nFeat) + 2)
 	return &svcLinearPredictor{w: w, biasError: math.Abs(m.b)*eps + 0x1p-600, weightError: magnitude * eps}
 }
 
@@ -91,6 +102,9 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 		return nil, fmt.Errorf("classic: svc DecisionFunction before Fit")
 	}
 	for i, row := range x {
+		if m.sparse != nil && m.sv == nil && !finiteQuery(row) {
+			return nil, fmt.Errorf("classic: nonfinite query at row %d", i)
+		}
 		if len(row) != m.nFeat {
 			return nil, fmt.Errorf("classic: SVC.DecisionFunction row %d width %d, want %d", i, len(row), m.nFeat)
 		}
@@ -110,6 +124,13 @@ func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
 func (m *SVC) scoreQueries(out []float64, x [][]float64, labels bool) {
 	linear := labels && m.linear != nil
 	poly := labels && m.poly != nil
+	if !linear && m.sparse != nil {
+		m.sparseQueries(out, x)
+		if labels {
+			m.scoreLabels(out)
+		}
+		return
+	}
 	// Keep complete groups of eight together, even across workers.
 	groups := (len(x) + 7) / 8
 	workers := min(runtime.GOMAXPROCS(0), groups)

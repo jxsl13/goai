@@ -229,3 +229,21 @@ func ExampleKNNRegressor_FitCSR() {
 	fmt.Println(values)
 	// Output: [6]
 }
+
+func ExampleSVC_FitCSR() {
+	x := classic.CSR{Cols: 2, RowPtr: []int{0, 1, 2, 3, 4}, ColInd: []int{0, 0, 1, 1}, Values: []float64{1, 2, 1, 2}}
+	m := classic.NewSVC(classic.WithSVMKernel(classic.SVMKernelLinear))
+	if err := m.FitCSR(x, []float64{-1, -1, 1, 1}); err != nil {
+		panic(err)
+	}
+	scores, err := m.DecisionFunctionCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	labels, err := m.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(scores[0] < 0, labels)
+	// Output: true [-1 -1 1 1]
+}
