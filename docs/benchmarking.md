@@ -15,6 +15,72 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## FP32 AdamW and GPT training on Apple M2 Pro, 2027-01-01
+
+The portable GPT session uses AdamWF32, which keeps both moments in FP32.
+The ARM64 kernel now processes 16 coordinates at a time, issuing four
+independent square roots before completing the first moment. Small tensors
+and single-worker updates bypass the worker closure. Overlapping weight
+and gradient slices follow scalar index order even if wrapped separately.
+
+Median milliseconds per complete training step on eight workers. Each
+GoAI column shows previous → new. Both revisions and PyTorch 2.12.1
+start from identical FP32 weights, token IDs and targets. Timings include
+the forward pass, mean cross-entropy, backward pass and optimizer update.
+PyTorch uses causal scaled dot product attention and fused AdamW.
+
+| Workload | Tokens | Width | Layers | Pure Go | GoAI Accelerate | PyTorch |
+|---|---:|---:|---:|---:|---:|---:|
+| GPT | 256 | 512 | 6 | 90.360 → 89.611 | 48.968 → 49.037 | 50.525 |
+| WideVocabulary | 128 | 256 | 2 | 34.038 → 33.728 | 18.401 → 18.451 | 19.666 |
+| Short | 128 | 128 | 2 | 6.839 → 6.509 | 3.155 → 3.124 | 4.525 |
+| Long | 512 | 256 | 2 | 32.262 → 31.843 | 13.360 → 13.347 | 14.857 |
+
+Accelerate led PyTorch by 1.03–1.45× but moved less than 1% in either
+direction against its own baseline. Pure Go improved 1.01–1.05× and
+remained slower than PyTorch. After seven steps all four GoAI models
+matched their respective previous builds byte for byte with both backends.
+The separate [sandbox run](../internal/benchcompare/leadership/evidence/m2-adam-f32-20270101/fallback.csv)
+could not use the normal M2 workspace and is excluded from these medians.
+
+Isolated optimizer medians in milliseconds. Shape is parameter count ×
+rows × columns. Torch columns show fused / foreach execution with the
+same worker budget. GoAI uses serial execution below its parallel threshold.
+
+| Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---:|---:|---:|---:|
+| 64 × 1 × 512 | 0.01996 → 0.01639 | 0.15827 / 0.52822 | 0.02071 → 0.01651 | 2.06478 / 0.52873 |
+| 1 × 4096 × 16 | 0.03054 → 0.02850 | 0.04817 / 0.09219 | 0.03078 → 0.02855 | 0.06678 / 0.31083 |
+| 16 × 4096 × 16 | 0.50483 → 0.46248 | 0.54741 / 1.15504 | 0.50426 → 0.46213 | 0.67437 / 4.13114 |
+| 1 × 513 × 515 | 0.12492 → 0.11448 | 0.14274 / 0.27055 | 0.05843 → 0.05615 | 0.08026 / 0.39345 |
+| 1 × 1024 × 1024 | 0.50755 → 0.46679 | 0.52075 / 1.03643 | 0.13544 → 0.12905 | 0.13421 / 0.51190 |
+| 1 × 4096 × 1024 | 1.99065 → 1.83037 | 2.01753 / 4.07130 | 0.61784 → 0.61261 | 0.67156 / 2.07162 |
+
+For 64 small tensors the step dropped from 65 allocations to zero.
+That case ran 32.02× faster than the faster eight-thread Torch control
+and 9.66× faster at one thread. The difference includes Python and
+thread dispatch. The largest matrix gained less than 1% at eight
+workers against prior GoAI and ran 1.10× faster than fused Torch.
+
+The [first run](../internal/benchcompare/leadership/evidence/m2-adam-f32-20270101/timings.csv)
+and [repeat](../internal/benchcompare/leadership/evidence/m2-adam-f32-20270101/repeat.csv)
+each include eight alternating rounds. The repeat added foreach for
+isolated updates. Each round measures 64 optimizer updates or six GPT
+steps after one warmup, with learning rate 0.001 and weight decay 0.1.
+
+Use Go 1.27.5 to build `5771fff59` with `nn/adam_f32_bench_test.go`
+added and the new revision. For each, substitute before or after for
+the suffix in these commands. Export the fixtures once from the baseline.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/nn-before ./nn
+CGO_ENABLED=0 go test -c -o /tmp/gpt-before ./internal/benchcompare
+CGO_ENABLED=1 GOEXPERIMENT=simd go test -c -o /tmp/accel-before ./internal/benchcompare
+fixtures=$(mktemp -d)
+GOMAXPROCS=8 GOAI_BENCH_ADAMW_EXPORT="$fixtures" /tmp/gpt-before -test.run=^$ -test.bench=^BenchmarkCPUAdamWTraining$ -test.benchtime=1x
+python3 internal/benchcompare/adam_f32_compare.py /tmp/nn-before /tmp/nn-after /tmp/gpt-before /tmp/gpt-after "$fixtures" /tmp/accel-before /tmp/accel-after
+```
+
 ## Eight-lane AdamW on Apple M2 Pro, 2027-01-01
 
 The two-lane ARM64 kernel took 81% of sampled CPU time for a BF16
