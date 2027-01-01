@@ -69,6 +69,10 @@ func NewLookahead(base Optimizer, params []*tensor.Tensor, opts ...LookaheadOpti
 	l.slow = make([][]float64, len(params))
 	for i, p := range params {
 		l.slow[i] = make([]float64, p.Numel())
+		if p.IsContiguous() {
+			lookaheadDense(p, l.slow[i], l.Alpha, true)
+			continue
+		}
 		//perfscan:ignore PS1001 NewLookahead constructor slow-weight init, one-time
 		for k := range p.Numel() {
 			l.slow[i][k] = p.AtF64(tensor.Unravel(k, p.Shape())...)
@@ -90,28 +94,78 @@ func (l *Lookahead) Step(grad GradFn) error {
 	}
 	for pi, p := range l.Params {
 		slow := l.slow[pi]
-		// Contiguous fast paths (§base-perf: no per-element Unravel/AtF64/SetF64).
-		if pf := flatF64(p); pf != nil {
-			for i := range pf {
-				//perfscan:ignore PS3084 already flat fast-path; slow-sync every-k, memory-bound copy
-				slow[i] = (1-l.Alpha)*slow[i] + l.Alpha*pf[i] // φ ← (1−α)φ + α·θ
-				pf[i] = slow[i]                               // θ ← φ (reset)
-			}
-		} else if pf := flatF32(p); pf != nil {
-			for i := range pf {
-				//perfscan:ignore PS3084 f32 flat fast-path; every-k memory-bound, negligible vs step
-				slow[i] = (1-l.Alpha)*slow[i] + l.Alpha*float64(pf[i])
-				pf[i] = float32(slow[i])
-			}
-		} else {
-			for i := range p.Numel() {
-				idx := tensor.Unravel(i, p.Shape())
-				theta := p.AtF64(idx...)
-				//perfscan:ignore PS3084 declined-dtype generic Unravel fallback, correct to keep
-				slow[i] = (1-l.Alpha)*slow[i] + l.Alpha*theta
-				p.SetF64(slow[i], idx...)
-			}
+		if p.IsContiguous() {
+			lookaheadDense(p, slow, l.Alpha, false)
+			continue
+		}
+		for i := range p.Numel() {
+			idx := tensor.Unravel(i, p.Shape())
+			theta := p.AtF64(idx...)
+			//perfscan:ignore PS3084 declined-dtype generic Unravel fallback, correct to keep
+			slow[i] = (1-l.Alpha)*slow[i] + float64(l.Alpha*theta)
+			p.SetF64(slow[i], idx...)
 		}
 	}
 	return nil
+}
+
+// Capture the initial fast weights or synchronize the two copies. Only
+// half precision needs scratch, bounded to one tile per worker.
+func lookaheadDense(p *tensor.Tensor, slow []float64, alpha float64, init bool) {
+	n := p.Numel()
+	if n < parStepMinElems {
+		lookaheadRange(p, slow, alpha, init, 0, n)
+		return
+	}
+	parStep(n, func(lo, hi int) { lookaheadRange(p, slow, alpha, init, lo, hi) })
+}
+
+func lookaheadRange(p *tensor.Tensor, slow []float64, alpha float64, init bool, lo, hi int) {
+	// On M2 Pro, parallel native-weight syncs stream faster with the
+	// scalar loop. Keep vectorization for single ranges and half tiles.
+	whole := lo == 0 && hi == len(slow)
+	if x := flatF64(p); x != nil {
+		if init {
+			copy(slow[lo:hi], x[lo:hi])
+		} else {
+			lookaheadSync(x[lo:hi], slow[lo:hi], alpha, whole)
+		}
+		return
+	}
+	if x := flatF32(p); x != nil {
+		lookaheadFloat32(x[lo:hi], slow[lo:hi], alpha, init, whole)
+		return
+	}
+	var buf [stepTile]float32
+	for start := lo; start < hi; start += stepTile {
+		end := min(start+stepTile, hi)
+		fast := loadStepTile(p, start, end, buf[:end-start])
+		lookaheadFloat32(fast, slow[start:end], alpha, init, true)
+		if !init {
+			storeStepTile(p, start, end, fast)
+		}
+	}
+}
+
+func lookaheadFloat32(fast []float32, slow []float64, alpha float64, init, vector bool) {
+	if init {
+		for i := lookaheadCapturePrefix(fast, slow); i < len(fast); i++ {
+			slow[i] = float64(fast[i])
+		}
+		return
+	}
+	lookaheadSync(fast, slow, alpha, vector)
+}
+
+func lookaheadSync[T float32 | float64](fast []T, slow []float64, alpha float64, vector bool) {
+	start := 0
+	if vector {
+		start = lookaheadPrefix(fast, slow, alpha)
+	}
+	for i := start; i < len(fast); i++ {
+		x := fast[i]
+		// Round the fast contribution first, as in the original scalar loop.
+		slow[i] = (1-alpha)*slow[i] + float64(alpha*float64(x))
+		fast[i] = T(slow[i])
+	}
 }
