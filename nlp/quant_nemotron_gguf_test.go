@@ -484,7 +484,7 @@ func TestMappedNemotronEmbedding(t *testing.T) {
 	if !slices.Equal(a.Storage().F32(), b.Storage().F32()) {
 		t.Fatal("mapped logits differ")
 	}
-	for _, n := range []int{5, 16, 513, 529} {
+	for _, n := range []int{1, 2, 3, 5, 7, 8, 15, 16, 513, 514, 520, 527, 529} {
 		prompt := slices.Repeat(prompt, n/len(prompt)+1)[:n]
 		got, err := q.Generate(prompt, 4, nlp.Greedy())
 		if err != nil {
@@ -563,7 +563,10 @@ func BenchmarkNemotronMiniPrefill(b *testing.B) {
 	}
 	defer model.Close()
 	ids := tok.Encode("The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence. ")
-	for _, tc := range []struct{ n, want int }{{32, 3}, {128, 3238}, {512, 1276}, {513, 29944}} {
+	for _, tc := range []struct{ n, want int }{
+		{2, 1300}, {3, 52167}, {4, 41831}, {7, 29944}, {8, 4613}, {12, 1470},
+		{15, 2566}, {16, 1292}, {32, 3}, {128, 3238}, {512, 1276}, {513, 29944},
+	} {
 		b.Run(fmt.Sprintf("rows%d", tc.n), func(b *testing.B) {
 			prompt := slices.Repeat(ids, tc.n/len(ids)+1)[:tc.n]
 			for b.Loop() {
