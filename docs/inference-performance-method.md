@@ -2368,6 +2368,14 @@ Compare complete output and response time in both cases.
      activation and final output bit with individual calls before
      counting avoided retries.
      [CPUQ8K SIMD batching](perf-notes-omlx.md#cpuq8k-simd-batching).
+234. Trace a mixed-quantization model by the format of each matrix.
+     The output head can select a backend that cannot batch the
+     other layers. Compare the number of weight decodes per tile
+     with the number of independent input rows. When sharing
+     unpacked values, preserve the original reduction tree and
+     test both sides of each tile boundary. Measure peak memory
+     again after reusing the widened input buffer.
+     [IQ4_XS strict prompt batches](perf-notes-omlx.md#iq4_xs-strict-prompt-batches).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

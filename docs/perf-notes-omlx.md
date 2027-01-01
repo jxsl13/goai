@@ -8152,3 +8152,60 @@ vectors matched the parent bit for bit across both checkpoints.
 ```sh
 GOEXPERIMENT=simd go test ./backend/cpuq8k ./nlp -run 'StrictSIMD|Qwen35' -count=1
 ```
+
+### IQ4_XS strict prompt batches
+
+The Qwen3.5 9B IQ4_XS CPU profile showed the same nonlinear
+weight lookup in every prompt row. The output head selects
+CPUQ8K, but the IQ4_XS gate and up matrices have no resident
+K-quant handles. The strict group therefore retried one row at a
+time. Increasing the prompt chunk size alone cannot fix this.
+
+Read four prompt rows per weight lookup. Widen input values once
+per projection and keep the original four pairs of double sums,
+the order of their horizontal reduction and the separate addition
+of each 256-weight block. The last tile pads only the input.
+Reuse scratch up to 4 MiB per buffer. The initial prototype with
+fresh scratch reached 2.67 GB peak footprint in this screen.
+
+Use the [CPU timing protocol](#cpu-timing-protocol) on M2 Pro
+with Go 1.27.5, cgo, SIMD and the same Qwen3.5-9B-IQ4_XS.gguf
+for all three programs. Register CPUQ8K. Run revision, llama.cpp,
+parent, parent, llama.cpp and revision. The parent is
+`d85ddda4f`. Each process warms with three input tokens and
+then runs the lengths below in order. Report the mean of two
+processes in milliseconds to one greedy token. This is a short
+screen on a shared machine.
+
+| Input | Parent | Revision | llama.cpp | Parent / revision |
+| --- | --- | --- | --- | --- |
+| 3 | 571 | 586 | 121.5 | 0.97× |
+| 4 | 817.5 | 454 | 144 | 1.80× |
+| 5 | 986 | 781.5 | 174.5 | 1.26× |
+| 8 | 1587 | 838 | 264.5 | 1.89× |
+| 16 | 3405.5 | 1598.5 | 495.5 | 2.13× |
+| 32 | 6299 | 2999.5 | 2390.5 | 2.10× |
+
+All greedy choices agreed. The three-row control stays on the
+existing path. Five rows need two four-row tiles. Peak process
+footprint averaged 2.31 GB for the parent and 2.21 GB for the
+revision. llama.cpp led every length. Its jump from 16 to 32
+inputs needs a separate sweep before extrapolating to longer
+contexts.
+
+For the [score comparison](#verify-exact-results) use prompts of
+3, 4, 5, 8, 15, 16, 32, 33 and 37 tokens. All 36 full vectors
+matched the parent bit for bit including three subsequent decode
+steps per prompt. In a local overlay of
+`TestQwen35CPUCheckpointRows`, register CPUQ8K and select it
+instead of CPU. The key, value, convolution and recurrent state
+also matched serial calls bitwise for consecutive batches of
+2, 3, 4, 7, 32 and 1 input rows.
+
+Check the packed kernel separately with offset
+views, every tail size, signed scales, exceptional values and a
+complete feed-forward layer.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/cpuq8k -run '^TestIQ4XSStrict' -count=1
+```
