@@ -75,3 +75,49 @@ func packShortGradient(dst []float64, x []float32, m, count, stride int) {
 	}
 	packWidenedAMXPanel(dst, src[:], 0, 16, count, gradientFeatures, false)
 }
+
+// For a longer batch the full packed dLogits can exceed the shared
+// scratch limit. Pack each activation and weight panel once per block,
+// keeping disjoint FP64 output tiles alive until the final feature.
+func wideLogitGradientAMX(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
+	const rows, cols = 16, 32
+	block := min(4096, ((maxCachedAMXScratch-m*n)/(m+n))&^31)
+	size := (m+n)*block + m*n
+	buf := borrowF64AMXScratch(size)
+	defer releaseF64AMXScratch(buf)
+	data := alignF64GemmPanel(*buf, size)
+	left, right, sums := data[:m*block], data[m*block:(m+n)*block], data[(m+n)*block:]
+	x, w := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():]
+	dst := out.Storage().F32()[:m*n]
+	// parallelWork joins its workers before returning, so both closures
+	// can share the current block bounds for the whole reduction.
+	var base, count int
+	pack := func(lo, hi int) {
+		for row := lo * rows; row < hi*rows; row += rows {
+			packWidenedAMXPanel(left[row*block:], x[base:], row, rows, count, lda, false)
+		}
+	}
+	multiply := func(lo, hi int) {
+		for col := lo * cols; col < hi*cols; col += cols {
+			panel := right[col*block:]
+			packWidenedAMXPanel(panel, w[base:], col, cols, count, ldb, false)
+			for row := 0; row < m; row += rows {
+				acc := &sums[col*m+row*cols]
+				if base == 0 {
+					bf16amx.TileF64(&left[row*block], &panel[0], acc, count, cols)
+				} else {
+					bf16amx.TileF64Add(&left[row*block], &panel[0], acc, count, cols)
+				}
+				if base+count == k {
+					narrowAMXTileF32(&dst[row*n+col], acc, n, rows)
+				}
+			}
+		}
+	}
+	for base = 0; base < k; base += block {
+		count = min(block, k-base)
+		parallelWork(m/rows, rows*count, pack)
+		parallelWork(n/cols, m*count*cols, multiply)
+	}
+	return validNarrowMatmulResult(out)
+}

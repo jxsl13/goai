@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reduced temporary allocation during wide-vocabulary GPT training on supported M2 processors. On eight M2 Pro workers the pure Go step fell from 33.73 to 29.42 ms and from 36.39 to 1.01 MB allocated. [Wide vocabulary measurements](docs/benchmarking.md#wide-vocabulary-training-on-apple-m2-pro-2027-01-01)
+
 - Accelerated FP32 AdamW updates on ARM64 and removed worker allocations for small tensors. Updating 64 vectors of length 512 fell from 65 allocations to zero. [FP32 AdamW and GPT measurements](docs/benchmarking.md#fp32-adamw-and-gpt-training-on-apple-m2-pro-2027-01-01)
 
 - Accelerated ARM64 Adam and AdamW updates with FP64 moments. A 4096 × 1024 BF16 AdamW step fell from 5.45 to 3.88 ms on one M2 Pro worker. [AdamW measurements](docs/benchmarking.md#eight-lane-adamw-on-apple-m2-pro-2027-01-01)
