@@ -31,8 +31,9 @@
 //     density estimation, diagonal or full covariance).
 //   - [DBSCAN] — density-based clustering with noise (Ester et al. 1996), no K.
 //
-// [LinearRegression.LeaveOneOut] and [GaussianNB.LeaveOneOut] validate a model on
-// every row in one pass, without refitting it.
+// [LinearRegression.LeaveOneOut], [GaussianNB.LeaveOneOut],
+// [KNNClassifier.LeaveOneOut] and [KNNRegressor.LeaveOneOut] validate
+// every row without fitting a separate model per fold.
 //
 // Each is validated to reference tolerance against scikit-learn (§V1): OLS (ordinary least squares)
 // coefficients to ~1e-8, softmax probabilities to ~1e-5, k-means labels exactly,

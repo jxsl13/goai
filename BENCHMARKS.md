@@ -1130,6 +1130,13 @@ vectorized NumPy implementation and 215.41 ms for scikit-learn refits.
 All three returned identical labels.
 [Fold comparisons, allocation costs and interval checks](internal/benchcompare/leadership/evidence/m2-nb-loo-20270101/README.md).
 
+On 1024×64 inputs, one-worker k-NN leave-one-out regression took
+1.33 ms on M2 Pro versus 3.12 ms with scikit-learn's fastest tested
+self-excluding search. At twelve workers the corresponding times
+were 0.36 and 3.04 ms. A direct NumPy mean led on uniform regression
+with every other row as a neighbor.
+[k-NN fold timings, duplicate rows and numerical checks](internal/benchcompare/leadership/evidence/m2-knn-loo-20270101/README.md).
+
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded
 1,000× against scikit-learn's SVC.predict. On 8,192 noisy training rows,
 2,048 predictions took 6.76 µs with GoAI and 85.90 ms with SVC.predict.
