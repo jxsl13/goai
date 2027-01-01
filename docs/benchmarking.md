@@ -15,6 +15,50 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## ARM64 AdEMAMix on Apple M2 Pro, 2027-01-01
+
+On one worker, the FP64 arithmetic loop accounted for 95% of CPU samples
+with FP32 weights and BF16 gradients. The NEON kernel processes four
+coordinates per iteration. Native FP32 and FP64 loops round the old
+moment contribution first, while mixed loops round the gradient
+contribution first. Separate instruction sequences preserve both orders.
+If a weight result is NaN, scalar execution resumes before that group
+writes any state.
+
+Median milliseconds per warmed step, previous GoAI → new GoAI. T marks a
+transposed gradient. Torch columns show eager PyTorch 2.12.1 with reusable
+buffers and FP64 / native state. Native uses FP32 except for FP64 weights.
+GoAI retains FP64 state.
+
+| Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.135 → 0.071 | 0.212 / 0.113 | 0.071 → 0.046 | 0.584 / 0.476 |
+| F32 | F16 | 1024 × 1024 | 2.154 → 1.170 | 3.589 / 1.637 | 0.368 → 0.262 | 1.674 / 0.831 |
+| F32 | BF16 | 1024 × 1024 | 2.165 → 1.104 | 3.594 / 1.655 | 0.361 → 0.252 | 1.679 / 0.831 |
+| F16 | F16 | 1024 × 1024 | 2.411 → 1.328 | 3.580 / 1.935 | 0.394 → 0.263 | 1.640 / 0.966 |
+| BF16 | BF16 | 1024 × 1024 | 2.421 → 1.334 | 3.886 / 2.030 | 0.391 → 0.268 | 1.687 / 0.987 |
+| BF16 | F32 | 1024 × 1024 | 2.334 → 1.272 | 3.901 / 1.885 | 0.382 → 0.258 | 1.723 / 0.904 |
+| F64 | BF16 | 1024 × 1024 | 2.238 → 1.435 | 3.320 / 3.338 | 0.379 → 0.309 | 1.512 / 1.517 |
+| F32 | F32 | 1024 × 1024 | 2.487 → 1.026 | 3.597 / 1.521 | 0.405 → 0.264 | 1.713 / 0.748 |
+| F32 | F32 | 512 × 512 T | 0.651 → 0.472 | 0.963 / 0.886 | 0.167 → 0.147 | 0.815 / 0.665 |
+| F32 | BF16 | 512 × 512 T | 0.681 → 0.502 | 0.959 / 0.533 | 0.164 → 0.148 | 0.811 / 0.641 |
+
+The one-worker speedup against prior GoAI ranged from 1.36× to 2.42×.
+Against the faster Torch control, GoAI reached 1.06–2.31× on one worker
+and 2.84–10.30× on eight. The 10.30× case was a rank-16 adapter.
+These are CPU optimizer step measurements. They do not measure a fused
+PyTorch optimizer or end-to-end training.
+
+Build `30dbb2e92` and this revision with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/before ./nn` and
+`CGO_ENABLED=0 go test -c -o /tmp/after ./nn` respectively. Run
+`python3 internal/benchcompare/ademamix_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-ademamix-neon-20270101/timings.csv)
+cover eight alternating rounds with one warmup, six timed steps, learning
+rate 1/1024 and weight decay 0.01. All ten weight buffers matched the
+previous GoAI byte for byte after seven steps. Maximum absolute error
+against the FP64 Torch control was 3.34e-16 or less.
+
 ## Mixed AdEMAMix on Apple M2 Pro, 2027-01-01
 
 Index reconstruction and offset calculations took 33% of CPU samples
