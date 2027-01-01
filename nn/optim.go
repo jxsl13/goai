@@ -206,8 +206,27 @@ type Adam struct {
 	// Typical 0.01–0.1 for transformer training (0.1 is a common LLM default).
 	WeightDecay float64
 
-	m, v [][]float64
-	t    int
+	m, v   [][]float64
+	active [][]bool
+	t      int
+}
+
+// Adam and AdamF32 track large matrices independently. Skip the
+// metadata allocation entirely for small models and other platforms.
+func adamActivity(params []*tensor.Tensor) [][]bool {
+	if runtime.GOARCH != "arm64" {
+		return nil
+	}
+	var active [][]bool
+	for i, p := range params {
+		if p.Ndim() == 2 && p.Numel() >= 1<<18 {
+			if active == nil {
+				active = make([][]bool, len(params))
+			}
+			active[i] = make([]bool, 1+(p.Numel()-1)/adamBlock)
+		}
+	}
+	return active
 }
 
 // NewAdam builds an Adam optimizer (Kingma & Ba 2015) with the canonical, research-grounded
@@ -217,6 +236,7 @@ type Adam struct {
 // occasional recipe that needs it (e.g. β₂=0.95 at large scale).
 func NewAdam(params []*tensor.Tensor, lr float64) *Adam {
 	a := &Adam{Params: params, LR: lr, Beta1: 0.9, Beta2: 0.999, Eps: 1e-8}
+	a.active = adamActivity(params)
 	a.m = make([][]float64, len(params))
 	a.v = make([][]float64, len(params))
 	for i, p := range params {
@@ -265,13 +285,21 @@ func (a *Adam) Step(grad GradFn) error {
 			beta1: a.Beta1, beta2: a.Beta2, oneMinusBeta1: 1 - a.Beta1, oneMinusBeta2: 1 - a.Beta2,
 			invCorrection1: ic1, invCorrection2: ic2, lr: a.LR, eps: a.Eps, decay: decay,
 		}
+		var active []bool
+		if a.active != nil && a.active[pi] != nil {
+			if len(m) == p.Numel() && adamCanSkip(p, g, a.active[pi], &rates) {
+				active = a.active[pi]
+			} else {
+				a.active[pi] = nil
+			}
+		}
 		// Typed fast paths (contiguous f64/f32 pairs): flat loops, moments and the
 		// update arithmetic in float64 exactly as the generic path computes them.
 		if pf := flatF64(p); pf != nil {
 			if gf := flatF64(g); gf != nil {
 				// Per-element (m[i],v[i],pf[i] each written once) ⇒ chunking is bit-identical; large
 				// DRAM-resident params fan across cores, small ones stay inline. See parStep.
-				parStep(len(gf), func(lo, hi int) {
+				adamDispatch(p, g, active, decay, func(lo, hi int) {
 					if vectorOK {
 						lo += adamF64VectorPrefix(pf[lo:hi], gf[lo:hi], m[lo:hi], v[lo:hi], &rates)
 					}
@@ -290,7 +318,7 @@ func (a *Adam) Step(grad GradFn) error {
 			}
 		} else if pf := flatF32(p); pf != nil {
 			if gf := flatF32(g); gf != nil {
-				parStep(len(gf), func(lo, hi int) {
+				adamDispatch(p, g, active, decay, func(lo, hi int) {
 					if vectorOK {
 						lo += adamF32F64VectorPrefix(pf[lo:hi], gf[lo:hi], m[lo:hi], v[lo:hi], &rates)
 					}
@@ -308,7 +336,18 @@ func (a *Adam) Step(grad GradFn) error {
 				continue
 			}
 		}
-		if (mixedUpdate{adam: &rates, m: m, v: v}).run(p, g) {
+		u := mixedUpdate{adam: &rates, m: m, v: v}
+		if active != nil {
+			adamDispatch(p, g, active, decay, func(lo, hi int) {
+				if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {
+					mixedRange[float64](p, g, u, lo, hi)
+				} else {
+					mixedRange[float32](p, g, u, lo, hi)
+				}
+			})
+			continue
+		}
+		if u.run(p, g) {
 			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
@@ -349,17 +388,12 @@ type AdamF32 struct {
 // NewAdamF32 builds an F32-state Adam optimizer with canonical Adam defaults.
 func NewAdamF32(params []*tensor.Tensor, lr float64) *AdamF32 {
 	a := &AdamF32{Params: params, LR: lr, Beta1: 0.9, Beta2: 0.999, Eps: 1e-8}
+	a.active = adamActivity(params)
 	a.m = make([][]float32, len(params))
 	a.v = make([][]float32, len(params))
 	for i, p := range params {
 		a.m[i] = make([]float32, p.Numel())
 		a.v[i] = make([]float32, p.Numel())
-		if runtime.GOARCH == "arm64" && p.Ndim() == 2 && p.Numel() >= 1<<18 {
-			if a.active == nil {
-				a.active = make([][]bool, len(params))
-			}
-			a.active[i] = make([]bool, 1+(p.Numel()-1)/adamBlock)
-		}
 	}
 	return a
 }

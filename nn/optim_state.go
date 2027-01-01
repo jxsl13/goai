@@ -310,6 +310,8 @@ func (a *Adam) LoadState(st map[string]*tensor.Tensor) error {
 	if err := r.finish(); err != nil {
 		return err
 	}
+	// Restored moments can be nonzero in previously untouched blocks.
+	clear(a.active)
 	a.t = int(t)
 	return nil
 }

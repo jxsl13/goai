@@ -46,24 +46,7 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 		mixedMatrix[T](p, g, u)
 		return
 	}
-	body := func(lo, hi int) {
-		if u.filter != nil || (u.sgd != nil && p.Dtype() == tensor.F16) {
-			lo += u.directHalfPrefix(p, g, lo, hi)
-		} else {
-			lo += u.bf16Prefix(p, g, lo, hi)
-		}
-		if lo == hi {
-			return
-		}
-		var params, grads [stepTile]T
-		for base := lo; base < hi; base += stepTile {
-			end := min(base+stepTile, hi)
-			weights := stepWeights(p, base, end, params[:end-base], u)
-			grad := loadStepTile(g, base, end, grads[:end-base])
-			updateTile(weights, grad, base, u)
-			storeStepTile(p, base, end, weights)
-		}
-	}
+	body := func(lo, hi int) { mixedRange[T](p, g, u, lo, hi) }
 	n := p.Numel()
 	// Even rank-16 adapters have enough independent moment updates
 	// to amortize a few workers below the dense optimizer threshold.
@@ -73,6 +56,25 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 		return
 	}
 	parStep(n, body)
+}
+
+func mixedRange[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate, lo, hi int) {
+	if u.filter != nil || (u.sgd != nil && p.Dtype() == tensor.F16) {
+		lo += u.directHalfPrefix(p, g, lo, hi)
+	} else {
+		lo += u.bf16Prefix(p, g, lo, hi)
+	}
+	if lo == hi {
+		return
+	}
+	var params, grads [stepTile]T
+	for base := lo; base < hi; base += stepTile {
+		end := min(base+stepTile, hi)
+		weights := stepWeights(p, base, end, params[:end-base], u)
+		grad := loadStepTile(g, base, end, grads[:end-base])
+		updateTile(weights, grad, base, u)
+		storeStepTile(p, base, end, weights)
+	}
 }
 
 // A transposed projection gradient has poor locality when scanned
