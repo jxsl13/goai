@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated Grokfast gradient filtering and reduced moving-average history storage. A 1024 × 1024 BF16 moving-average step with SGD fell from 13.67 to 0.55 ms on eight M2 Pro workers. [Grokfast measurements](docs/benchmarking.md#mixed-grokfast-on-apple-m2-pro-2027-01-01)
+
 - Parallelized large safetensors file reads and limited saves to the logical tensor view. Loading and restoring two 1024 × 1024 AdamW moments fell from 2.17 to 1.22 ms on eight M2 Pro workers. [Checkpoint I/O measurements](docs/benchmarking.md#safetensors-checkpoint-io-on-apple-m2-pro-2027-01-01)
 
 - Reduced optimizer checkpoint copying. Restoring two 1024 × 1024 AdamW moments from memory fell from 9.29 to 0.26 ms on eight M2 Pro workers. [Optimizer checkpoint measurements](docs/benchmarking.md#optimizer-checkpoints-on-apple-m2-pro-2027-01-01)

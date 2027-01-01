@@ -12,10 +12,10 @@ type scheduleFreeUpdate struct {
 	lr, ck, bc2 float64
 }
 
-// Schedule-Free reconstructs y from its FP64 state, so the parameter
-// tile is write-only. Other optimizers still need its previous values.
+// Schedule-Free reconstructs weights from state. Gradient filters also
+// overwrite the destination without reading its previous contents.
 func stepWeights[T float32 | float64](p *tensor.Tensor, lo, hi int, buf []T, u mixedUpdate) []T {
-	if u.sf != nil {
+	if u.sf != nil || u.filter != nil {
 		return stepDestination(p, lo, hi, buf)
 	}
 	return loadStepTile(p, lo, hi, buf)

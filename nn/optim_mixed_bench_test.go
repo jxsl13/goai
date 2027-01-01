@@ -30,6 +30,12 @@ func BenchmarkAdEMAMixPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"ademamix"})
 }
 
+// Include the SGD update in both filters and fill the four-entry
+// window before timing evictions.
+func BenchmarkGrokfastPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"ema", "ma"})
+}
+
 func BenchmarkDAdaptPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"dadapt"})
 }
@@ -118,6 +124,10 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 					opt = samFixedGrad{nn.NewSAM(params, base)}
 				case "ademamix":
 					opt = nn.NewAdEMAMix(params, lr, nn.WithAdEMAMixWeightDecay(.01))
+				case "ema":
+					opt = nn.NewGrokfast(nn.NewSGD(params, lr, 0), params)
+				case "ma":
+					opt = nn.NewGrokfastMA(nn.NewSGD(params, lr, 0), params, nn.WithGrokfastMAWindow(4))
 				case "dadapt":
 					opt = nn.NewDAdaptAdam(params, nn.WithDAdaptD0(lr), nn.WithDAdaptWeightDecay(.01))
 				case "cautious":
@@ -178,7 +188,7 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 					opt = nn.NewLion(params, lr, nn.WithLionWeightDecay(0.01))
 				}
 				grad := func(*tensor.Tensor) *tensor.Tensor { return g }
-				if name == "mars" || name == "marsclip" || name == "cautious" {
+				if name == "mars" || name == "marsclip" || name == "cautious" || name == "ema" || name == "ma" {
 					// Alternate two gradients to exercise correction and masking after warmup.
 					other := tensor.New(tc.g, shape)
 					for i := range other.Numel() {
@@ -188,6 +198,13 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 						other, _ = other.Transpose(0, 1)
 					}
 					grad = func(*tensor.Tensor) *tensor.Tensor { g, other = other, g; return other }
+				}
+				if name == "ma" || name == "ema" {
+					for range 3 {
+						if err := opt.Step(grad); err != nil {
+							b.Fatal(err)
+						}
+					}
 				}
 				if err := opt.Step(grad); err != nil {
 					b.Fatal(err)
