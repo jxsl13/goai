@@ -1,0 +1,120 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   18060	     15998 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   18902	     15071 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   14194	     20231 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13365	     21601 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3957	     71872 ns/op	   65618 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3934	     74423 ns/op	   65616 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   18181	     15698 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   19843	     14951 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   14386	     20002 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13617	     21094 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3920	     73242 ns/op	   65619 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3820	     74825 ns/op	   65616 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   18872	     15169 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   19393	     14862 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   14089	     20433 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13554	     21223 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3657	     74427 ns/op	   65618 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3759	     76830 ns/op	   65616 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   18780	     15296 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   18979	     15110 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   14084	     20406 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13240	     21805 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3928	     73647 ns/op	   65618 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3790	     79353 ns/op	   65617 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   16522	     16731 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   17648	     15435 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   14482	     19907 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13436	     21309 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3962	     71869 ns/op	   65618 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3805	     74085 ns/op	   65616 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   19681	     15999 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   15666	     18056 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   12390	     23239 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   12502	     23213 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    1252	    277089 ns/op	   65621 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3747	     75068 ns/op	   65618 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   13412	     20901 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   15506	     18262 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   12666	     22198 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   10000	     48605 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3780	     72668 ns/op	   65618 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3298	     87842 ns/op	   65616 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   16501	     17635 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   17048	     17134 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   13656	     20802 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   10000	     35323 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    4099	     68549 ns/op	   65617 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    4399	     83378 ns/op	   65616 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   16532	     17488 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   17112	     16223 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   10000	     45677 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13488	     21836 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3708	     79694 ns/op	   65620 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3658	     79710 ns/op	   65616 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkTreeBatch/eight/cls-12         	   17401	     16158 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/eight/reg-12         	   19092	     15852 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/cls-12          	   13198	     21412 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/deep/reg-12          	   13048	     22230 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/cls-12     	    3502	     77838 ns/op	   65619 B/op	       3 allocs/op
+BenchmarkTreeBatch/largeDeep/reg-12     	    3751	     78067 ns/op	   65617 B/op	       3 allocs/op
+PASS
