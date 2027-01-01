@@ -125,18 +125,19 @@ func (s *Sophia) UpdateHessian(hess GradFn) error {
 			return fmt.Errorf("nn: Sophia hessian shape %v != param %v", hv.Shape(), p.Shape())
 		}
 		h := s.h[pi]
-		// Typed fast paths mirroring Step: flat EMA over the contiguous Hessian slice with
-		// the arithmetic in float64 exactly as the generic path — no per-element Unravel+AtF64.
-		if hf := flatF64(hv); hf != nil {
-			for i, hval := range hf {
-				//perfscan:ignore PS3084 memory-bound Hessian EMA stream; unroll-jam wont beat bandwidth
-				h[i] = s.Beta2*h[i] + (1-s.Beta2)*hval
-			}
+		if hf := flatF32(hv); hf != nil {
+			sophiaDenseHessian(h, hf, s.Beta2)
 			continue
-		} else if hf := flatF32(hv); hf != nil {
-			for i := range hf {
-				//perfscan:ignore PS3084 f32 arm of memory-bound EMA stream
-				h[i] = s.Beta2*h[i] + (1-s.Beta2)*float64(hf[i])
+		}
+		if hf := flatF64(hv); hf != nil {
+			sophiaDenseHessian(h, hf, s.Beta2)
+			continue
+		}
+		if hv.IsContiguous() || hv.Ndim() == 2 {
+			if hv.Dtype() == tensor.F64 {
+				sophiaHessian[float64](h, hv, s.Beta2)
+			} else {
+				sophiaHessian[float32](h, hv, s.Beta2)
 			}
 			continue
 		}
@@ -162,40 +163,8 @@ func (s *Sophia) Step(grad GradFn) error {
 			return fmt.Errorf("nn: Sophia grad shape %v != param %v", g.Shape(), p.Shape())
 		}
 		m, h := s.m[pi], s.h[pi]
-		// Typed fast paths (contiguous f64/f32): flat loops with the update arithmetic
-		// in float64 exactly as the generic path computes it (§base-perf: no per-element
-		// Unravel/AtF64/SetF64 dispatch).
-		if pf := flatF64(p); pf != nil {
-			if gf := flatF64(g); gf != nil {
-				// Every index writes only m[i]/pf[i] and reads m/h/g/pf at i — no cross-element state,
-				// so parStep is bit-identical to serial (like Adam/SGD/Lion #923-925); h is read-only here
-				// (updated by the separate Hessian estimate). Large params fan across cores.
-				parStep(len(gf), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						gv := gf[i]
-						//perfscan:ignore PS3084 memory-bound moment EMA optimizer stream
-						m[i] = s.Beta1*m[i] + (1-s.Beta1)*gv // 1st-moment EMA
-						//perfscan:ignore PS3082 math.Max micro-opt on memory-bound optimizer loop, sub-1pct
-						ratio := m[i] / math.Max(s.Gamma*h[i], s.Eps)
-						pf[i] = pf[i]*decay - s.LR*clampf(ratio, 1) // wd + clipped 2nd-order step
-					}
-				})
-				continue
-			}
-		} else if pf := flatF32(p); pf != nil {
-			if gf := flatF32(g); gf != nil {
-				parStep(len(gf), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						gv := float64(gf[i])
-						//perfscan:ignore PS3084 f32 arm; memory-bound optimizer stream
-						m[i] = s.Beta1*m[i] + (1-s.Beta1)*gv
-						//perfscan:ignore PS3082 math.Max micro-opt, memory-bound optimizer loop
-						ratio := m[i] / math.Max(s.Gamma*h[i], s.Eps)
-						pf[i] = float32(float64(pf[i])*decay - s.LR*clampf(ratio, 1))
-					}
-				})
-				continue
-			}
+		if (mixedUpdate{sophia: s, m: m, v: h}).run(p, g) {
+			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		for i := range p.Numel() {
@@ -221,4 +190,40 @@ func clampf(x, lim float64) float64 {
 		return -lim
 	}
 	return x
+}
+
+// Curvature is independent of the weight layout. Each worker owns a
+// disjoint state range and gathers only the corresponding estimate.
+func sophiaHessian[T float32 | float64](h []float64, estimate *tensor.Tensor, beta float64) {
+	dense := estimate.IsContiguous()
+	parStep(len(h), func(lo, hi int) {
+		var buf [stepTile]T
+		for start := lo; start < hi; {
+			end := min(start+stepTile, hi)
+			var vals []T
+			if dense {
+				vals = loadStepTile(estimate, start, end, buf[:end-start])
+			} else {
+				cols := estimate.Shape()[1]
+				col := start % cols
+				end = min(end, start+(cols-col))
+				vals = buf[:end-start]
+				loadStepRow(vals, estimate, start/cols, col)
+			}
+			state := h[start:end]
+			for i, val := range vals {
+				state[i] = beta*state[i] + float64((1-beta)*float64(val))
+			}
+			start = end
+		}
+	})
+}
+
+func sophiaDenseHessian[T float32 | float64](h []float64, vals []T, beta float64) {
+	parStep(len(h), func(lo, hi int) {
+		dst := h[lo:hi]
+		for i, val := range vals[lo:hi] {
+			dst[i] = beta*dst[i] + float64((1-beta)*float64(val))
+		}
+	})
 }

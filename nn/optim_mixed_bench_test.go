@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkSophiaPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"sophia", "hessian"})
+}
+
 func BenchmarkLAMBPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"lamb"})
 }
@@ -78,6 +82,33 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "sophia", "hessian":
+					layer := nn.NewSophia(params, lr, nn.WithSophiaWeightDecay(.01))
+					estimate := tensor.New(tc.g, shape)
+					for i := range estimate.Numel() {
+						estimate.SetF64(float64(i%127)/4, i/tc.cols, i%tc.cols)
+					}
+					if tc.transpose {
+						var err error
+						estimate, err = estimate.Transpose(0, 1)
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+					hess := func(*tensor.Tensor) *tensor.Tensor { return estimate }
+					if err := layer.UpdateHessian(hess); err != nil {
+						b.Fatal(err)
+					}
+					if name == "hessian" {
+						b.ReportAllocs()
+						for b.Loop() {
+							if err := layer.UpdateHessian(hess); err != nil {
+								b.Fatal(err)
+							}
+						}
+						return
+					}
+					opt = layer
 				case "lamb":
 					opt = nn.NewLAMB(params, lr, nn.WithLAMBWeightDecay(.01))
 				case "prodigy":

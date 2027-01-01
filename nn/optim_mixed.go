@@ -12,11 +12,12 @@ import (
 // A mixed update keeps optimizer state in FP64. Use FP32 tiles when
 // both inputs fit exactly, and FP64 tiles when either input requires it.
 type mixedUpdate struct {
-	adam *adamF64Coefficients
-	sf   *scheduleFreeUpdate
-	sgd  *SGD
-	lion *Lion
-	m, v []float64
+	adam   *adamF64Coefficients
+	sf     *scheduleFreeUpdate
+	sophia *Sophia
+	sgd    *SGD
+	lion   *Lion
+	m, v   []float64
 }
 
 func (u mixedUpdate) run(p, g *tensor.Tensor) bool {
@@ -56,7 +57,7 @@ func mixedTiles[T float32 | float64](p, g *tensor.Tensor, u mixedUpdate) {
 	// Even rank-16 adapters have enough independent moment updates
 	// to amortize a few workers below the dense optimizer threshold.
 	const grain = 1 << 14
-	if (u.adam != nil || u.lion != nil || u.sf != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
+	if (u.adam != nil || u.lion != nil || u.sf != nil || u.sophia != nil) && n >= 2*grain && n < parStepMinElems && parallel.Workers() > 1 {
 		parallel.Rows((n+grain-1)/grain, func(lo, hi int) { body(lo*grain, min(hi*grain, n)) })
 		return
 	}
@@ -183,6 +184,27 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		m = u.m[base : base+len(p)]
 	}
 	switch {
+	case u.sophia != nil:
+		s := u.sophia
+		h := u.v[base : base+len(p)]
+		beta, gamma, eps, lr := s.Beta1, s.Gamma, s.Eps, s.LR
+		decay := 1 - lr*s.WeightDecay
+		for i, val := range g {
+			// The original Sophia loop rounds the old momentum term
+			// before adding the new gradient contribution.
+			mi := float64(beta*m[i]) + (1-beta)*float64(val)
+			m[i] = mi
+			// Positive finite floors allow the compiler to inline max.
+			// Retain math.Max for exceptional inputs and signed zero.
+			denom := gamma * h[i]
+			if eps > 0 && eps < math.Inf(1) && denom == denom {
+				denom = max(denom, eps)
+			} else {
+				denom = math.Max(denom, eps)
+			}
+			ratio := mi / denom
+			p[i] = T(float64(p[i])*decay - lr*max(-1, min(1, ratio)))
+		}
 	case u.sf != nil:
 		scheduleFreeTile(p, g, base, u.sf, u.v)
 	case u.adam != nil:

@@ -64,6 +64,54 @@ Eight rounds alternate order at one and eight workers. Each sample
 times six updates after one warmup step.
 [Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lamb-20270101/timings.csv)
 
+## Mixed Sophia on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads and writes accounted for 60% of sampled time across
+the BF16 optimizer and curvature passes. Sophia now uses bounded tiles
+for mixed updates, including strided matrix gradients. The momentum and
+diagonal curvature remain FP64. The ordinary positive finite denominator
+floor uses inline max. Exceptional inputs retain the math.Max rules.
+Independent curvature updates run in parallel on large tensors.
+
+Selected median milliseconds per warmed call with eight workers. T
+indicates a transposed input. Step uses a fixed Hessian estimate.
+Refresh updates the moving average with a supplied estimate. This excludes
+the model pass used to obtain that estimate. Eager PyTorch 2.12.1 uses
+the same equations with reusable buffers and includes input conversions.
+The first control matches GoAI's FP64 state. The second uses FP32 state
+except for F64 parameters.
+
+| Operation | Parameter | Input | Shape | Before | After | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| Step | F32 | BF16 | 4096 × 16 | 0.837 | 0.069 | 12.23× | 0.347 | 0.260 |
+| Step | F32 | BF16 | 1024 × 1024 | 13.417 | 0.326 | 41.21× | 0.964 | 0.444 |
+| Step | BF16 | BF16 | 1024 × 1024 | 14.263 | 0.361 | 39.53× | 0.969 | 0.576 |
+| Step | F32 | F32 | 1024 × 1024 | 0.695 | 0.317 | 2.19× | 1.016 | 0.390 |
+| Step | F32 | F32 | 512 × 512 T | 4.538 | 0.153 | 29.75× | 0.466 | 0.309 |
+| Refresh | F32 | BF16 | 1024 × 1024 | 4.944 | 0.135 | 36.70× | 0.152 | 0.118 |
+| Refresh | BF16 | BF16 | 1024 × 1024 | 4.944 | 0.136 | 36.29× | 0.155 | 0.118 |
+| Refresh | F32 | F32 | 1024 × 1024 | 0.624 | 0.249 | 2.50× | 0.139 | 0.060 |
+
+GoAI led the faster PyTorch control on all ten eight-worker steps by
+1.23–3.80×. PyTorch led all single-worker comparisons and eight of ten
+eight-worker refreshes. No dedicated fused Sophia kernel was measured.
+Dispatch allocated 64–176 bytes per call. Background system activity
+affected the eight-worker results, so small differences are inconclusive.
+
+After seven steps all ten parameter tensors matched baseline bitwise.
+Maximum absolute differences were below 0.000245 and 0.001954 versus the
+FP64 and lower precision controls respectively. Tests compare momentum,
+curvature and weights through intermittent refreshes and check exceptional
+floors, negative curvature, offset views and transposed inputs.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`7051de4eb` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/sophia_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six updates after one warmup step or refresh.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-sophia-20270101/timings.csv)
+
 ## Mixed Prodigy on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes accounted for 56% of a BF16 step profile.
