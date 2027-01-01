@@ -12,13 +12,15 @@ func quantDecodeAMXF32(input, output []float32, m, n, k int, decode func([]float
 	return bf16amx.DequantizedF32(input, output, m, n, k, qmatmulParallelChunks, decode)
 }
 
-func quantDecodeQ50F32(x []float32, weight []byte, out []float32, m, n, k, rowBytes int, decode func([]float32, int)) bool {
+func quantDecodeQ50F32(x []float32, weight []byte, out []float32, m, n, k, rowBytes int) bool {
 	// A second pass over the weight row costs more than packing it once.
 	// Keep segmented accumulation for wide projections.
 	if m > 4 || k > 8192 {
-		return quantDecodeAMXF32(x, out, m, n, k, decode)
+		return quantDecodeAMXF32(x, out, m, n, k, func(dst []float32, col int) {
+			dequantQ5_0Into(dst, weight[col*rowBytes:][:rowBytes])
+		})
 	}
-	if n%32 != 0 || !bf16amx.EligibleQuant(m, n, k) {
+	if !bf16amx.EligibleQ50Direct(n, k) {
 		return false
 	}
 	scales := half.F16TableBase()

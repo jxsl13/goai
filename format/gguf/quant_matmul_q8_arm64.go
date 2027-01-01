@@ -123,7 +123,7 @@ func dequantQ40IntoNeon(dst []float32, raw []byte) {
 	dequantQ40BlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], len(dst)/blockElems)
 }
 
-// q50ShortNeon expands each block once for two to four activation rows.
+// q50ShortNeon expands each block once for one to four activation rows.
 // The three-row case duplicates the first row in the unused fourth lane.
 //
 //go:noescape

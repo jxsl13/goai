@@ -11,8 +11,15 @@ import (
 
 func (*Backend) QMatMul(x *tensor.Tensor, weight []byte, code uint32, n, k int) (*tensor.Tensor, error) {
 	qt := gguf.QuantType(code)
-	if x == nil || x.Ndim() != 2 ||
-		(x.Shape()[0] < bf16amx.MinKQuantRows && !bf16amx.EligibleQuant(x.Shape()[0], n, k)) {
+	if x == nil || x.Ndim() != 2 {
+		return nil, backend.ErrQuantUnsupported
+	}
+	m := x.Shape()[0]
+	if m == 1 {
+		if qt != gguf.Q5_0 || !bf16amx.EligibleQ50Direct(n, k) {
+			return nil, backend.ErrQuantUnsupported
+		}
+	} else if m < bf16amx.MinKQuantRows && !bf16amx.EligibleQuant(m, n, k) {
 		return nil, backend.ErrQuantUnsupported
 	}
 	switch qt {

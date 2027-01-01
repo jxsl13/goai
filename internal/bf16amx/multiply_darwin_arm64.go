@@ -101,13 +101,22 @@ func Eligible(m, n, k int) bool {
 	return eligible(m, n, k, 8192)
 }
 
+// EligibleQ50Direct selects Q5_0 matrices for the direct FP32 reduction.
+func EligibleQ50Direct(n, k int) bool {
+	return k <= 8192 && n%32 == 0 && eligibleShortQuant(n, k)
+}
+
 // EligibleQuant also admits partial projection tiles when there is
 // enough work across columns to amortize the packing cost.
 func EligibleQuant(m, n, k int) bool {
 	if m >= MinKQuantRows {
 		return eligible(m, n, k, 16384)
 	}
-	return available && m >= 2 && n >= 128 && k >= 128 && k <= 16384 &&
+	return m >= 2 && eligibleShortQuant(n, k)
+}
+
+func eligibleShortQuant(n, k int) bool {
+	return available && n >= 128 && k >= 128 && k <= 16384 &&
 		(n > 2048 || k > 2048) && n*k >= 1<<20
 }
 

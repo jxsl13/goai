@@ -2322,6 +2322,14 @@ Compare complete output and response time in both cases.
      and routed models because nested projections change worker
      availability. [CPU scheduling](nvidia-models.md#quantized-projection-scheduling).
 
+228. Test a new decode reduction twice. Generate freely from the
+     same prompt and record the first differing token. Then replay
+     identical token IDs after every prediction, comparing the full
+     score distribution at each step. This separates numeric drift
+     in the recurrent state from the effect of consuming different
+     histories. Keep the two results separate.
+     [Single-row Q5 decode](nvidia-models.md#single-row-q5-decode).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

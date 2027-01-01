@@ -400,6 +400,8 @@ TEXT ·q50ShortNeon(SB), NOSPLIT, $0-64
 	VMOVI $15, V19.B16
 	VMOVI $240, V20.B16
 	VMOVI $0, V21.B16
+	CMP $1, R8
+	BEQ single
 	ADD R7<<7, R0, R10
 	CMP $2, R8
 	BEQ pair
@@ -464,4 +466,28 @@ q50pair:
 	WORD $0x6E36D4C6 // FADDP V6.4S, V6.4S, V22.4S
 	WORD $0x6E26D4C6 // FADDP V6.4S, V6.4S, V6.4S
 	VST1 [V6.S2], (R9)
+	RET
+
+// One row uses four independent accumulators. Keep the low and high
+// nibble halves separate until all blocks have been consumed.
+single:
+	VEOR V6.B16, V6.B16, V6.B16
+	VEOR V7.B16, V7.B16, V7.B16
+	VEOR V22.B16, V22.B16, V22.B16
+	VEOR V23.B16, V23.B16, V23.B16
+q50single:
+	UNPACK_Q50()
+	DEQUANT_Q8(V4)
+	DOT_ROW(R0, V6, V7)
+	DEQUANT_Q8(V5)
+	DOT_ROW(R0, V22, V23)
+	ADD $22, R1, R1
+	SUBS $1, R7, R7
+	BNE q50single
+	WORD $0x4E27D4C6 // FADD V6.4S, V6.4S, V7.4S
+	WORD $0x4E37D6D6 // FADD V22.4S, V22.4S, V23.4S
+	WORD $0x4E36D4C6 // FADD V6.4S, V6.4S, V22.4S
+	WORD $0x6E26D4C6 // FADDP V6.4S, V6.4S, V6.4S
+	WORD $0x6E26D4C6 // FADDP V6.4S, V6.4S, V6.4S
+	FMOVS F6, (R9)
 	RET
