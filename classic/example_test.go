@@ -321,3 +321,17 @@ func ExampleDecisionTreeRegressor_FitCSR() {
 	fmt.Println(values)
 	// Output: [1.5 8.5 1.5 8.5]
 }
+
+func ExampleRandomForestRegressor_FitCSR() {
+	x := classic.CSR{Cols: 2, RowPtr: []int{0, 0, 0, 0, 1, 2, 3}, ColInd: []int{0, 0, 0}, Values: []float64{2, 3, 4}}
+	m := classic.NewRandomForestRegressor(classic.WithNumTrees(31), classic.WithSeed(17), classic.WithMaxFeatures(2))
+	if err := m.FitCSR(x, []float64{1, 1, 1, 5, 5, 5}); err != nil {
+		panic(err)
+	}
+	values, err := m.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(values[0] < values[5])
+	// Output: true
+}

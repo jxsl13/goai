@@ -97,7 +97,16 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 	var binary *cartBits
 	var codes []uint64
 	if regression {
-		codes = regressionCodes(x)
+		n = len(yf)
+		if csr == nil {
+			codes = regressionCodes(x)
+			if codes == nil && n >= 128 && n <= 1<<24 && d >= 64 && d <= binaryMaxFeatures && nt >= 4 && screenRegressionTargets(yf) {
+				csr = compressSparseRows(x)
+				if csr != nil {
+					defer releaseCompressedRows(csr)
+				}
+			}
+		}
 	} else if csr != nil {
 		n = len(yi)
 	} else {
@@ -115,7 +124,12 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 	var ranks *forestRanks
 	var columns *forestColumns
 	if csr != nil {
-		columns = newForestColumns(*csr)
+		if !regression || cfg.tree.maxFeatures < d {
+			columns = newForestColumns(*csr)
+			if regression && x == nil {
+				columns.negative = csrNegativeZeros(*csr)
+			}
+		}
 	} else if binary == nil && codes == nil {
 		ranks = makeForestRanks(x, nt, cfg.tree.maxFeatures)
 	}
@@ -131,7 +145,11 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 		}()
 		gb.sample = grownTo(gb.sample, n)
 		var sparse *sparseForestBuilder
-		if columns != nil {
+		var reg *sparseRegForest
+		if columns != nil && regression {
+			reg = columns.regBuilder(cfg.tree, x, yf, *csr)
+			defer reg.release()
+		} else if columns != nil {
 			sparse = columns.builder(cfg.tree, yi, classes)
 			defer sparse.release()
 		}
@@ -149,6 +167,14 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 			seed := rng.next()
 			mu.Unlock()
 
+			if regression && csr != nil {
+				if reg != nil {
+					trees[t] = reg.build(gb.sample, seed)
+				} else {
+					trees[t] = bootstrapRegTree(*csr, x, yf, gb.sample, cfg.tree)
+				}
+				continue
+			}
 			if sparse != nil {
 				trees[t] = sparse.build(gb.sample, seed)
 				continue

@@ -13,7 +13,7 @@ from time import perf_counter_ns
 
 import numpy as np
 from scipy.sparse import csc_matrix
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from threadpoolctl import threadpool_limits
 
@@ -23,9 +23,9 @@ def measure(x, y, query, criterion, depth, rounds, trees, features, workers):
     for rep in range(rounds + 1):
         start = perf_counter_ns()
         if trees:
-            model = RandomForestClassifier(n_estimators=trees, criterion=criterion,
-                                           max_depth=depth, max_features=features,
-                                           random_state=17, n_jobs=workers).fit(x, y)
+            forest = RandomForestRegressor if criterion == "squared_error" else RandomForestClassifier
+            model = forest(n_estimators=trees, criterion=criterion, max_depth=depth,
+                           max_features=features, random_state=17, n_jobs=workers).fit(x, y)
         elif criterion == "squared_error":
             model = DecisionTreeRegressor(max_depth=depth, random_state=0).fit(x, y)
         else:
@@ -42,10 +42,12 @@ def measure(x, y, query, criterion, depth, rounds, trees, features, workers):
 
 
 def run(args, root):
-    task = "Forest" if args.forest else "CART"
     if args.regression:
-        task = "RegTree"
-    export = "GOAI_REG_TREE" if args.regression else f"GOAI_{task.upper()}_SPARSE"
+        task, export = (("RegForest", "GOAI_REG_FOREST") if args.forest
+                        else ("RegTree", "GOAI_REG_TREE"))
+    else:
+        task = "Forest" if args.forest else "CART"
+        export = f"GOAI_{task.upper()}_SPARSE"
     env = dict(os.environ, GOMAXPROCS=str(args.workers))
     for name, binary, suite in (("old", args.base, "Sparse"),
                                 ("dense", args.binary, "Sparse"), ("csr", args.binary, "CSR")):
@@ -113,9 +115,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
     parser.add_argument("binary")
-    task = parser.add_mutually_exclusive_group()
-    task.add_argument("--forest", action="store_true")
-    task.add_argument("--regression", action="store_true")
+    parser.add_argument("--forest", action="store_true")
+    parser.add_argument("--regression", action="store_true")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()

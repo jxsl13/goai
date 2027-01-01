@@ -54,7 +54,7 @@ func (m *RandomForestClassifier) PredictCSR(x CSR) ([]int, error) {
 	out := make([]int, n)
 	if n >= 32 && x.Cols <= 2048 && len(m.trees.roots) >= 16 {
 		blocks := (n + 31) / 32
-		parallel.Rows(blocks, func(lo, hi int) { m.voteSparseTiles(x, out, lo*32, min(hi*32, n)) })
+		parallel.Rows(blocks, func(lo, hi int) { forestSparseTiles(x, out, lo*32, min(hi*32, n), m.vote) })
 		return out, nil
 	}
 	work := func(lo, hi int) {
@@ -79,19 +79,7 @@ func (m *RandomForestClassifier) PredictCSR(x CSR) ([]int, error) {
 				if row != nil {
 					class = int(t.predict(row))
 				} else {
-					p := 0
-					for t[p].left != 0 {
-						node := t[p]
-						var v float64
-						if j, ok := slices.BinarySearch(q.cols, int(node.feature)); ok {
-							v = q.vals[j]
-						}
-						p += int(node.left)
-						if v > node.value {
-							p++
-						}
-					}
-					class = int(t[p].value)
+					class = int(t.predictSparse(q))
 				}
 				votes[class]++
 				if votes[class] > len(m.trees.roots)/2 {
@@ -118,7 +106,7 @@ func (m *RandomForestClassifier) PredictCSR(x CSR) ([]int, error) {
 // stored coordinates need clearing between batches or after reuse.
 var forestTilePool = sync.Pool{New: func() any { return new([]float64) }}
 
-func (m *RandomForestClassifier) voteSparseTiles(x CSR, out []int, lo, hi int) {
+func forestSparseTiles[T int | float64](x CSR, out []T, lo, hi int, vote func([][]float64, []T)) {
 	buf := forestTilePool.Get().(*[]float64)
 	defer forestTilePool.Put(buf)
 	*buf = grownTo(*buf, 32*x.Cols)
@@ -134,7 +122,7 @@ func (m *RandomForestClassifier) voteSparseTiles(x CSR, out []int, lo, hi int) {
 				row[j] = q.vals[h]
 			}
 		}
-		m.vote(tile, out[start:start+len(tile)])
+		vote(tile, out[start:start+len(tile)])
 		for i, row := range tile {
 			for _, j := range x.row(start + i).cols {
 				row[j] = 0
@@ -149,6 +137,7 @@ type forestColumns struct {
 	offsets  []int
 	entries  []cartEntry
 	nonempty []int
+	negative map[uint32][]int
 }
 
 func newForestColumns(x CSR) *forestColumns {
@@ -193,7 +182,12 @@ type sparseForestBuilder struct {
 }
 
 func (c *forestColumns) builder(cfg cartConfig, yi []int, classes int) *sparseForestBuilder {
-	n := len(yi)
+	b := c.worker(cfg, len(yi), classes)
+	b.yi = yi
+	return b
+}
+
+func (c *forestColumns) worker(cfg cartConfig, n, classes int) *sparseForestBuilder {
 	sc, _ := cartScratchPool.Get().(*cartScratch)
 	if sc == nil {
 		sc = &cartScratch{}
@@ -204,7 +198,7 @@ func (c *forestColumns) builder(cfg cartConfig, yi []int, classes int) *sparseFo
 	sc.idxBuf = grownTo(sc.idxBuf, n)
 	sc.sparseEntries = grownTo(sc.sparseEntries, n)
 	b := &sparseForestBuilder{
-		cartBuilder: cartBuilder{cfg: cfg, yi: yi, nClasses: classes, rng: &lcg{}, totCnt: sc.totCnt, leftCnt: sc.leftCnt, scratch: sc},
+		cartBuilder: cartBuilder{cfg: cfg, nClasses: classes, rng: &lcg{}, totCnt: sc.totCnt, leftCnt: sc.leftCnt, scratch: sc},
 		columns:     c, counts: sc.sortBuf, position: sc.idxBuf, entries: sc.sparseEntries, nodes: sc.nodes,
 	}
 	if cfg.maxFeatures < c.d {
@@ -382,4 +376,20 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 	right := b.grow(idx[mid:], base+mid, n-leftN, depth+1)
 	b.nodes[slot], b.nodes[slot+1] = left.at(slot), right.at(slot+1)
 	return forestNode{left: uint32(slot), feature: uint32(feat), value: thr}
+}
+
+func (t forestTree) predictSparse(q csrRow) float64 {
+	p := 0
+	for t[p].left != 0 {
+		node := t[p]
+		var v float64
+		if j, ok := slices.BinarySearch(q.cols, int(node.feature)); ok {
+			v = q.vals[j]
+		}
+		p += int(node.left)
+		if v > node.value {
+			p++
+		}
+	}
+	return t[p].value
 }
