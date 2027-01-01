@@ -26,6 +26,10 @@ func benchmarkMuonShapes(b *testing.B, construction bool) {
 		{tensor.BF16, tensor.BF16, 128, 1024, false},
 		{tensor.F32, tensor.F32, 1024, 128, false},
 		{tensor.F32, tensor.F32, 256, 256, false},
+		{tensor.F32, tensor.F32, 64, 512, false},
+		{tensor.F32, tensor.F32, 256, 1024, false},
+		{tensor.F32, tensor.F32, 512, 512, false},
+		{tensor.F32, tensor.F32, 1024, 1024, false},
 	} {
 		suffix := ""
 		if tc.transpose {

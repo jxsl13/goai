@@ -32,9 +32,16 @@ func Available() bool { return available }
 
 // PackTransposeF64 transposes a strided FP64 panel. Width and
 // feature count must both be positive multiples of four.
+func PackTransposeF64(dst, src *float64, width, features, stride int) {
+	TransposeBlockF64(dst, src, width, features, stride, width)
+}
+
+// TransposeBlockF64 transposes a rectangular FP64 tile with a
+// separate output stride. Both dimensions must be multiples of four
+// and positive. The source and destination tiles must be disjoint.
 //
 //go:noescape
-func PackTransposeF64(dst, src *float64, width, features, stride int)
+func TransposeBlockF64(dst, src *float64, width, features, stride, dstStride int)
 
 // PackTransposeF32 widens a strided FP32 panel into feature-major FP64
 // storage for TileF64. Width must be 16 or 32, features a positive
@@ -54,6 +61,13 @@ func transposePanel(dst, src *float32, width, features, stride int)
 //
 //go:noescape
 func TileF64(activation, weights, output *float64, k, stride int)
+
+// GramPanelF64 computes a 16 by 32 tile like TileF64, with a
+// 32-element feature stride for both inputs. Activation points
+// to either aligned half of a 32-wide panel.
+//
+//go:noescape
+func GramPanelF64(activation, weights, output *float64, k, stride int)
 
 // Gram16F64 forms a 16 by 16 Gram matrix from k positive rows
 // of 16 FP64 values, with the input aligned to 128 bytes.

@@ -318,6 +318,9 @@ func newtonSchulz5WithScratch(x []float64, rows, cols, steps int, scratch *muonN
 	bm := scratch.bm.Storage().F64()
 	bx := scratch.bx.Storage().F64()
 	for range steps {
+		if muonWideStep(X, A, bm, bx, r, cc, a, b, c) {
+			continue
+		}
 		if xt != nil {
 			transposeFlatInto(xt, X, r, cc)
 		}
@@ -441,7 +444,7 @@ func transposeFlatInto(out, x []float64, r, c int) []float64 {
 	} else {
 		out = out[:r*c]
 	}
-	if muonTranspose16(out, x, r, c) {
+	if muonTranspose(out, x, r, c) {
 		return out
 	}
 	// Keep destination cache lines resident for tall and wide projections.
