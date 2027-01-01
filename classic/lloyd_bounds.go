@@ -43,9 +43,8 @@ func lloydBounded(x, centers [][]float64, labels []int, d, maxIter int) {
 	lloydRun(x, centers, labels, d, maxIter, nil)
 }
 
-// The binary path passes only active feature indices and one label per
-// representative. Both representations share pruning and tie handling.
-func lloydRun(x, centers [][]float64, labels []int, d, maxIter int, p *binaryLloyd) {
+// Indexed rows use the same pruning and tie handling as dense rows.
+func lloydRun(x, centers [][]float64, labels []int, d, maxIter int, p *indexedLloyd) {
 	n, k := len(labels), len(centers)
 	norms := make([]float64, n)
 	var largest float64
@@ -58,7 +57,17 @@ func lloydRun(x, centers [][]float64, labels []int, d, maxIter int, p *binaryLlo
 		largest = max(largest, norm)
 	}
 	work := n * k * d
-	if p != nil {
+	if p != nil && p.csr != nil {
+		work = k * (len(p.csr.Values) + 4*n)
+		for i, end := range p.csr.RowPtr[1:] {
+			var norm float64
+			for _, v := range p.csr.Values[p.csr.RowPtr[i]:end] {
+				norm += v * v
+			}
+			norms[i] = norm
+			largest = max(largest, norm)
+		}
+	} else if p != nil {
 		work = 0
 		for i, row := range p.rows {
 			norms[i] = float64(len(row))
@@ -77,6 +86,9 @@ func lloydRun(x, centers [][]float64, labels []int, d, maxIter int, p *binaryLlo
 	}
 	workers := min(parallel.Workers(), runtime.GOMAXPROCS(0), max(1, work/(1<<16)))
 	changes := make([]bool, workers)
+	if p != nil && k > lloydLimit {
+		p.extra = make([]float64, workers*4*((k+7)&^7))
+	}
 	var grouped func()
 	if p == nil && workers >= 4 && k >= 4 && n*d >= 1<<18 && d%8 == 0 {
 		grouped = lloydGroupedUpdate(x, labels, counts, sums, d)

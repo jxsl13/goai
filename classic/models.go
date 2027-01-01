@@ -609,6 +609,13 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 		}
 		return centers, labels, nil
 	}
+	if d >= 96 && d <= binaryMaxFeatures && n >= 256 && maxIter > 1 {
+		if sparse := lloydCompress(x, centers); sparse != nil {
+			sparse.lloyd(centers, labels, maxIter)
+			releaseLloydRows(sparse)
+			return centers, labels, nil
+		}
+	}
 	if useLloydBounds(n, d, k, maxIter) {
 		lloydBounded(x, centers, labels, d, maxIter)
 		return centers, labels, nil
