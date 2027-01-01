@@ -624,9 +624,12 @@ straddle the first periodic checkpoint.
 ## Nemotron-H CPU prefill
 
 The mapped model evaluates routed CPU prompts in chunks of up to
-512 tokens. Dense CPU uses up to 256 and CPUQ8K up to 128. Each processes
-the sampling row with the ordinary single-token decoder. This bounds temporary activation storage as
-context grows. Other backends keep their previous single-row path.
+512 tokens. Dense CPU uses up to 256 and CPUQ8K up to 128. CPU batches
+the sampling row with the rest of the final chunk when it has at
+least four rows, or two with M2 SIMD. Only the last row reaches
+the vocabulary projection. CPUQ8K keeps a separate sampling step.
+Chunking bounds temporary activation storage as context grows.
+Other backends keep their previous single-row path.
 
 The Mamba-2 projections operate on a whole chunk. The scan carries
 the active convolution history and each head's state into the next
@@ -642,7 +645,8 @@ short initial chunk, a full 256- or 512-row chunk and a final single row.
 Run the checkpoint check separately on the [Nano](#reproduce-nano-4b-on-apple-silicon)
 and [Lightning](perf-notes-gguf-coverage.md#nemotron-h-hybrid-text-decoding)
 GGUF files. It compares all 131,072 vocabulary entries at prompt
-lengths 16, 32, 64 and 130 with the serial decoder on the same backend.
+lengths 2, 3, 4, 8, 15, 16, 17, 32, 64 and 130 with the serial decoder
+on the same backend.
 Checkpoints with sufficient context also run at 514 tokens.
 
 ```sh
@@ -996,3 +1000,77 @@ for bit. FP32 accumulation changed Gemma 3 and Nano scores at
 17, 33 and 65 inputs. Maximum softmax total variation was below
 0.003137 on Gemma 3 and 0.000241 on Nano. This check covers the
 listed prompts and cannot establish identical longer generations.
+
+## Nano short prompts
+
+Previously the final prompt token made a separate pass through
+every layer. At 16 tokens, that left 15 rows for prefill, below
+the accelerated projection threshold. Keep the final prompt
+row in the batch, update state for every row and slice the last
+hidden state before normalization and vocabulary projection.
+For large M2 projections, use partial tiles from two rows and
+transpose 32 padded FP32 weight rows together.
+
+A four-row threshold alone regressed two-token latency from
+299 and 322 ms to 526 and 512 ms on Nano 4B Q4_K_M. Without
+SIMD, batching two rows took 516 and 401 ms versus 301 and
+357 ms with separate decode. Keep the separate decode for two
+and three rows outside the M2 SIMD path.
+
+The transpose trades scratch for contiguous writes. At 16384
+features each worker can use just over 2 MiB of temporary FP32
+rows instead of 256 KiB. Check the strided transpose against
+individual float bits and partial half tiles against a scalar
+reference with rounded operands.
+
+Repeat the [six-model comparison](#m2-panel-packing) at lengths
+2, 3, 5, 8, 15, 16, 17, 33 and 65. All 54 greedy winners matched
+the parent. Of the 54 score vectors, 35 were bit-identical.
+The other 19 were on LFM2, Gemma 3 and Nano. The largest softmax
+total variation was below 0.004311 on Gemma 3. Nano matched all
+11 serial CPU winners through 514 inputs, with maximum softmax
+total variation below 0.000328. These checks cover one greedy
+output per prompt. Dense and routed synthetic fixtures also
+check the next two decoding steps.
+
+### Short CPU comparison
+
+Compare Nano 4B Q4_K_M against `0d016ae44` on M2 Pro using
+Go 1.27.5, cgo, `GOEXPERIMENT=simd` and 12 logical CPUs. Use
+the same [llama.cpp CPU setup](#matched-cpu-reference) with
+eight threads and identical input IDs. Warm each process with
+three tokens. Request one greedy output for each length below.
+Run parent, revision, llama.cpp twice, revision and parent.
+
+The first two sequences overlapped builds. In the final sequence,
+sample competing test, compiler, linker and benchmark processes
+every half second. Repeat a whole process if their combined
+CPU usage exceeds 65% of one logical CPU. Report both retained
+times in milliseconds and the ratio of the two GoAI means.
+
+| Input | Parent | Revision | llama.cpp | Speedup |
+| --- | --- | --- | --- | --- |
+| 2 | 281, 280 | 182, 197 | 52, 64 | 1.48× |
+| 3 | 534, 594 | 216, 238 | 67, 77 | 2.48× |
+| 4 | 714, 696 | 200, 219 | 82, 91 | 3.37× |
+| 8 | 677, 682 | 209, 234 | 137, 160 | 3.07× |
+| 12 | 648, 643 | 221, 246 | 204, 231 | 2.76× |
+| 15 | 754, 782 | 232, 261 | 260, 302 | 3.12× |
+| 16 | 792, 803 | 243, 278 | 258, 284 | 3.06× |
+| 17 | 426, 407 | 247, 283 | 283, 288 | 1.57× |
+| 24 | 452, 443 | 279, 313 | 380, 386 | 1.51× |
+| 32 | 486, 461 | 287, 318 | 604, 591 | 1.57× |
+| 64 | 650, 612 | 471, 500 | 827, 882 | 1.30× |
+| 128 | 1001, 972 | 784, 793 | 1413, 1565 | 1.25× |
+
+The three implementations agreed on the top token for every
+length. llama.cpp had the lower mean at 2 through 12 tokens,
+GoAI at the tested lengths from 15 through 128. At 16 tokens
+the difference was just 4% across two runs. Treat the crossover
+as approximate.
+
+Lightning 30B-A3B Q4_0 also matched all 11 serial CPU winners.
+Its maximum softmax total variation was below 0.000000578. A
+separate 12-thread llama.cpp run on Nano measured 260 ms at 16
+inputs and 266 ms at 17, close to the GoAI means. This control
+had a slow warmup and was outside the monitored sequence.

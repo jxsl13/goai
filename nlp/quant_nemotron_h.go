@@ -13,6 +13,9 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// Short final batches need native partial tiles to beat separate decode.
+var nemotronMinCPUBatch = 4
+
 type quantNemotronH struct {
 	context, dim, headDim int
 	cpuChunk              int
@@ -554,10 +557,14 @@ func (m *quantNemotronH) newState() *nemotronHState {
 }
 
 func (m *quantNemotronH) decode(ctx *backend.Context, st *nemotronHState, token int, logits bool) (*tensor.Tensor, error) {
-	return m.run(ctx, st, []int{token}, logits)
+	scores := 0
+	if logits {
+		scores = 1
+	}
+	return m.run(ctx, st, []int{token}, scores)
 }
 
-func (m *quantNemotronH) run(ctx *backend.Context, st *nemotronHState, tokens []int, logits bool) (*tensor.Tensor, error) {
+func (m *quantNemotronH) run(ctx *backend.Context, st *nemotronHState, tokens []int, scores int) (*tensor.Tensor, error) {
 	x := tensor.New(tensor.F32, tensor.Shape{len(tokens), m.dim})
 	if err := m.embedding.GatherRowsF32(x.Storage().F32(), tokens); err != nil {
 		return nil, err
@@ -605,8 +612,17 @@ func (m *quantNemotronH) run(ctx *backend.Context, st *nemotronHState, tokens []
 			return nil, err
 		}
 	}
-	if !logits {
+	if scores == 0 {
 		return nil, nil
+	}
+	// All rows update the recurrent state and KV. Only requested trailing
+	// rows need the final normalization and vocabulary projection.
+	if scores < len(tokens) {
+		last, err := x.Slice(0, len(tokens)-scores, len(tokens))
+		if err != nil {
+			return nil, err
+		}
+		x = last
 	}
 	x, err := quantRMSNorm(ctx, m.norm, x, scratch)
 	if err != nil {
@@ -636,21 +652,27 @@ func (m *quantNemotronH) Generate(prompt []int, maxNew int, sampler TokenSampler
 	}
 	state := m.newState()
 	// Bound mixer scratch and routed activations independently of context.
-	// Keep the sampling row on the normal single-token decode path.
+	// CPU keeps the sampling row in the final batch so the layer weights
+	// are read once. Other backends retain a single-row sampling step.
+	prefix := len(prompt) - 1
 	chunk := 1
 	switch ctx.Backend.Name() {
 	case backend.CPU:
 		chunk = m.cpuChunk
+		if tail := prefix%chunk + 1; tail >= nemotronMinCPUBatch {
+			prefix -= tail - 1
+		}
 	case backend.CPUQ8K:
 		chunk = 128
 	}
-	for part := range slices.Chunk(prompt[:len(prompt)-1], chunk) {
-		if _, err := m.run(ctx, state, part, false); err != nil {
+	for part := range slices.Chunk(prompt[:prefix], chunk) {
+		if _, err := m.run(ctx, state, part, 0); err != nil {
 			return nil, err
 		}
 	}
+	input := prompt[prefix:]
 	for range maxNew {
-		logits, err := m.decode(ctx, state, out[len(out)-1], true)
+		logits, err := m.run(ctx, state, input, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -659,6 +681,7 @@ func (m *quantNemotronH) Generate(prompt []int, maxNew int, sampler TokenSampler
 			return nil, fmt.Errorf("nlp: Nemotron-H sampled token %d outside vocabulary", next)
 		}
 		out = append(out, next)
+		input = out[len(out)-1:]
 		if options.Stop(next, sampler) {
 			break
 		}

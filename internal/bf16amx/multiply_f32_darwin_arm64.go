@@ -49,8 +49,7 @@ var dequantizedF32ActivationPool = sync.Pool{New: func() any { return new([]floa
 // scratch. Exceptional values use the caller's existing fallback.
 func DequantizedF32(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), decode func([]float32, int)) bool {
-	const maxWidth = 16384
-	if n%tileF32 != 0 || !eligible(m, n, k, maxWidth) {
+	if n%tileF32 != 0 || k%4 != 0 || !EligibleQuant(m, n, k) {
 		return false
 	}
 	const maxElements = 2 << 20 // 8 MiB packed activation budget
@@ -94,19 +93,18 @@ func DequantizedF32(input, output []float32, m, n, k int,
 			panel := alignF32(work.weights[:need], k*tileF32)
 			holder := dequantizedRows.Get().(*[]float32)
 			defer dequantizedRows.Put(holder)
-			const packedRows = 4
-			if cap(*holder) < packedRows*k {
-				*holder = make([]float32, packedRows*k)
+			// Pad adjacent rows to reduce cache conflicts during the transpose.
+			stride := k + 16
+			if cap(*holder) < tileF32*stride {
+				*holder = make([]float32, tileF32*stride)
 			}
-			weights := (*holder)[:packedRows*k]
+			weights := (*holder)[:tileF32*stride]
 			for p := lo; p < hi; p++ {
 				column := p * tileF32
-				for c := 0; c < tileF32; c += packedRows {
-					for r := range packedRows {
-						decode(weights[r*k:][:k], column+c+r)
-					}
-					PackF32Panel(panel[c:], weights, k, k, packedRows)
+				for c := range tileF32 {
+					decode(weights[c*stride:][:k:k], column+c)
 				}
+				transposePanel(&panel[0], &weights[0], tileF32, k, stride)
 				if k > 8192 {
 					for row := 0; row < rows; row += tileF32 {
 						work.multiplyWide(a[row*k:], panel, y[row*n+column:], k, n, min(tileF32, rows-row))

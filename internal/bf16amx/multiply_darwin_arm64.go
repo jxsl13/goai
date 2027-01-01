@@ -37,6 +37,11 @@ func Available() bool { return available }
 //go:noescape
 func PackTransposeF32(dst *float64, src *float32, width, features, stride int)
 
+// transposePanel uses the same geometry as PackTransposeF32 with FP32 output.
+//
+//go:noescape
+func transposePanel(dst, src *float32, width, features, stride int)
+
 // TileF64 stores one 16×32 product tile. The feature-major input panels
 // have 16 and 32 float64 values per feature and are 128-byte and 256-byte
 // aligned respectively. The output stride is in elements. k must be positive.
@@ -94,6 +99,16 @@ const MinKQuantRows = 16
 // can use the exact BF16 AMX path.
 func Eligible(m, n, k int) bool {
 	return eligible(m, n, k, 8192)
+}
+
+// EligibleQuant also admits partial projection tiles when there is
+// enough work across columns to amortize the packing cost.
+func EligibleQuant(m, n, k int) bool {
+	if m >= MinKQuantRows {
+		return eligible(m, n, k, 16384)
+	}
+	return available && m >= 2 && n >= 128 && k >= 128 && k <= 16384 &&
+		(n > 2048 || k > 2048) && n*k >= 1<<20
 }
 
 func eligible(m, n, k, maxWidth int) bool {

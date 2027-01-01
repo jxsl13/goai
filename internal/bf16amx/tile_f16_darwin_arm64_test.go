@@ -14,6 +14,10 @@ func TestHalfAMXMatchesRoundedOperands(t *testing.T) {
 	if !available {
 		t.Skip("requires physical M2 AMX")
 	}
+	t.Run("short-large-projection", func(t *testing.T) {
+		checkHalfAMX(t, 2, 8192, nil, 1)
+		checkHalfAMX(t, 3, 8192, nil, 1)
+	})
 	t.Run("full", func(t *testing.T) {
 		checkHalfAMX(t, 64, 128, nil, 0)
 	})

@@ -2297,6 +2297,15 @@ Compare complete output and response time in both cases.
      Recheck memory, distributions and latency after changing the
      chunk size. [Nano SIMD prefill](nvidia-models.md#nano-simd-prefill).
 
+225. For a decoder that processes the sampling row separately,
+     count how often the request reads the layer weights. Compare
+     batching that row with projecting the entire vocabulary only
+     for the last hidden state. Test one row below, at and above
+     each kernel threshold. Include two-token requests, where the
+     parent may run two fast single-row steps. Check state and logits
+     after the chunk boundary and record any competing CPU work.
+     [Nano short prompts](nvidia-models.md#nano-short-prompts).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
