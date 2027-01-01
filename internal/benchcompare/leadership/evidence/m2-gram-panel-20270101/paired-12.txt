@@ -1,0 +1,240 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4532	     35554 ns/op	    3923 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2481	     68365 ns/op	    8098 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1200	    136327 ns/op	   18062 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     501	    333410 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      94	   1571824 ns/op	   93984 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      24	   6673096 ns/op	46537824 B/op	      38 allocs/op
+BenchmarkGramFit/edge/ols-12          	     402	    422591 ns/op	   85794 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	      84	   1771672 ns/op	 9659238 B/op	      39 allocs/op
+BenchmarkGramFit/odd/ols-12           	     399	    422554 ns/op	  143910 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	      84	   1856301 ns/op	 6779606 B/op	      41 allocs/op
+BenchmarkGramFit/square/ols-12        	     769	    215354 ns/op	  143906 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     145	   1149959 ns/op	 1853002 B/op	      43 allocs/op
+BenchmarkGramFit/wide/ols-12          	     170	    989161 ns/op	  549831 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      36	   4429147 ns/op	 7266294 B/op	      50 allocs/op
+BenchmarkGramFit/full/ols-12          	      31	   5090534 ns/op	19518251 B/op	      29 allocs/op
+BenchmarkGramFit/full/pca-12          	      13	  12502676 ns/op	19272425 B/op	      49 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     422	    401204 ns/op	  279106 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	      64	   2264558 ns/op	10000477 B/op	      42 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4680	     35613 ns/op	    3923 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2587	     63972 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1258	    135376 ns/op	   18057 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     558	    300046 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      94	   1570695 ns/op	   94040 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      55	   2856513 ns/op	 1136055 B/op	      40 allocs/op
+BenchmarkGramFit/edge/ols-12          	     410	    404601 ns/op	   85792 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	     175	    949405 ns/op	  869948 B/op	      29 allocs/op
+BenchmarkGramFit/odd/ols-12           	     406	    418577 ns/op	  143910 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	     139	   1196868 ns/op	 1411742 B/op	      31 allocs/op
+BenchmarkGramFit/square/ols-12        	     806	    206714 ns/op	  143907 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     184	    897244 ns/op	 1439641 B/op	      28 allocs/op
+BenchmarkGramFit/wide/ols-12          	     175	    953296 ns/op	  549804 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      44	   3787667 ns/op	 4756816 B/op	      34 allocs/op
+BenchmarkGramFit/full/ols-12          	      57	   2613325 ns/op	 1270766 B/op	      15 allocs/op
+BenchmarkGramFit/full/pca-12          	      16	   9695284 ns/op	 7741424 B/op	      39 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     414	    399453 ns/op	  279106 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	     120	   1392844 ns/op	 1963146 B/op	      31 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4749	     35184 ns/op	    3924 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2559	     61917 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1255	    135339 ns/op	   18053 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     559	    299025 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      90	   1628751 ns/op	   94043 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      52	   2988458 ns/op	 1094986 B/op	      40 allocs/op
+BenchmarkGramFit/edge/ols-12          	     410	    416614 ns/op	   85792 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	     180	    927622 ns/op	  857949 B/op	      29 allocs/op
+BenchmarkGramFit/odd/ols-12           	     411	    416270 ns/op	  143907 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	     141	   1192994 ns/op	 1298394 B/op	      31 allocs/op
+BenchmarkGramFit/square/ols-12        	     818	    207362 ns/op	  143906 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     187	    899517 ns/op	 1484218 B/op	      29 allocs/op
+BenchmarkGramFit/wide/ols-12          	     176	    952761 ns/op	  549811 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      42	   3808432 ns/op	 4650153 B/op	      35 allocs/op
+BenchmarkGramFit/full/ols-12          	      63	   2668316 ns/op	 1300463 B/op	      15 allocs/op
+BenchmarkGramFit/full/pca-12          	      16	   9696896 ns/op	 8003555 B/op	      39 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     426	    387713 ns/op	  279104 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	     100	   1409047 ns/op	 1208105 B/op	      30 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4785	     35176 ns/op	    3923 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2394	     66573 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1242	    135399 ns/op	   18053 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     512	    328952 ns/op	   45089 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	     100	   1572962 ns/op	   94037 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      24	   6798139 ns/op	47177925 B/op	      39 allocs/op
+BenchmarkGramFit/edge/ols-12          	     381	    440885 ns/op	   85794 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	      82	   1740866 ns/op	 9690489 B/op	      39 allocs/op
+BenchmarkGramFit/odd/ols-12           	     390	    425410 ns/op	  143904 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	      81	   1787765 ns/op	 6819347 B/op	      41 allocs/op
+BenchmarkGramFit/square/ols-12        	     793	    211953 ns/op	  143904 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     147	   1132287 ns/op	 1849106 B/op	      43 allocs/op
+BenchmarkGramFit/wide/ols-12          	     166	   1004953 ns/op	  549794 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      36	   4515501 ns/op	 7306259 B/op	      51 allocs/op
+BenchmarkGramFit/full/ols-12          	      30	   5091269 ns/op	19078417 B/op	      29 allocs/op
+BenchmarkGramFit/full/pca-12          	      12	  12976958 ns/op	19525618 B/op	      53 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     415	    400306 ns/op	  279105 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	      61	   2339198 ns/op	10230343 B/op	      44 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4879	     34511 ns/op	    3922 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2451	     66541 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1240	    135820 ns/op	   18062 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     513	    329028 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      99	   1574082 ns/op	   93984 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      24	   6881944 ns/op	44617727 B/op	      38 allocs/op
+BenchmarkGramFit/edge/ols-12          	     400	    416670 ns/op	   85794 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	      85	   1741250 ns/op	 9737003 B/op	      39 allocs/op
+BenchmarkGramFit/odd/ols-12           	     396	    424157 ns/op	  143910 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	      84	   1800844 ns/op	 6904828 B/op	      41 allocs/op
+BenchmarkGramFit/square/ols-12        	     813	    207371 ns/op	  143907 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     148	   1127088 ns/op	 1842996 B/op	      42 allocs/op
+BenchmarkGramFit/wide/ols-12          	     166	   1001372 ns/op	  549800 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      36	   4485521 ns/op	 7293571 B/op	      50 allocs/op
+BenchmarkGramFit/full/ols-12          	      31	   5085940 ns/op	19112544 B/op	      29 allocs/op
+BenchmarkGramFit/full/pca-12          	      12	  12684316 ns/op	19448962 B/op	      51 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     414	    400565 ns/op	  279104 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	      61	   2305407 ns/op	10264883 B/op	      44 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4905	     35294 ns/op	    3922 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2614	     62241 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1186	    137190 ns/op	   18057 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     565	    295304 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      97	   1551810 ns/op	   94040 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      54	   2941001 ns/op	  993419 B/op	      40 allocs/op
+BenchmarkGramFit/edge/ols-12          	     415	    411449 ns/op	   85792 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	     181	    920208 ns/op	  809278 B/op	      29 allocs/op
+BenchmarkGramFit/odd/ols-12           	     397	    422333 ns/op	  143924 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	     140	   1195494 ns/op	 1272271 B/op	      31 allocs/op
+BenchmarkGramFit/square/ols-12        	     817	    206652 ns/op	  143906 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     186	    896454 ns/op	 1386754 B/op	      28 allocs/op
+BenchmarkGramFit/wide/ols-12          	     175	    961987 ns/op	  549807 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      43	   3858829 ns/op	 4607165 B/op	      34 allocs/op
+BenchmarkGramFit/full/ols-12          	      58	   2646835 ns/op	 1306201 B/op	      15 allocs/op
+BenchmarkGramFit/full/pca-12          	      16	   9719125 ns/op	 7872504 B/op	      39 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     423	    394914 ns/op	  279104 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	     121	   1378322 ns/op	 1710071 B/op	      31 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4617	     35408 ns/op	    3923 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2574	     62059 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1254	    134706 ns/op	   18057 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     553	    299885 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	     104	   1593168 ns/op	   94035 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      54	   3027664 ns/op	 1109937 B/op	      40 allocs/op
+BenchmarkGramFit/edge/ols-12          	     430	    406891 ns/op	   85793 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	     180	    927722 ns/op	 1021092 B/op	      29 allocs/op
+BenchmarkGramFit/odd/ols-12           	     402	    421159 ns/op	  143909 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	     142	   1169451 ns/op	 1294609 B/op	      31 allocs/op
+BenchmarkGramFit/square/ols-12        	     807	    209045 ns/op	  143905 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     181	    919783 ns/op	 1324082 B/op	      28 allocs/op
+BenchmarkGramFit/wide/ols-12          	     174	    968521 ns/op	  549800 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      40	   3884370 ns/op	 4742540 B/op	      35 allocs/op
+BenchmarkGramFit/full/ols-12          	      62	   2705202 ns/op	 1335371 B/op	      15 allocs/op
+BenchmarkGramFit/full/pca-12          	      16	   9725385 ns/op	 7741448 B/op	      39 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     415	    400376 ns/op	  279105 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	     120	   1385075 ns/op	 1753424 B/op	      31 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4844	     35594 ns/op	    3922 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2416	     66806 ns/op	    8098 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1230	    135866 ns/op	   18053 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     506	    332513 ns/op	   45088 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      98	   1562720 ns/op	   94038 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      24	   6750476 ns/op	45897745 B/op	      38 allocs/op
+BenchmarkGramFit/edge/ols-12          	     392	    434132 ns/op	   85794 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	      96	   1737520 ns/op	 9631120 B/op	      39 allocs/op
+BenchmarkGramFit/odd/ols-12           	     403	    423620 ns/op	  143907 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	      81	   1796472 ns/op	 6663305 B/op	      40 allocs/op
+BenchmarkGramFit/square/ols-12        	     792	    212975 ns/op	  143904 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     146	   1148702 ns/op	 1855114 B/op	      43 allocs/op
+BenchmarkGramFit/wide/ols-12          	     166	   1002276 ns/op	  549798 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      33	   4503277 ns/op	 7296073 B/op	      50 allocs/op
+BenchmarkGramFit/full/ols-12          	      31	   5110778 ns/op	19518270 B/op	      29 allocs/op
+BenchmarkGramFit/full/pca-12          	      12	  12844781 ns/op	19558227 B/op	      53 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     415	    403542 ns/op	  279105 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	      73	   2343357 ns/op	 9948911 B/op	      42 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4960	     34852 ns/op	    3924 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2448	     67999 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1202	    136200 ns/op	   18053 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     504	    333767 ns/op	   45099 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	     100	   1560260 ns/op	   93984 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      24	   6757045 ns/op	45897764 B/op	      38 allocs/op
+BenchmarkGramFit/edge/ols-12          	     379	    444697 ns/op	   85792 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	      81	   1732129 ns/op	 9492276 B/op	      39 allocs/op
+BenchmarkGramFit/odd/ols-12           	     394	    428523 ns/op	  143907 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	      82	   1806604 ns/op	 6540329 B/op	      40 allocs/op
+BenchmarkGramFit/square/ols-12        	     786	    212096 ns/op	  143907 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     147	   1135556 ns/op	 1842176 B/op	      42 allocs/op
+BenchmarkGramFit/wide/ols-12          	     168	   1002284 ns/op	  549833 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      36	   4520925 ns/op	 7244396 B/op	      49 allocs/op
+BenchmarkGramFit/full/ols-12          	      31	   5178026 ns/op	19721300 B/op	      29 allocs/op
+BenchmarkGramFit/full/pca-12          	      12	  12583278 ns/op	19471069 B/op	      53 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     412	    403563 ns/op	  279107 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	      70	   2372005 ns/op	10053312 B/op	      43 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGramFit/small/ols-12         	    4932	     34946 ns/op	    3924 B/op	       7 allocs/op
+BenchmarkGramFit/small/pca-12         	    2637	     62198 ns/op	    8096 B/op	      15 allocs/op
+BenchmarkGramFit/medium/ols-12        	    1225	    134974 ns/op	   18053 B/op	       7 allocs/op
+BenchmarkGramFit/medium/pca-12        	     560	    299590 ns/op	   45089 B/op	      15 allocs/op
+BenchmarkGramFit/tall/ols-12          	      97	   1564130 ns/op	   94038 B/op	       7 allocs/op
+BenchmarkGramFit/tall/pca-12          	      54	   2841541 ns/op	  876881 B/op	      40 allocs/op
+BenchmarkGramFit/edge/ols-12          	     398	    422459 ns/op	   85793 B/op	       7 allocs/op
+BenchmarkGramFit/edge/pca-12          	     182	    915676 ns/op	  876404 B/op	      29 allocs/op
+BenchmarkGramFit/odd/ols-12           	     400	    422952 ns/op	  143908 B/op	       7 allocs/op
+BenchmarkGramFit/odd/pca-12           	     142	   1166058 ns/op	 1279838 B/op	      31 allocs/op
+BenchmarkGramFit/square/ols-12        	     787	    210053 ns/op	  143904 B/op	       7 allocs/op
+BenchmarkGramFit/square/pca-12        	     182	    913019 ns/op	 1482117 B/op	      28 allocs/op
+BenchmarkGramFit/wide/ols-12          	     174	    970354 ns/op	  549829 B/op	       7 allocs/op
+BenchmarkGramFit/wide/pca-12          	      42	   3843410 ns/op	 4650168 B/op	      35 allocs/op
+BenchmarkGramFit/full/ols-12          	      62	   2697342 ns/op	 1267720 B/op	      15 allocs/op
+BenchmarkGramFit/full/pca-12          	      16	   9849953 ns/op	 8003594 B/op	      39 allocs/op
+BenchmarkGramFit/sparse/ols-12        	     417	    400545 ns/op	  279106 B/op	       9 allocs/op
+BenchmarkGramFit/sparse/pca-12        	     100	   1431390 ns/op	 1396869 B/op	      31 allocs/op
+PASS

@@ -46,6 +46,11 @@ func (m *LinearRegression) Fit(x [][]float64, y []float64) error {
 			return m.fitGram(x, y, d, false, columns)
 		}
 	}
+	if !sparse {
+		if data, stride := tryDenseGram(x, nil, y); data != nil {
+			return m.solveOLSGram(data, stride, d)
+		}
+	}
 	if d <= olsGramLimit {
 		// On portable builds the backend wins for larger serial
 		// products and wide dense matrices.
@@ -672,6 +677,9 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 		if len(row) != d {
 			return fmt.Errorf("classic: PCA ragged X (row width %d, want %d)", len(row), d)
 		}
+	}
+	first := pcaSumPrefix(mean, x)
+	for _, row := range x[first:] {
 		for j, v := range row {
 			mean[j] += v
 		}
@@ -683,6 +691,14 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 	be, ok := backend.Get(backend.CPU)
 	if !ok {
 		return fmt.Errorf("classic: cpu backend unavailable")
+	}
+	if data, stride := tryDenseGram(x, p.Mean, nil); data != nil {
+		cov := make([][]float64, d)
+		for i := range cov {
+			cov[i] = data[i*stride:][:d:d]
+		}
+		p.ExplainedVariance, p.Components = pcaFromLower(cov, n, ncomp)
+		return nil
 	}
 	if n >= 1024 && d >= 8 && d <= pcaTallLimit && n*d*d >= 1<<18 {
 		p.ExplainedVariance, p.Components = pcaTall(x, p.Mean, ncomp)

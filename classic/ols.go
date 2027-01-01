@@ -22,6 +22,10 @@ func (m *LinearRegression) fitGram(x [][]float64, y []float64, d int, sparse boo
 	} else if !sparse || !sparseOLS(x, y, d, stride, data) {
 		olsGram(x, y, d, stride, data)
 	}
+	return m.solveOLSGram(data, stride, d)
+}
+
+func (m *LinearRegression) solveOLSGram(data []float64, stride, d int) error {
 	gram := make([][]float64, d+1)
 	for i := range gram {
 		gram[i] = data[i*stride:][: d+1 : d+1]

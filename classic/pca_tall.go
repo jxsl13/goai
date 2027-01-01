@@ -41,6 +41,10 @@ func pcaTall(x [][]float64, mean []float64, k int) ([]float64, [][]float64) {
 			}
 		}
 	})
+	return pcaFromLower(cov, n, k)
+}
+
+func pcaFromLower(cov [][]float64, n, k int) ([]float64, [][]float64) {
 	for i, row := range cov {
 		for j := 0; j <= i; j++ {
 			row[j] /= float64(n - 1)

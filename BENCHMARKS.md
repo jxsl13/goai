@@ -1478,6 +1478,15 @@ auto. The 64×512 fit requesting all 64 components improved from
 4.987 to 0.871 ms over the previous GoAI build.
 [Paired timings, rank-deficient cases and external comparisons](internal/benchcompare/leadership/evidence/m2-wide-pca-20261231/README.md).
 
+### Dense PCA and least squares on ARM64
+
+On M2 Pro, the 20000×100 PCA fit fell from 17.99 to 6.27 ms with one
+worker and from 6.76 to 2.94 ms with twelve. A separate twelve-worker
+run took 2.83 ms versus 2.72 ms for automatic scikit-learn PCA and
+2.82 ms for NumPy covariance eigendecomposition. The 2048×384
+least-squares fit fell from 5.09 to 2.67 ms at twelve workers.
+[Shared covariance kernel measurements, memory and numerical checks](internal/benchcompare/leadership/evidence/m2-gram-panel-20270101/README.md).
+
 ### Ordinary least squares
 
 On M2 Pro at a 12-worker limit, a 20000×100 fit took 1.784 ms in GoAI,

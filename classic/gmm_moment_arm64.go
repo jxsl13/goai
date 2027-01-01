@@ -17,7 +17,7 @@ func gmmMoment(dst, mean []float64, x, resp [][]float64, c int) float64 {
 }
 
 //go:noescape
-func gmmCov4x8(dst, centered, weighted *float64, n, d int)
+func gramCov4x8(dst, centered, weighted *float64, n, d, first, last int)
 
 //go:noescape
 func gmmPackMoments(raw, weighted, mean *float64, rows, resp *[]float64, n, d, c int)
@@ -54,7 +54,7 @@ func (m *GaussianMixture) tiledCovariance(x, resp [][]float64, c int) bool {
 	for lo := 0; lo < len(x); lo += batch {
 		n := min(batch, len(x)-lo)
 		gmmPackMoments(&a[0], &b[0], &mean[0], &x[lo], &resp[lo], n, d, c)
-		gmmCov4x8(&m.cov[c][0], &a[0], &b[0], n, d)
+		gramCov4x8(&m.cov[c][0], &a[0], &b[0], n, d, 0, d)
 	}
 	return true
 }
