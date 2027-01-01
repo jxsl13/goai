@@ -287,6 +287,10 @@ func (m *QuantNemotron) embedOne(token int) (*tensor.Tensor, error) {
 // so a KV-cache decode matches the full Forward (same kernel sequence per row).
 // Inference-only, like the rest of the type.
 func (m *QuantNemotron) DecodeStep(ctx *backend.Context, cache *NemotronCache, token, pos int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, cache, token, pos, true)
+}
+
+func (m *QuantNemotron) decodeStep(ctx *backend.Context, cache *NemotronCache, token, pos int, project bool) (*tensor.Tensor, error) {
 	if pos < 0 || pos >= m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
@@ -350,11 +354,18 @@ func (m *QuantNemotron) DecodeStep(ctx *backend.Context, cache *NemotronCache, t
 			return nil, err
 		}
 	}
+	if !project {
+		return nil, nil
+	}
 	if x, err = m.Norm.Forward(ctx, x); err != nil {
 		return nil, err
 	}
 	return m.Out.Forward(ctx, x)
 }
+
+const nemotronDefaultMinRows = 16
+
+var nemotronTransformerMinRows = nemotronDefaultMinRows
 
 // Generate autoregressively decodes up to maxNew tokens after the prompt on the
 // quantized model, using chunked prompt prefill and single-token KV-cache decode,
@@ -375,13 +386,17 @@ func (m *QuantNemotron) Generate(prompt []int, maxNew int, s TokenSampler, opts 
 	}
 	// Bound temporary activations while retaining the full attention prefix.
 	const chunk = 512
+	minRows := nemotronDefaultMinRows
+	if ctx.Backend.Name() == backend.CPU {
+		minRows = nemotronTransformerMinRows
+	}
 	for start := 0; start < pos; start += chunk {
 		end := min(start+chunk, pos)
 		var err error
 		// Tiny tails cost less as matrix-vector products on Mini 4B.
-		if end-start < 16 {
+		if end-start < minRows {
 			for i := start; i < end; i++ {
-				logits, err = m.DecodeStep(ctx, cache, prompt[i], i)
+				logits, err = m.decodeStep(ctx, cache, prompt[i], i, i == pos-1)
 				if err != nil {
 					return nil, err
 				}

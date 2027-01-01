@@ -233,8 +233,8 @@ path also skips decoding the last emitted token.
 The first tokens stayed 3 (EOS) and 3238 respectively. For 16 to 512
 rows a single causal pass saves rotated keys and raw values. Only the
 last prompt row needs the 256,000-way projection. Longer inputs append
-chunks at their absolute positions. Below 16 rows the matrix-vector path
-avoids setup costs. Mapped lookup also avoids a 3,145,728,000-byte
+chunks at their absolute positions. This measurement used the original 16-row
+cutoff. See [short Mini CPU batches](#short-mini-cpu-batches) for the revised dispatch. Mapped lookup also avoids a 3,145,728,000-byte
 float32 embedding allocation. The typed `QuantNemotronFromGGUF`
 constructor still expands the table for callers that access `TokEmb`.
 
@@ -261,6 +261,76 @@ across these four lengths and five short prompts. Verify IDs with
 the five short prompts with EOS enabled. Standalone SentencePiece
 decoding strips a dummy space. Raw unconstrained completions must
 preserve the space between the prompt and the first generated word.
+
+### Short Mini CPU batches
+
+The original 16-token threshold predates partial M2 projection
+tiles. On M2, both standard and SIMD builds now batch from eight
+inputs. Other devices keep the previous
+threshold. In the serial path, append each token to the KV cache
+and skip the final norm and vocabulary projection until the
+last token. The public single-token decoder still returns logits.
+
+Screen every length from 2 through 15 on Mini 4B Instruct Q4_K_M.
+In the standard build, separate decode with unused projections
+removed took 392 and 389 ms at seven tokens versus 486 and
+449 ms for batching. At eight tokens those results reversed,
+446 and 447 ms versus 316 and 285 ms.
+
+A two-row SIMD threshold passed the single-step check but
+changed the seventh output token after seven input tokens from
+the German sentence below. Retain the eight-row threshold in
+both builds. A separate continuation sweep compared the SIMD
+revision with the parent on the following SentencePiece inputs.
+
+```text
+Explain photosynthesis in simple terms.
+Write a Go function that counts words.
+Paris is the capital of
+What is 15 plus 27?
+Der schnelle braune Fuchs springt über den Zaun.
+```
+
+Cycle each token array to lengths 2, 4, 7 and 8 through 15.
+Generate eight greedy tokens per request. All 440 output IDs
+matched across 55 requests. The checkpoint test keeps the
+German case at lengths 7, 8 and 15 and compares all scores
+for the word-count prompt at lengths 1 through 17.
+Synthetic cache tests include 514, 520 and 527 tokens to cover
+short tails after 512 positions.
+
+Compare with `0a1b85ef8` on M2 Pro, Go 1.27.5, cgo enabled and
+12 logical CPUs. Use SentencePiece to tokenize the word-count
+prompt above, repeat IDs to length and warm with three tokens.
+Time one greedy output per request. Follow the
+[monitored CPU protocol](#short-cpu-comparison) twice for SIMD
+and run parent,
+revision, revision, parent for the standard build. Use llama.cpp
+build 10566 with eight CPU threads and identical input IDs.
+The table gives median milliseconds over four processes per
+SIMD or llama.cpp column and two per standard column.
+
+| Input | Standard parent | Standard revised | SIMD parent | SIMD revised | llama.cpp | SIMD speedup |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 135.5 | 118 | 123.5 | 113 | 38 | 1.09× |
+| 3 | 213.5 | 163 | 188 | 169 | 53 | 1.11× |
+| 4 | 258.5 | 214.5 | 249 | 218.5 | 51.5 | 1.14× |
+| 7 | 451 | 370.5 | 435 | 375.5 | 98 | 1.16× |
+| 8 | 511.5 | 284 | 512 | 149 | 86 | 3.44× |
+| 12 | 752.5 | 443 | 749.5 | 152.5 | 120 | 4.91× |
+| 15 | 941 | 574.5 | 960 | 161.5 | 166.5 | 5.94× |
+| 16 | 327 | 314.5 | 170 | 163.5 | 160 | 1.04× |
+| 32 | 485 | 469 | 175 | 168 | 294 | 1.04× |
+
+The 16- and 32-token controls use the same path on both revisions.
+The 4% differences give a sense of measurement noise. llama.cpp
+led through 12 inputs. At 15 and 16 the SIMD and llama.cpp
+medians differed by less than 4%. All timed top tokens matched.
+With the environment variable above, run
+`TestNemotronMiniCPUShortPrompts` with and without
+`GOEXPERIMENT=simd`. All 34 greedy winners matched serial
+decode. Maximum softmax total variation over the full vocabulary
+was below 0.000839.
 
 ### Partial Metal tiles on Mini 4B
 

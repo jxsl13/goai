@@ -2338,6 +2338,14 @@ Compare complete output and response time in both cases.
      then compare state and output with the original two passes.
      [CPUQ8K hybrid decode](nvidia-models.md#cpuq8k-hybrid-decode).
 
+230. After a kernel change, revisit the caller's minimum batch
+     size. A model can keep bypassing a fast kernel because an
+     old cutoff selected serial decode. Sweep every input length
+     below the old cutoff in each build mode and compare against
+     serial execution with unused vocabulary projections removed.
+     Test short chunks after a full prefix, then compare complete
+     continuations. [Mini CPU batches](nvidia-models.md#short-mini-cpu-batches).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

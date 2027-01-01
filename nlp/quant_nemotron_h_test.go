@@ -228,28 +228,32 @@ func checkNemotronHCPU(t *testing.T, m *quantNemotronH, prompt []int, cpu backen
 		if _, err := m.Generate(prompt[:i+1], 1, sampler, WithBackend(cpu)); err != nil {
 			t.Fatal(err)
 		}
-		a, b := rowLogits(logits), sampler.row
-		if len(a) != len(b) || slices.Index(a, slices.Max(a)) != slices.Index(b, slices.Max(b)) {
-			t.Fatalf("different greedy winner at %d", i+1)
-		}
-		var dot, aa, bb, za, zb, tv float64
-		ma, mb := slices.Max(a), slices.Max(b)
-		for j, x := range a {
-			y := b[j]
-			dot += x * y
-			aa += x * x
-			bb += y * y
-			za += math.Exp(x - ma)
-			zb += math.Exp(y - mb)
-		}
-		for j, x := range a {
-			tv += math.Abs(math.Exp(x-ma)/za-math.Exp(b[j]-mb)/zb) / 2
-		}
-		cosine := dot / math.Sqrt(aa*bb)
-		t.Logf("%d rows: cosine %.9g TV %.9g", i+1, cosine, tv)
-		if !(cosine >= 0.995 && tv <= 0.10) {
-			t.Fatalf("distribution changed at %d", i+1)
-		}
+		checkNemotronScores(t, i+1, rowLogits(logits), sampler.row)
+	}
+}
+
+func checkNemotronScores(t *testing.T, rows int, a, b []float64) {
+	t.Helper()
+	if len(a) != len(b) || slices.Index(a, slices.Max(a)) != slices.Index(b, slices.Max(b)) {
+		t.Fatalf("different greedy winner at %d", rows)
+	}
+	var dot, aa, bb, za, zb, tv float64
+	ma, mb := slices.Max(a), slices.Max(b)
+	for j, x := range a {
+		y := b[j]
+		dot += x * y
+		aa += x * x
+		bb += y * y
+		za += math.Exp(x - ma)
+		zb += math.Exp(y - mb)
+	}
+	for j, x := range a {
+		tv += math.Abs(math.Exp(x-ma)/za-math.Exp(b[j]-mb)/zb) / 2
+	}
+	cosine := dot / math.Sqrt(aa*bb)
+	t.Logf("%d rows: cosine %.9g TV %.9g", rows, cosine, tv)
+	if !(cosine >= 0.995 && tv <= 0.10) {
+		t.Fatalf("distribution changed at %d", rows)
 	}
 }
 
@@ -364,5 +368,71 @@ func TestNemotronHLastPromptRow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Compare public generation with the single-token cache path at every
+// short prompt length, including both CPU dispatch thresholds.
+func TestNemotronMiniCPUShortPrompts(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_NEMOTRON_MINI_4B")
+	if path == "" {
+		t.Skip("requires Mini 4B Instruct Q4_K_M")
+	}
+	ctx := backend.NewContext()
+	if ctx.Backend.Name() != backend.CPU {
+		t.Skip("requires default CPU backend")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	tok, err := SPMFromGGUF(raw.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := QuantNemotronFromMappedGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	ids := tok.Encode("The quick brown fox jumps over the lazy dog. Explain how to count the words in the following sentence. ")
+	prompt := slices.Repeat(ids, 17/len(ids)+1)[:17]
+	cache := model.NewCache()
+	for i, id := range prompt {
+		want, err := model.DecodeStep(ctx, cache, id, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sampler := new(nemotronCPUProbe)
+		if _, err := model.Generate(prompt[:i+1], 1, sampler); err != nil {
+			t.Fatal(err)
+		}
+		checkNemotronScores(t, i+1, rowLogits(want), sampler.row)
+	}
+
+	// The seven-token case changed a later greedy winner when Mini
+	// used the two-row threshold from the hybrid model.
+	ids = tok.Encode("Der schnelle braune Fuchs springt über den Zaun.")
+	for _, n := range []int{7, 8, 15} {
+		prompt := slices.Repeat(ids, n/len(ids)+1)[:n]
+		got, err := model.Generate(prompt, 8, Greedy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := slices.Clone(prompt)
+		cache := model.NewCache()
+		for i := 0; i < n+7; i++ {
+			logits, err := model.DecodeStep(ctx, cache, want[i], i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i >= n-1 {
+				want = append(want, sampleToken(Greedy(), logits, want))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%d-token continuation got %v want %v", n, got[n:], want[n:])
+		}
 	}
 }
