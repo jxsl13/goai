@@ -78,17 +78,25 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 
 	b.edges = make([][]float64, d)
 	b.binned = make([]uint16, n*d)
+	discrete := make([]bool, d)
 	// Keep row IDs during the radix sort. In sorted order the bin index
 	// can only advance, so one walk replaces a binary search per sample.
 	binFeatures := func(f0, f1 int) {
-		col := make([]float64, n)
+		var col []float64
 		var keys, tmp []uint64
 		var ids, work []int
-		if n >= histRadixCutoff {
-			keys, tmp = make([]uint64, n), make([]uint64, n)
-			ids, work = make([]int, n), make([]int, n)
-		}
 		for f := f0; f < f1; f++ {
+			if n >= 128 && b.binByteColumn(x, f) {
+				discrete[f] = true
+				continue
+			}
+			if col == nil {
+				col = make([]float64, n)
+				if n >= histRadixCutoff {
+					keys, tmp = make([]uint64, n), make([]uint64, n)
+					ids, work = make([]int, n), make([]int, n)
+				}
+			}
 			for i, row := range x {
 				col[i] = row[f]
 			}
@@ -138,9 +146,15 @@ func newHistBuilder(x [][]float64, n, d, maxDepth, minLeaf, nbins int) *histBuil
 	parallel.Rows(bands, func(lo, hi int) { binFeatures(lo*d/bands, hi*d/bands) })
 	// Only populated ranges contribute to the scan work estimate.
 	candidates := 0
-	for _, edges := range b.edges {
+	width := 2
+	for f, edges := range b.edges {
 		candidates += len(edges)
+		if !discrete[f] {
+			width = nbins
+		}
+		width = max(width, len(edges)+1)
 	}
+	b.nbins, nbins = width, width
 	if workers := min(d, runtime.GOMAXPROCS(0), parallel.Workers(), candidates/8192); workers > 1 {
 		b.results = make([]histSplit, workers)
 	}
@@ -202,6 +216,9 @@ const histMinFeatPerWorker = 4
 // is BIT-IDENTICAL. A sample-band split would need per-worker partial histograms merged
 // afterwards, which reassociates every bin's sum and is not.
 func (b *histBuilder) buildHist(idx []int, buf int) {
+	if b.buildPairs(idx, buf) {
+		return
+	}
 	d := b.d
 	nw := 1
 	if w := runtime.GOMAXPROCS(0); w > 1 && d >= 2*histMinFeatPerWorker && len(idx)*d >= histBuildParWork {
