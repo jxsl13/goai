@@ -15,6 +15,55 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed LAMB on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads and writes accounted for 54% of sampled time in the
+BF16 optimizer step. Mixed inputs now use bounded conversion tiles.
+Large mixed layers compute independent moments and update directions in
+parallel, then accumulate both norms in their original element order.
+Splitting those two sums across workers slowed transposed cases in a
+pilot. Dense F32 and F64 pairs compute both norms in the direction pass
+with their existing worker partitions. All gradient reads finish before
+the layer's weights change.
+
+Median milliseconds per warmed optimizer step on eight workers. T
+indicates a transposed gradient. Eager PyTorch 2.12.1 uses the same
+equations and reusable buffers. The first control matches GoAI's FP64
+state. The second uses FP32 except for F64 parameters.
+
+| Parameter | Gradient | Shape | Before | After | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---:|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 1.045 | 0.144 | 7.27× | 0.676 | 0.495 |
+| F32 | F16 | 1024 × 1024 | 16.719 | 2.124 | 7.87× | 3.535 | 1.833 |
+| F32 | BF16 | 1024 × 1024 | 16.689 | 2.007 | 8.32× | 3.464 | 1.799 |
+| F16 | F16 | 1024 × 1024 | 19.926 | 2.071 | 9.62× | 3.286 | 2.132 |
+| BF16 | BF16 | 1024 × 1024 | 19.483 | 1.955 | 9.97× | 3.447 | 2.122 |
+| BF16 | F32 | 1024 × 1024 | 18.569 | 1.939 | 9.58× | 3.458 | 2.063 |
+| F64 | BF16 | 1024 × 1024 | 18.238 | 2.091 | 8.72× | 3.136 | 3.277 |
+| F32 | F32 | 1024 × 1024 | 1.351 | 0.610 | 2.21× | 3.206 | 1.806 |
+| F32 | F32 | 512 × 512 T | 4.153 | 0.563 | 7.38× | 1.206 | 0.869 |
+| F32 | BF16 | 512 × 512 T | 4.291 | 0.569 | 7.55× | 1.144 | 0.864 |
+
+GoAI led the FP64 control in all 20 configurations. Against the faster
+of the two controls GoAI led eight cases on eight workers and two on
+one worker, reaching 3.44× for the narrow adapter. The comparison includes
+storage conversions and uses eager operations. No fused LAMB kernel was
+measured. Eight-worker mixed and transposed steps added 64–224 bytes
+of dispatch allocations. The dense F32 case fell from 608 to 464 bytes.
+
+All ten parameter tensors matched baseline bitwise after seven updates.
+Maximum absolute differences were below 2.78e-16 against the FP64 control
+and 9.54e-7 against the lower precision control. Tests check both norms,
+moments, update directions, zero norms, offset views and transposed gradients.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`8730d7612` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/lamb_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six updates after one warmup step.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lamb-20270101/timings.csv)
+
 ## Mixed Prodigy on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes accounted for 56% of a BF16 step profile.
