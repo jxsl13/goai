@@ -2,8 +2,10 @@ package classic
 
 import (
 	"encoding/binary"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -42,10 +44,53 @@ func (w densityWorkload) model() *DBSCAN {
 	return NewDBSCAN(WithDBSCANEps(w.eps), WithDBSCANMetric(w.metric), WithDBSCANMinSamples(7))
 }
 
-func BenchmarkDBSCANWorkload(b *testing.B) {
-	for _, w := range densityWorkloads {
+var lineWorkloads = []densityWorkload{
+	{"short", 127, 1, .04, DBSCANEuclidean},
+	{"uniform", 8192, 1, .00045, DBSCANEuclidean},
+	{"ordered", 8192, 1, .00045, DBSCANEuclidean},
+	{"descending", 8192, 1, .00045, DBSCANManhattan},
+	{"ties", 8192, 1, .0001, DBSCANEuclidean},
+	{"blobs", 8192, 1, .01, DBSCANManhattan},
+	{"outlier", 8192, 1, .00045, DBSCANEuclidean},
+	{"noise", 8192, 1, .00002, DBSCANEuclidean},
+	{"crowded", 8192, 1, .01, DBSCANEuclidean},
+}
+
+func (w densityWorkload) data() [][]float64 {
+	if w.d != 1 || w.name == "blobs" {
+		x, _ := spatialData(w.n, w.d)
+		return x
+	}
+	rng := rand.New(rand.NewPCG(19, 5))
+	values := make([]float64, w.n)
+	for i := range values {
+		values[i] = rng.Float64()
+		if w.name == "ties" {
+			values[i] = float64(rng.IntN(512))
+		}
+	}
+	switch w.name {
+	case "ordered", "descending":
+		slices.Sort(values)
+		if w.name == "descending" {
+			slices.Reverse(values)
+		}
+	case "outlier":
+		values[0] = 1e9
+	}
+	x := make([][]float64, w.n)
+	for i := range x {
+		x[i] = values[i : i+1]
+	}
+	return x
+}
+
+func BenchmarkLineDBSCAN(b *testing.B)     { benchmarkDensity(b, lineWorkloads) }
+func BenchmarkDBSCANWorkload(b *testing.B) { benchmarkDensity(b, densityWorkloads) }
+func benchmarkDensity(b *testing.B, cases []densityWorkload) {
+	for _, w := range cases {
 		b.Run(w.name, func(b *testing.B) {
-			x, _ := spatialData(w.n, w.d)
+			x := w.data()
 			for b.Loop() {
 				if _, err := w.model().Fit(x); err != nil {
 					b.Fatal(err)
@@ -55,13 +100,15 @@ func BenchmarkDBSCANWorkload(b *testing.B) {
 	}
 }
 
-func TestExportDBSCANWorkload(t *testing.T) {
+func TestExportLineDBSCAN(t *testing.T)     { exportDensity(t, lineWorkloads) }
+func TestExportDBSCANWorkload(t *testing.T) { exportDensity(t, densityWorkloads) }
+func exportDensity(t *testing.T, cases []densityWorkload) {
 	dir := os.Getenv("GOAI_DBSCAN_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_DBSCAN_DIR to export fixtures")
 	}
-	for _, w := range densityWorkloads {
-		x, _ := spatialData(w.n, w.d)
+	for _, w := range cases {
+		x := w.data()
 		m := w.model()
 		labels, err := m.Fit(x)
 		if err != nil {

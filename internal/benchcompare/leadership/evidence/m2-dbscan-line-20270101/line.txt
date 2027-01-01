@@ -1,0 +1,90 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLineDBSCAN/short         	   21813	      5773 ns/op	    2280 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/uniform       	     130	   1100378 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ordered       	     486	    283378 ns/op	  142456 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/descending    	     490	    291461 ns/op	  142456 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/ties          	     174	    828557 ns/op	  143464 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/blobs         	     132	   1090682 ns/op	  139800 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/outlier       	     129	   1105086 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/noise         	     156	    923496 ns/op	  139368 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/crowded       	     133	   1081170 ns/op	  139368 B/op	       5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLineDBSCAN/short         	   64006	      2234 ns/op	    2280 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/uniform       	     430	    324839 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ordered       	     877	    158578 ns/op	   73848 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/descending    	     890	    155613 ns/op	   73848 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ties          	     772	    184892 ns/op	  143464 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/blobs         	     460	    311715 ns/op	  139800 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/outlier       	     440	    324291 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/noise         	     735	    193721 ns/op	  139368 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/crowded       	     510	    285446 ns/op	  139368 B/op	       5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLineDBSCAN/short         	   61434	      2308 ns/op	    2280 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/uniform       	     452	    310649 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ordered       	     921	    150182 ns/op	   73848 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/descending    	     924	    150250 ns/op	   73848 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ties          	     816	    174300 ns/op	  143464 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/blobs         	     486	    295576 ns/op	  139800 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/outlier       	     462	    308889 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/noise         	     768	    186295 ns/op	  139368 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/crowded       	     530	    273775 ns/op	  139368 B/op	       5 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLineDBSCAN/short         	   28412	      5068 ns/op	    2280 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/uniform       	     130	   1101591 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ordered       	     512	    279014 ns/op	  142456 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/descending    	     493	    290549 ns/op	  142456 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/ties          	     174	    825715 ns/op	  143464 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/blobs         	     132	   1087108 ns/op	  139800 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/outlier       	     129	   1102033 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/noise         	     154	    927955 ns/op	  139368 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/crowded       	     133	   1086792 ns/op	  139368 B/op	       5 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLineDBSCAN/short         	   28362	      5055 ns/op	    2280 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/uniform       	     129	   1106251 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ordered       	     512	    282423 ns/op	  142456 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/descending    	     493	    290317 ns/op	  142456 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/ties          	     172	    830996 ns/op	  143464 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/blobs         	     132	   1087552 ns/op	  139800 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/outlier       	     129	   1109081 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/noise         	     156	    921866 ns/op	  139368 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/crowded       	     133	   1079577 ns/op	  139368 B/op	       5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLineDBSCAN/short         	   63902	      2237 ns/op	    2280 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/uniform       	     451	    310735 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ordered       	     926	    150134 ns/op	   73848 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/descending    	     930	    149441 ns/op	   73848 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/ties          	     813	    175526 ns/op	  143464 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/blobs         	     488	    294216 ns/op	  139800 B/op	       8 allocs/op
+BenchmarkLineDBSCAN/outlier       	     456	    313423 ns/op	  142440 B/op	       6 allocs/op
+BenchmarkLineDBSCAN/noise         	     768	    186378 ns/op	  139368 B/op	       5 allocs/op
+BenchmarkLineDBSCAN/crowded       	     534	    269369 ns/op	  139368 B/op	       5 allocs/op
+PASS

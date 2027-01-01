@@ -1,7 +1,6 @@
 package classic
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"runtime"
@@ -162,11 +161,11 @@ func (m *DBSCAN) Fit(x [][]float64) ([]int, error) {
 		for i := range m.core {
 			m.core[i] = true
 		}
-	} else {
+	} else if !(m.cfg.minSamples <= n && n >= 64 && d == 1 && m.fitLine(x, labels)) {
 		for i := range labels {
 			labels[i] = DBSCANLabelNoise
 		}
-		if m.cfg.minSamples <= n && !(n >= 64 && d == 1 && m.fitLine(x, labels)) {
+		if m.cfg.minSamples <= n {
 			m.fitNeighborhoods(x, labels)
 		}
 	}
@@ -204,71 +203,6 @@ func (m *DBSCAN) coversBox(x [][]float64) bool {
 		if !m.dist(lo, hi, eps2) {
 			return false
 		}
-	}
-	return true
-}
-
-// On a line the neighborhood is a contiguous window with monotone ends.
-// Use the original distance predicate even at rounded or subnormal boundaries.
-func (m *DBSCAN) fitLine(x [][]float64, labels []int) bool {
-	if math.IsNaN(m.cfg.eps) {
-		return false
-	}
-	order := make([]int, len(x))
-	for i, row := range x {
-		if math.IsNaN(row[0]) || math.IsInf(row[0], 0) {
-			return false
-		}
-		order[i] = i
-	}
-	slices.SortFunc(order, func(i, j int) int { return cmp.Compare(x[i][0], x[j][0]) })
-	eps2 := m.cfg.eps * m.cfg.eps
-	near := func(i, j int) bool { return m.dist(x[i], x[j], eps2) }
-	lo, hi, prev, groups := 0, 0, -1, 0
-	for _, i := range order {
-		for !near(i, order[lo]) {
-			lo++
-		}
-		for hi < len(order) && near(i, order[hi]) {
-			hi++
-		}
-		if hi-lo < m.cfg.minSamples {
-			continue
-		}
-		m.core[i] = true
-		if prev < 0 || !near(i, prev) {
-			groups++
-		}
-		labels[i] = groups - 1
-		prev = i
-	}
-	// Number components by first core in INPUT order, as in the flood fill.
-	ids := make([]int, groups)
-	next := 0
-	for i, g := range labels {
-		if g < 0 {
-			continue
-		}
-		if ids[g] == 0 {
-			next++
-			ids[g] = next
-		}
-		labels[i] = ids[g] - 1
-	}
-	// All reachable cores on one side of a border point are connected.
-	// Only the nearest on each side matters. The earlier component wins.
-	for range 2 {
-		prev = -1
-		for _, i := range order {
-			if m.core[i] {
-				prev = i
-				continue
-			}
-			if prev >= 0 && near(i, prev) && (labels[i] < 0 || labels[prev] < labels[i]) {
-				labels[i] = labels[prev]
-			}
-		}
-		slices.Reverse(order)
 	}
 	return true
 }

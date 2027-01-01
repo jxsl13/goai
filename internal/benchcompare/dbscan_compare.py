@@ -51,6 +51,8 @@ def compare(args, directory):
         import faiss
         faiss.omp_set_num_threads(args.workers)
     workload = "BinaryDBSCAN" if args.binary_features else "DBSCANWorkload"
+    if args.line:
+        workload = "LineDBSCAN"
     env = dict(os.environ, GOAI_DBSCAN_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, f"-test.run=^TestExport{workload}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
@@ -100,7 +102,9 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--binary-features", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--line", action="store_true", help="compare single-feature fits")
+    mode.add_argument("--binary-features", action="store_true",
                         help="compare binary fixtures with FAISS and scikit-learn")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):

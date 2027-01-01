@@ -6,7 +6,7 @@ func TestDBSCANDenseSharedBorder(t *testing.T) {
 	// Each tip reaches the origin and its own duplicate cluster. The
 	// origin sees only itself and both tips, so the first seed wins it.
 	for _, metric := range []DBSCANMetric{DBSCANEuclidean, DBSCANManhattan} {
-		for _, d := range []int{2, 3, 9} {
+		for _, d := range []int{1, 2, 3, 9} {
 			m := NewDBSCAN(WithDBSCANEps(1), WithDBSCANMetric(metric), WithDBSCANMinSamples(4))
 			for _, sign := range []float64{-1, 1} {
 				x := make([][]float64, 521)
