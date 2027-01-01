@@ -213,7 +213,8 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 }
 
 // QMatMulF32 permits native float32 accumulation for supported quantized
-// products. ARM64 can share Q4_K weight decoding across two input rows,
+// products. Short Q5_0 projections on M2 can use vector partial sums.
+// ARM64 can share Q4_K weight decoding across two input rows,
 // using the single-row block reduction for each. Eligible M2 products in
 // macOS cgo builds can round operands to F16 before F32 accumulation. It falls back to QMatMul's
 // arithmetic if native accumulation is unavailable.
@@ -569,9 +570,9 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	dequantInto := func(scratch []float32, ni int) {
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
 	}
-	// Q5_0 uses the full F32 panel. The half packers below expect
+	// Q5_0 uses FP32 operands. The half packers below expect
 	// K-quant superblocks with a different scale and code layout.
-	if allowF32 && xf32 != nil && qt == Q5_0 && quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) {
+	if allowF32 && xf32 != nil && qt == Q5_0 && quantDecodeQ50F32(xf32, weight, outf, m, n, k, rowBytes, dequantInto) {
 		return out, nil
 	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {

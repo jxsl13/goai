@@ -2306,6 +2306,14 @@ Compare complete output and response time in both cases.
      after the chunk boundary and record any competing CPU work.
      [Nano short prompts](nvidia-models.md#nano-short-prompts).
 
+226. For a mostly empty matrix tile, measure the weight unpack,
+     transpose and product separately. Compare the packed path
+     against consuming a decoded block in registers. Include the
+     first batch that needs to read a weight row twice. Validate
+     the vector reduction against its scalar operation order and
+     compare distributions with the parent independently.
+     [Direct Q5 projections](nvidia-models.md#direct-q5-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 
