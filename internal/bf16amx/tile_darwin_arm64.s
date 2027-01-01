@@ -99,7 +99,7 @@ bf16_amx_pack:
 
 // X has four packed eight-column vectors and Y has two eight-row
 // vectors. The eight FP64 banks visit features in ascending order.
-#define BF16_AMX_PRODUCTS \
+#define BF16_AMX_PRODUCTS(STEP) \
 	bf16_amx_features: \
 	WORD $0x00201020; \
 	WORD $0x00201001; \
@@ -112,7 +112,7 @@ bf16_amx_pack:
 	WORD $0x00201150; \
 	WORD $0x00201151; \
 	ADD $128, R0, R0; \
-	ADD $256, R1, R1; \
+	ADD STEP, R1, R1; \
 	SUBS $1, R3, R3; \
 	BNE bf16_amx_features
 
@@ -124,7 +124,7 @@ TEXT ·TileF64(SB), NOSPLIT, $0-40
 	MOVD stride+32(FP), R4
 	BF16_AMX_SETUP
 	BF16_AMX_SET
-	BF16_AMX_PRODUCTS
+	BF16_AMX_PRODUCTS($256)
 	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
 	BF16_AMX_CLR
 	RET
@@ -140,7 +140,7 @@ TEXT ·TileF64Add(SB), NOSPLIT, $0-40
 	BF16_AMX_SET
 	BF16_AMX_TRANSFER(BF16_AMX_LOAD_BANK, loadUpper, loadLower)
 	MOVD R5, R2
-	BF16_AMX_PRODUCTS
+	BF16_AMX_PRODUCTS($256)
 	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
 	BF16_AMX_CLR
 	RET
@@ -163,3 +163,61 @@ resident_bf16_amx_pack:
 	BNE resident_bf16_amx_pack
 	RET
 
+
+// Both inputs advance by one packed 16-element row. Only four
+// of the eight 8x8 banks are needed for the square Gram matrix.
+TEXT ·Gram16F64(SB), NOSPLIT, $0-24
+	MOVD panel+0(FP), R0
+	MOVD output+8(FP), R2
+	MOVD k+16(FP), R3
+	ORR $0x4000000000000000, R0, R0
+	MOVD $0, R10
+	MOVD $0x00110000, R11
+	MOVD $0x00400040, R14
+	MOVD $0x00510040, R15
+	BF16_AMX_SET
+gramFeatures:
+	WORD $0x00201020 // LDY pair from R0
+	WORD $0x00201000 // LDX pair from R0
+	WORD $0x0020114a
+	WORD $0x0020114b
+	WORD $0x0020114e
+	WORD $0x0020114f
+	ADD $128, R0
+	SUBS $1, R3
+	BNE gramFeatures
+	MOVD $0x0100000000000000, R19
+	MOVD $0x0600000000000000, R20
+	MOVD $0, R7
+	MOVD $8, R6
+gramUpper:
+	BF16_AMX_STORE_BANK
+	BF16_AMX_STORE_BANK
+	ADD R20, R7
+	SUBS $1, R6
+	BNE gramUpper
+	MOVD $0x0400000000000000, R7
+	MOVD $8, R6
+gramLower:
+	BF16_AMX_STORE_BANK
+	BF16_AMX_STORE_BANK
+	ADD R20, R7
+	SUBS $1, R6
+	BNE gramLower
+	BF16_AMX_CLR
+	RET
+
+// Read 32 consecutive columns from each row of a wider matrix.
+TEXT ·TileF64Strided(SB), NOSPLIT, $0-40
+	MOVD activation+0(FP), R0
+	MOVD weights+8(FP), R1
+	MOVD output+16(FP), R2
+	MOVD k+24(FP), R3
+	MOVD stride+32(FP), R4
+	LSL $3, R4, R5
+	BF16_AMX_SETUP
+	BF16_AMX_SET
+	BF16_AMX_PRODUCTS(R5)
+	BF16_AMX_TRANSFER(BF16_AMX_STORE_BANK, storeUpper, storeLower)
+	BF16_AMX_CLR
+	RET

@@ -321,14 +321,19 @@ func newtonSchulz5WithScratch(x []float64, rows, cols, steps int, scratch *muonN
 		if xt != nil {
 			transposeFlatInto(xt, X, r, cc)
 		}
-		if err := ops.MatMulInto(scratch.a, scratch.x, scratch.xt); err != nil { // X·Xᵀ [r,r]
-			return nil, err
+		if !muonGram16(A, xt, r, cc) {
+			if err := ops.MatMulInto(scratch.a, scratch.x, scratch.xt); err != nil { // X·Xᵀ [r,r]
+				return nil, err
+			}
 		}
 		if err := ops.MatMulInto(scratch.bm, scratch.a, scratch.a); err != nil { // A·A [r,r]
 			return nil, err
 		}
 		for i := range bm {
 			bm[i] = b*A[i] + c*bm[i]
+		}
+		if muonApply16(bx, bm, X, A, r, cc, a) {
+			continue
 		}
 		if err := ops.MatMulInto(scratch.bx, scratch.bm, scratch.x); err != nil { // (bA+cA²)·X [r,cc]
 			return nil, err
@@ -435,6 +440,9 @@ func transposeFlatInto(out, x []float64, r, c int) []float64 {
 		out = make([]float64, r*c)
 	} else {
 		out = out[:r*c]
+	}
+	if muonTranspose16(out, x, r, c) {
+		return out
 	}
 	// Keep destination cache lines resident for tall and wide projections.
 	const block = 32

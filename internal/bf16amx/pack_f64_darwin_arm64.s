@@ -2,7 +2,7 @@
 
 // Transpose four source rows and four features at a time into a feature-major
 // AMX panel. Both counts are positive multiples of four.
-TEXT ·packF64AMXTranspose(SB), NOSPLIT, $0-40
+TEXT ·PackTransposeF64(SB), NOSPLIT, $0-40
 	MOVD dst+0(FP), R0
 	MOVD src+8(FP), R1
 	MOVD width+16(FP), R2
