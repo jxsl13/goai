@@ -133,3 +133,23 @@ func ExampleWithSVMPackedSupports() {
 	fmt.Println(len(score))
 	// Output: 1
 }
+
+// The rows represent (0,0), (1,0), (0,1) and (1,1).
+func ExampleCSR() {
+	x := classic.CSR{
+		Cols:   2,
+		RowPtr: []int{0, 0, 1, 2, 4},
+		ColInd: []int{0, 1, 0, 1},
+		Values: []float64{1, 1, 1, 1},
+	}
+	var model classic.LinearRegression
+	if err := model.FitCSR(x, []float64{1, 3, 4, 6}); err != nil {
+		panic(err)
+	}
+	pred, err := model.PredictCSR(classic.CSR{Cols: 2, RowPtr: []int{0, 0, 1}, ColInd: []int{1}, Values: []float64{2}})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%.1f %.1f\n", pred[0], pred[1])
+	// Output: 1.0 7.0
+}

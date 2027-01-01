@@ -9,7 +9,8 @@
 // These are the workhorse baselines every practitioner still reaches for:
 //
 //   - [LinearRegression] — ordinary least squares via the normal equations with a
-//     Cholesky solve, exposing Coef and Intercept.
+//     Cholesky solve, exposing Coef and Intercept. [LinearRegression.FitCSR]
+//     and [LinearRegression.PredictCSR] accept compressed sparse rows.
 //   - [SoftmaxRegression] — multinomial logistic regression fitted by damped Newton
 //     iterations, returning class probabilities.
 //   - [KMeans] — Lloyd's algorithm from explicit initial centers, returning final

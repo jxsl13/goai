@@ -1,0 +1,150 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSSparse/diagonal/fit-12         	    1315	     89562 ns/op	    8899 B/op	       4 allocs/op
+BenchmarkOLSSparse/diagonal/predict-12     	    7894	     14606 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/local/fit-12            	     651	    181184 ns/op	   25386 B/op	       4 allocs/op
+BenchmarkOLSSparse/local/predict-12        	    5647	     20196 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/window/fit-12           	     302	    390747 ns/op	   86856 B/op	       4 allocs/op
+BenchmarkOLSSparse/window/predict-12       	    4869	     24359 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/blocks/fit-12           	     308	    376683 ns/op	   72773 B/op	       4 allocs/op
+BenchmarkOLSSparse/blocks/predict-12       	    3398	     33865 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/long/fit-12             	     145	    814903 ns/op	  104824 B/op	       4 allocs/op
+BenchmarkOLSSparse/long/predict-12         	    2421	     49262 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/edges/fit-12            	    1375	     87668 ns/op	   13400 B/op	       4 allocs/op
+BenchmarkOLSSparse/edges/predict-12        	   22334	      5325 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkOLSSparse/scattered/fit-12        	      88	   1286421 ns/op	 1218917 B/op	       5 allocs/op
+BenchmarkOLSSparse/scattered/predict-12    	    5426	     20624 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/random/fit-12           	      45	   2669067 ns/op	 2153613 B/op	       5 allocs/op
+BenchmarkOLSSparse/random/predict-12       	    4550	     25723 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/rare/fit-12             	     147	    818868 ns/op	  685031 B/op	       9 allocs/op
+BenchmarkOLSSparse/rare/predict-12         	    3806	     30304 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkOLSSparse/dense/fit-12            	     124	    957700 ns/op	  549813 B/op	       7 allocs/op
+BenchmarkOLSSparse/dense/predict-12        	    7651	     15179 ns/op	    2128 B/op	       3 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSCSR/diagonal/fit-12         	    4300	     26220 ns/op	    8576 B/op	       2 allocs/op
+BenchmarkOLSCSR/diagonal/predict-12     	  177273	       676.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/local/fit-12            	    1119	    108073 ns/op	   24832 B/op	       2 allocs/op
+BenchmarkOLSCSR/local/predict-12        	   64056	      1854 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/window/fit-12           	     358	    333541 ns/op	   86016 B/op	       2 allocs/op
+BenchmarkOLSCSR/window/predict-12       	   22846	      5256 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/blocks/fit-12           	     608	    195763 ns/op	   71680 B/op	       2 allocs/op
+BenchmarkOLSCSR/blocks/predict-12       	   42847	      2778 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/long/fit-12             	     748	    158631 ns/op	  102400 B/op	       2 allocs/op
+BenchmarkOLSCSR/long/predict-12         	   64282	      1868 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/edges/fit-12            	    3084	     38794 ns/op	   13184 B/op	       2 allocs/op
+BenchmarkOLSCSR/edges/predict-12        	  168742	       715.2 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkOLSCSR/scattered/fit-12        	     100	   1199182 ns/op	 1216896 B/op	       3 allocs/op
+BenchmarkOLSCSR/scattered/predict-12    	   61453	      1919 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/random/fit-12           	      48	   2469753 ns/op	 2148352 B/op	       3 allocs/op
+BenchmarkOLSCSR/random/predict-12       	   61808	      1895 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/rare/fit-12             	     213	    559678 ns/op	  549528 B/op	       3 allocs/op
+BenchmarkOLSCSR/rare/predict-12         	   14608	      8122 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkOLSCSR/dense/fit-12            	      99	   1180881 ns/op	  577131 B/op	       8 allocs/op
+BenchmarkOLSCSR/dense/predict-12        	    1480	     81232 ns/op	    2048 B/op	       1 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSCSR/diagonal/fit-12         	    4075	     25888 ns/op	    8576 B/op	       2 allocs/op
+BenchmarkOLSCSR/diagonal/predict-12     	  177206	       678.9 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/local/fit-12            	    1122	    108233 ns/op	   24832 B/op	       2 allocs/op
+BenchmarkOLSCSR/local/predict-12        	   59452	      1892 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/window/fit-12           	     361	    331745 ns/op	   86016 B/op	       2 allocs/op
+BenchmarkOLSCSR/window/predict-12       	   22929	      5255 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/blocks/fit-12           	     621	    193773 ns/op	   71680 B/op	       2 allocs/op
+BenchmarkOLSCSR/blocks/predict-12       	   43156	      2773 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/long/fit-12             	     752	    158215 ns/op	  102400 B/op	       2 allocs/op
+BenchmarkOLSCSR/long/predict-12         	   64741	      1853 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/edges/fit-12            	    3110	     38935 ns/op	   13184 B/op	       2 allocs/op
+BenchmarkOLSCSR/edges/predict-12        	  169065	       714.7 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkOLSCSR/scattered/fit-12        	     100	   1192856 ns/op	 1216896 B/op	       3 allocs/op
+BenchmarkOLSCSR/scattered/predict-12    	   61219	      1894 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/random/fit-12           	      42	   2458168 ns/op	 2148352 B/op	       3 allocs/op
+BenchmarkOLSCSR/random/predict-12       	   61813	      1883 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/rare/fit-12             	     213	    557484 ns/op	  549506 B/op	       3 allocs/op
+BenchmarkOLSCSR/rare/predict-12         	   14530	      8144 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkOLSCSR/dense/fit-12            	      99	   1183054 ns/op	  577135 B/op	       8 allocs/op
+BenchmarkOLSCSR/dense/predict-12        	    1482	     81321 ns/op	    2048 B/op	       1 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSSparse/diagonal/fit-12         	    1245	     90979 ns/op	    8916 B/op	       4 allocs/op
+BenchmarkOLSSparse/diagonal/predict-12     	    7833	     14508 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/local/fit-12            	     637	    185913 ns/op	   25397 B/op	       4 allocs/op
+BenchmarkOLSSparse/local/predict-12        	    5480	     20523 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/window/fit-12           	     312	    384443 ns/op	   86832 B/op	       4 allocs/op
+BenchmarkOLSSparse/window/predict-12       	    4735	     25698 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/blocks/fit-12           	     284	    415169 ns/op	   71820 B/op	       4 allocs/op
+BenchmarkOLSSparse/blocks/predict-12       	    3657	     32680 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/long/fit-12             	     157	    763845 ns/op	  104647 B/op	       4 allocs/op
+BenchmarkOLSSparse/long/predict-12         	    2412	     49067 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/edges/fit-12            	    1358	     87656 ns/op	   13401 B/op	       4 allocs/op
+BenchmarkOLSSparse/edges/predict-12        	   22572	      5256 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkOLSSparse/scattered/fit-12        	      90	   1312543 ns/op	 1218873 B/op	       5 allocs/op
+BenchmarkOLSSparse/scattered/predict-12    	    5722	     20415 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/random/fit-12           	      45	   2764260 ns/op	 2153606 B/op	       5 allocs/op
+BenchmarkOLSSparse/random/predict-12       	    4580	     27178 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/rare/fit-12             	     140	    857342 ns/op	  685035 B/op	       9 allocs/op
+BenchmarkOLSSparse/rare/predict-12         	    3498	     33253 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkOLSSparse/dense/fit-12            	     100	   1043953 ns/op	  549807 B/op	       7 allocs/op
+BenchmarkOLSSparse/dense/predict-12        	    7510	     17429 ns/op	    2128 B/op	       3 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSSparse/diagonal/fit-12         	    1246	    116365 ns/op	    8916 B/op	       4 allocs/op
+BenchmarkOLSSparse/diagonal/predict-12     	    5742	     17736 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/local/fit-12            	     574	    376833 ns/op	   25466 B/op	       4 allocs/op
+BenchmarkOLSSparse/local/predict-12        	    4537	     29390 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/window/fit-12           	     117	   1055187 ns/op	   88018 B/op	       4 allocs/op
+BenchmarkOLSSparse/window/predict-12       	    3848	     30015 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/blocks/fit-12           	     259	    457495 ns/op	   72963 B/op	       4 allocs/op
+BenchmarkOLSSparse/blocks/predict-12       	    3842	     28455 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/long/fit-12             	     122	    984900 ns/op	  105264 B/op	       4 allocs/op
+BenchmarkOLSSparse/long/predict-12         	    1933	     70734 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/edges/fit-12            	    1476	     83608 ns/op	   13497 B/op	       4 allocs/op
+BenchmarkOLSSparse/edges/predict-12        	   21379	      5598 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkOLSSparse/scattered/fit-12        	      82	   1493294 ns/op	 1217240 B/op	       5 allocs/op
+BenchmarkOLSSparse/scattered/predict-12    	    5050	     21817 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/random/fit-12           	      40	   2872186 ns/op	 2148675 B/op	       5 allocs/op
+BenchmarkOLSSparse/random/predict-12       	    4482	     28070 ns/op	    2128 B/op	       3 allocs/op
+BenchmarkOLSSparse/rare/fit-12             	     100	   1987745 ns/op	  684999 B/op	       9 allocs/op
+BenchmarkOLSSparse/rare/predict-12         	    1596	     73521 ns/op	    8272 B/op	       3 allocs/op
+BenchmarkOLSSparse/dense/fit-12            	      40	   3473355 ns/op	  549826 B/op	       7 allocs/op
+BenchmarkOLSSparse/dense/predict-12        	    6579	     17651 ns/op	    2128 B/op	       3 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkOLSCSR/diagonal/fit-12         	    4531	     27056 ns/op	    8578 B/op	       2 allocs/op
+BenchmarkOLSCSR/diagonal/predict-12     	  177026	       762.2 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/local/fit-12            	    1070	    117998 ns/op	   24832 B/op	       2 allocs/op
+BenchmarkOLSCSR/local/predict-12        	   61772	      1904 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/window/fit-12           	     355	    337945 ns/op	   86016 B/op	       2 allocs/op
+BenchmarkOLSCSR/window/predict-12       	   22068	      5479 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/blocks/fit-12           	     549	    214985 ns/op	   71680 B/op	       2 allocs/op
+BenchmarkOLSCSR/blocks/predict-12       	   39910	      2949 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/long/fit-12             	     704	    167340 ns/op	  102400 B/op	       2 allocs/op
+BenchmarkOLSCSR/long/predict-12         	   59634	      2011 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/edges/fit-12            	    3061	     41423 ns/op	   13184 B/op	       2 allocs/op
+BenchmarkOLSCSR/edges/predict-12        	  162574	       758.9 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkOLSCSR/scattered/fit-12        	      97	   1341409 ns/op	 1216898 B/op	       3 allocs/op
+BenchmarkOLSCSR/scattered/predict-12    	   58066	      1984 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/random/fit-12           	      45	   2669621 ns/op	 2148356 B/op	       3 allocs/op
+BenchmarkOLSCSR/random/predict-12       	   59520	      2083 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkOLSCSR/rare/fit-12             	     124	    967969 ns/op	  549505 B/op	       3 allocs/op
+BenchmarkOLSCSR/rare/predict-12         	   10000	     14563 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkOLSCSR/dense/fit-12            	      40	   2992990 ns/op	  577070 B/op	       8 allocs/op
+BenchmarkOLSCSR/dense/predict-12        	    1332	     87883 ns/op	    2048 B/op	       1 allocs/op
+PASS

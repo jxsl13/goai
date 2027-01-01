@@ -71,6 +71,8 @@ def band_normal(x, y):
 def compare(args, directory):
     suite = "OLSSparse" if args.sparse else "OLSWorkload"
     export = "OLSSparse" if args.sparse else "OLS"
+    if args.csr:
+        suite = export = "OLSCSR"
     env = dict(os.environ, GOAI_OLS_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, f"-test.run=^TestExport{export}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
@@ -84,7 +86,8 @@ def compare(args, directory):
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "operation", "workers", "go_ns", "sklearn_ns", "numpy_ns",
-                     "sklearn_csr_ns", "max_abs_error"] + (["scipy_band_csr_ns"] if args.sparse else []))
+                     "sklearn_csr_ns", "max_abs_error"] + (["scipy_band_csr_ns"] if args.sparse else [])
+                     + (["scipy_predict_csr_ns"] if args.csr else []))
     for name, (n, d, q) in (SPARSE_SHAPES if args.sparse else SHAPES).items():
         data = np.fromfile(directory / (name + ".bin"), "<f8")
         x, y, query, beta, pred = np.split(data, [n*d, n*d+n, n*d+n+q*d, n*d+n+q*d+d+1])
@@ -96,13 +99,16 @@ def compare(args, directory):
         fit_refs = [np.r_[model.coef_, model.intercept_], coeffs]
         predict_refs = [prediction, output]
         fit_csr = predict_csr = band_ns = ""
-        if (args.sparse and name != "dense") or name in ("sparse", "rare", "sparseflags"):
+        if args.csr or (args.sparse and name != "dense") or name in ("sparse", "rare", "sparseflags"):
             features, heldout = csr_matrix(x), csr_matrix(query)
             sparse, fit_csr = measure(lambda: LinearRegression(tol=1e-12).fit(features, y), args.rounds)
             sparse_out, predict_csr = measure(lambda: sparse.predict(heldout), args.rounds)
             fit_refs.append(np.r_[sparse.coef_, sparse.intercept_])
             predict_refs.append(sparse_out)
-            if args.sparse and name not in ("scattered", "random", "rare"):
+            if args.csr:
+                direct, direct_ns = measure(lambda: heldout @ beta[:-1] + beta[-1], args.rounds)
+                predict_refs.append(direct)
+            if args.sparse and name not in ("scattered", "random", "rare", "dense"):
                 band, band_ns = measure(lambda: band_normal(features, y), args.rounds)
                 fit_refs.append(band)
                 predict_refs.append(heldout @ band[:-1] + band[-1])
@@ -116,7 +122,8 @@ def compare(args, directory):
                 np.testing.assert_allclose(actual, ref, rtol=1e-8, atol=1e-8)
             writer.writerow([name, op, args.workers, median(samples), sk, np_ns, csr,
                              max(np.max(np.abs(actual - ref)) for ref in refs)]
-                            + ([band_ns if op == "fit" else ""] if args.sparse else []))
+                            + ([band_ns if op == "fit" else ""] if args.sparse else [])
+                            + ([direct_ns if op == "predict" else ""] if args.csr else []))
 
 
 if __name__ == "__main__":
@@ -124,7 +131,10 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--sparse", action="store_true", help="compare sparse regression fits")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--csr", action="store_true", help="compare preconverted CSR inputs")
+    mode.add_argument("--sparse", action="store_true", help="compare sparse regression fits")
     args = parser.parse_args()
+    args.sparse = args.sparse or args.csr
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))

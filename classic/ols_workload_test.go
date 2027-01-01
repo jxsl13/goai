@@ -125,9 +125,9 @@ func benchmarkOLS(b *testing.B, cases []olsCase) {
 	}
 }
 
-func TestExportOLS(t *testing.T)       { exportOLS(t, olsCases) }
-func TestExportOLSSparse(t *testing.T) { exportOLS(t, olsSparseCases) }
-func exportOLS(t *testing.T, cases []olsCase) {
+func TestExportOLS(t *testing.T)       { exportOLS(t, olsCases, false) }
+func TestExportOLSSparse(t *testing.T) { exportOLS(t, olsSparseCases, false) }
+func exportOLS(t *testing.T, cases []olsCase, csr bool) {
 	dir := os.Getenv("GOAI_OLS_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_OLS_DIR to export")
@@ -135,10 +135,17 @@ func exportOLS(t *testing.T, cases []olsCase) {
 	for _, tc := range cases {
 		x, y, q := tc.data()
 		var m LinearRegression
-		if err := m.Fit(x, y); err != nil {
-			t.Fatal(err)
+		var pred []float64
+		var err error
+		if csr {
+			if err = m.FitCSR(olsCSR(x), y); err == nil {
+				pred, err = m.PredictCSR(olsCSR(q))
+			}
+		} else {
+			if err = m.Fit(x, y); err == nil {
+				pred, err = m.Predict(q)
+			}
 		}
-		pred, err := m.Predict(q)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -98,37 +98,85 @@ func (m *LinearRegression) fitSparseRows(x [][]float64, y []float64, d int) (boo
 	}
 	// No pair farther apart than width-1 occurs in an outer product.
 	// Keep the intercept last, outside the band, so it creates no fill.
+	g, err := newOLSGram(d, width)
+	if err != nil {
+		return true, err
+	}
+	for i := range rows {
+		row, target := x[i], y[i]
+		cols := rows[i].cols[:rows[i].count]
+		if len(cols) > 1 && rows[i].width() == len(cols) {
+			first := int(cols[0])
+			g.addRun(first, row[first:first+len(cols)], target)
+			g.rhs[d] += target
+			continue
+		}
+		for a, index := range cols {
+			j := int(index)
+			v := row[j]
+			base := g.base(j)
+			for _, u := range cols[:a+1] {
+				g.data[base+int(u)] += v * row[u]
+			}
+			g.sums[j] += v
+			g.rhs[j] += v * target
+		}
+		g.rhs[d] += target
+	}
+	return true, g.solve(m, len(x))
+}
+
+// The last two rows hold feature totals and the right-hand side.
+// In the full layout they share the padded stride of the Gram matrix.
+type olsGramBuffer struct {
+	data, sums, rhs []float64
+	stride          int
+	band            bool
+}
+
+func newOLSGram(d, width int) (olsGramBuffer, error) {
 	band := width <= 64
 	stride := width
 	if !band {
 		stride = (d + 5) &^ 3
 	}
-	data := make([]float64, d*stride+2*max(stride, d+1))
-	sums := data[d*stride:][:d+1]
-	rhs := data[d*stride+max(stride, d+1):][:d+1]
-	for i := range rows {
-		row, target := x[i], y[i]
-		cols := rows[i].cols[:rows[i].count]
-		for a, index := range cols {
-			j := int(index)
-			v := row[j]
-			base := j * stride
-			if band {
-				base += width - 1 - j
-			}
-			for _, u := range cols[:a+1] {
-				data[base+int(u)] += v * row[u]
-			}
-			sums[j] += v
-			rhs[j] += v * target
+	pitch := max(stride, d+1)
+	if stride <= 0 || pitch > math.MaxInt/16 || d > (math.MaxInt/8-2*pitch)/stride {
+		return olsGramBuffer{}, fmt.Errorf("classic: regression matrix too large")
+	}
+	data := make([]float64, d*stride+2*pitch)
+	return olsGramBuffer{data: data, sums: data[d*stride:][:d+1], rhs: data[d*stride+pitch:][:d+1], stride: stride, band: band}, nil
+}
+
+func (g *olsGramBuffer) base(j int) int {
+	base := j * g.stride
+	if g.band {
+		base += g.stride - 1 - j
+	}
+	return base
+}
+
+// Consecutive columns make each prefix of the outer product contiguous.
+func (g *olsGramBuffer) addRun(first int, vals []float64, target float64) {
+	for a, v := range vals {
+		j := first + a
+		base := g.base(j) + first
+		dst := g.data[base:][:a+1]
+		for b, u := range vals[:a+1] {
+			dst[b] += v * u
 		}
-		rhs[d] += target
+		g.sums[j] += v
+		g.rhs[j] += v * target
 	}
-	sums[d] = float64(len(x))
-	if !band {
-		return true, m.solveOLSGram(data, stride, d)
+}
+
+func (g *olsGramBuffer) solve(m *LinearRegression, n int) error {
+	d := len(g.rhs) - 1
+	g.sums[d] = float64(n)
+	if g.band {
+		return m.solveBand(g.data[:d*g.stride], g.sums, g.rhs, g.stride)
 	}
-	return true, m.solveBand(data[:d*width], sums, rhs, width)
+	return m.solveOLSGram(g.data, g.stride, d)
 }
 
 // Row i stores columns i-width+1 through i, with leading zero padding.
