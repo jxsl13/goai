@@ -15,6 +15,7 @@ type mixedUpdate struct {
 	adam     *adamF64Coefficients
 	mix      *adEMAMixUpdate
 	samScale *float64
+	filter   *grokfastUpdate
 	sf       *scheduleFreeUpdate
 	sophia   *Sophia
 	mars     *marsUpdate
@@ -30,7 +31,7 @@ func (u mixedUpdate) run(p, g *tensor.Tensor) bool {
 	if u.mars != nil && u.mars.radius > 0 {
 		u.mars.prepareClip(g)
 	}
-	if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {
+	if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 || (u.filter != nil && u.filter.slot != nil && u.filter.slot.Dtype() == tensor.F64) {
 		mixedTiles[float64](p, g, u)
 	} else {
 		mixedTiles[float32](p, g, u)
@@ -190,6 +191,8 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		m = u.m[base : base+len(p)]
 	}
 	switch {
+	case u.filter != nil:
+		grokfastTile(p, g, m, base, u.filter)
 	case u.samScale != nil:
 		samAscend(p, g, m, *u.samScale)
 	case u.mix != nil:
