@@ -28,6 +28,9 @@ func iqWeights(n, k, seed int) []byte {
 }
 
 func TestIQ4XSStrictBatch(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires CPUQ8K")
+	}
 	const n, k, qt = 17, 768, uint32(gguf.IQ4_XS)
 	p := provider{}
 	raw := iqWeights(n, k, 5)
@@ -45,7 +48,7 @@ func TestIQ4XSStrictBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := p.QMatMulStrictBatch(x, raw, qt, n, k)
-		if rows < 4 || rows > 32 {
+		if rows < iqMinRows || rows > 32 {
 			if !errors.Is(err, backend.ErrQuantUnsupported) {
 				t.Fatalf("rows %d: %v", rows, err)
 			}
@@ -59,7 +62,7 @@ func TestIQ4XSStrictBatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref, err := gguf.QMatMul(row, raw, gguf.IQ4_XS, n, k)
+			ref, err := iqReference(row, raw, n, k)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,9 +130,11 @@ func TestIQ4XSStrictFFN(t *testing.T) {
 	}
 }
 
-// Exercise multiple 32-channel tiles plus a partial tile, and a partial
-// four-row tile. Compare to the original single-row reduction at each limit.
+// Exercise partial row and channel tiles at several worker limits.
 func TestIQ4XSChannelTiles(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires CPUQ8K")
+	}
 	const rows, n, k = 7, 1027, 1024
 	raw := iqWeights(n, k, 41)
 	x := tensor.New(tensor.F32, tensor.Shape{rows, k})
@@ -142,7 +147,7 @@ func TestIQ4XSChannelTiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		y, err := gguf.QMatMul(row, raw, gguf.IQ4_XS, n, k)
+		y, err := iqReference(row, raw, n, k)
 		if err != nil {
 			t.Fatal(err)
 		}
