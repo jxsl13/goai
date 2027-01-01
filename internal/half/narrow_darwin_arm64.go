@@ -24,3 +24,7 @@ func narrowF16Prefix(dst []uint16, src []float32) int {
 func tryNativeBF16(dst *uint16, src *float32, n int) bool {
 	return hasBF16 && narrowBF16Native(dst, src, n)
 }
+
+// NativeBF16 reports hardware support for BFCVTN. Callers must also
+// verify the floating-point control settings before using it.
+func NativeBF16() bool { return hasBF16 }

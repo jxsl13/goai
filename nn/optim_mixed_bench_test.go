@@ -26,6 +26,10 @@ func (o samFixedGrad) Step(grad nn.GradFn) error {
 	return o.s.Step(func() (nn.GradFn, error) { return grad, nil })
 }
 
+func BenchmarkBF16SGD(b *testing.B) {
+	benchOptimizerShapes(b, []string{"sgd", "momentum"}, true)
+}
+
 func BenchmarkAdEMAMixPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"ademamix"})
 }
@@ -73,12 +77,17 @@ func BenchmarkAdafactorPrecision(b *testing.B) {
 }
 
 func benchMixedOptimizerStep(b *testing.B, names []string) {
+	benchOptimizerShapes(b, names, false)
+}
+
+func benchOptimizerShapes(b *testing.B, names []string, bf16SGD bool) {
 	for _, name := range names {
-		for _, tc := range []struct {
+		type shapeCase struct {
 			p, g       tensor.Dtype
 			rows, cols int
 			transpose  bool
-		}{
+		}
+		cases := []shapeCase{
 			{tensor.F32, tensor.BF16, 4096, 16, false},
 			{tensor.F32, tensor.F16, 1024, 1024, false},
 			{tensor.F32, tensor.BF16, 1024, 1024, false},
@@ -89,7 +98,16 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 			{tensor.F32, tensor.F32, 1024, 1024, false},
 			{tensor.F32, tensor.F32, 512, 512, true},
 			{tensor.F32, tensor.BF16, 512, 512, true},
-		} {
+		}
+		if bf16SGD {
+			cases = nil
+			for _, shape := range [][2]int{{4096, 16}, {513, 515}, {1024, 1024}, {4096, 1024}} {
+				for _, gd := range []tensor.Dtype{tensor.BF16, tensor.F32} {
+					cases = append(cases, shapeCase{tensor.BF16, gd, shape[0], shape[1], false})
+				}
+			}
+		}
+		for _, tc := range cases {
 			// Eval and Train read only optimizer state. Keep one fixture per output type.
 			if name == "switch" && (tc.transpose || tc.p != tc.g && tc.p != tensor.F64) {
 				continue

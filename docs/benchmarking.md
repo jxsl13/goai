@@ -15,6 +15,64 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## BF16 SGD on Apple M2 Pro, 2027-01-01
+
+BF16 widening and narrowing accounted for 30% of CPU samples during
+a single-worker momentum update. On Darwin ARM64 with native BF16
+support and default floating-point control settings, SGD now loads
+BF16 weights and BF16 or FP32 gradients directly. Each group retains
+FP64 momentum and rounds the weight through FP32 before storing BF16.
+A NaN leaves the entire group untouched for replay. Limiting assembly
+calls to 4,096 elements improved parallel performance in the pilot.
+
+Median milliseconds per update, previous GoAI → new GoAI. All weights
+are BF16. Torch shows PyTorch 2.12.1 with FP64 work buffers / direct
+BF16 tensor operations. The FP64 control uses fused momentum. The
+BF16 control multiplies the velocity, adds the gradient and updates
+the weights in place. Both controls use tensor addition for plain SGD.
+
+| Update | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| SGD | BF16 | 4096 × 16 | 0.0314 → 0.0162 | 0.0652 / 0.0246 | 0.0308 → 0.0163 | 0.1495 / 0.0555 |
+| SGD | F32 | 4096 × 16 | 0.0256 → 0.0150 | 0.0625 / 0.0338 | 0.0254 → 0.0147 | 0.1451 / 0.0961 |
+| SGD | BF16 | 513 × 515 | 0.1231 → 0.0645 | 0.2600 / 0.0948 | 0.0606 → 0.0407 | 0.2188 / 0.0613 |
+| SGD | F32 | 513 × 515 | 0.1029 → 0.0593 | 0.2583 / 0.1283 | 0.0534 → 0.0386 | 0.2123 / 0.1226 |
+| SGD | BF16 | 1024 × 1024 | 0.4897 → 0.2521 | 1.0365 / 0.3774 | 0.1367 → 0.0882 | 0.3464 / 0.1588 |
+| SGD | F32 | 1024 × 1024 | 0.4088 → 0.2313 | 1.0614 / 0.5135 | 0.1158 → 0.0830 | 0.3285 / 0.1908 |
+| SGD | BF16 | 4096 × 1024 | 1.9634 → 1.0232 | 4.3588 / 1.5054 | 0.3426 → 0.2037 | 1.7963 / 0.5266 |
+| SGD | F32 | 4096 × 1024 | 1.6380 → 0.9256 | 4.4257 / 2.1963 | 0.2919 → 0.2021 | 1.7979 / 0.7541 |
+| Momentum | BF16 | 4096 × 16 | 0.0338 → 0.0188 | 0.1088 / 0.0604 | 0.0336 → 0.0190 | 0.2034 / 0.1590 |
+| Momentum | F32 | 4096 × 16 | 0.0290 → 0.0180 | 0.1053 / 0.0702 | 0.0284 → 0.0179 | 0.2070 / 0.1972 |
+| Momentum | BF16 | 513 × 515 | 0.1363 → 0.0775 | 0.3942 / 0.2306 | 0.0639 → 0.0472 | 0.2656 / 0.1945 |
+| Momentum | F32 | 513 × 515 | 0.1152 → 0.0740 | 0.3847 / 0.2665 | 0.0582 → 0.0457 | 0.2477 / 0.2429 |
+| Momentum | BF16 | 1024 × 1024 | 0.5357 → 0.3128 | 1.5188 / 0.9227 | 0.2214 → 0.1008 | 0.4399 / 0.4316 |
+| Momentum | F32 | 1024 × 1024 | 0.4629 → 0.3004 | 1.5406 / 1.0567 | 0.1996 → 0.1016 | 0.4584 / 0.4169 |
+| Momentum | BF16 | 4096 × 1024 | 2.1609 → 1.2819 | 6.2295 / 3.6959 | 0.6922 → 0.4440 | 2.3012 / 1.2765 |
+| Momentum | F32 | 4096 × 1024 | 1.8738 → 1.2218 | 6.3623 / 4.3773 | 0.6388 → 0.5099 | 2.2293 / 1.4078 |
+
+All 32 medians improved by 1.25–2.20× over previous GoAI. Against
+the faster verified Torch control, ratios ranged from 1.47× to 11.01×.
+The largest difference was the eight-worker 4096 × 16 momentum case
+with FP32 gradients. These timings cover optimizer updates only.
+After 13 steps all 16 GoAI parameter buffers matched prior GoAI byte
+for byte and matched FP64 Torch. BF16 tensor operations differed by
+at most 0.0009765625.
+
+PyTorch's fused BF16 momentum kernel intermittently raised SIGBUS
+during timing and output verification. One separate timing run completed
+with isolated thread counts, but output verification failed to complete.
+Its [unverified timings](../internal/benchcompare/leadership/evidence/m2-sgd-bf16-20270101/fused-unverified.csv)
+are excluded above. In that run the fused BF16 kernel had a lower median
+than GoAI for 4096 × 1024 BF16 gradients with eight workers.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/after ./nn`.
+Repeat for `/tmp/before` on `302751731` with the expanded
+`nn/optim_mixed_bench_test.go`. Run
+`python3 internal/benchcompare/half_convert_compare.py --bf16-sgd /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-sgd-bf16-20270101/timings.csv)
+cover eight alternating rounds with 12 measured steps after one warmup,
+learning rate 1/1024 and momentum 0 or 0.9.
+
 ## BF16 conversion on Apple M2 Pro, 2027-01-01
 
 Narrowing occupied 30% of CPU samples for a single-worker BF16

@@ -16,6 +16,9 @@ func sgdBF16Grad32NEON(p *float32, grad *uint16, velocity *float64, n int, lr, m
 func sgdBF16Grad64NEON(p *float64, grad *uint16, velocity *float64, n int, lr, momentum float64) (done int)
 
 func (u mixedUpdate) bf16Prefix(p, g *tensor.Tensor, lo, hi int) int {
+	if u.sgd != nil && p.Dtype() == tensor.BF16 {
+		return u.sgdBF16Prefix(p, g, lo, hi)
+	}
 	n := hi - lo
 	if n < 64 || g.Dtype() != tensor.BF16 || p.Dtype().IsFloat16() {
 		return 0
