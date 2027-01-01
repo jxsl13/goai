@@ -1,0 +1,288 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRSVC/rbf/fit-12         	       6	  20958680 ns/op	  139650 B/op	      44 allocs/op
+BenchmarkCSRSVC/rbf/scores-12      	     254	    579584 ns/op	    1889 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbf/labels-12      	     238	    597701 ns/op	    1591 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/fit-12     	       4	  33958042 ns/op	  327904 B/op	    1392 allocs/op
+BenchmarkCSRSVC/rbfWide/scores-12  	     100	   1389862 ns/op	    2248 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/labels-12  	     110	   1287158 ns/op	    1600 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/fit-12     	      21	   6430077 ns/op	   84929 B/op	      42 allocs/op
+BenchmarkCSRSVC/rbfLong/scores-12  	     531	    272834 ns/op	    1648 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/labels-12  	     523	    272811 ns/op	    1587 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/fit-12    	      39	   3647034 ns/op	   65233 B/op	      30 allocs/op
+BenchmarkCSRSVC/rbfShort/scores-12 	     819	    168199 ns/op	    1620 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/labels-12 	     846	    169732 ns/op	    1586 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/fit-12   	       7	  19558476 ns/op	  134769 B/op	      45 allocs/op
+BenchmarkCSRSVC/rbfMedium/scores-12         	     235	    627335 ns/op	    1768 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/labels-12         	     248	    580516 ns/op	    1591 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/fit-12            	       9	  15063708 ns/op	  119760 B/op	      43 allocs/op
+BenchmarkCSRSVC/rbfUneven/scores-12         	     248	    589963 ns/op	    1721 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/labels-12         	     225	    637056 ns/op	    1592 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/fit-12             	       6	  26849639 ns/op	  339386 B/op	     948 allocs/op
+BenchmarkCSRSVC/rbfBroad/scores-12          	      49	   2529146 ns/op	    2623 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/labels-12          	      50	   2645918 ns/op	    1622 B/op	      16 allocs/op
+BenchmarkSparseSVC/rbf/fit-12               	      13	   9511337 ns/op	 2638339 B/op	    1011 allocs/op
+BenchmarkSparseSVC/rbf/scores-12            	     468	    315479 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbf/labels-12            	     480	    298856 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfWide/fit-12           	       4	  37013969 ns/op	13886280 B/op	    1414 allocs/op
+BenchmarkSparseSVC/rbfWide/scores-12        	      97	   1454144 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfWide/labels-12        	     100	   1420477 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfLong/fit-12           	      20	   6812190 ns/op	 4946906 B/op	      50 allocs/op
+BenchmarkSparseSVC/rbfLong/scores-12        	     541	    278225 ns/op	    4462 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfLong/labels-12        	     454	    283440 ns/op	    4404 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfShort/fit-12          	      37	   3822878 ns/op	  452097 B/op	     655 allocs/op
+BenchmarkSparseSVC/rbfShort/scores-12       	    1093	    134898 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfShort/labels-12       	    1060	    137193 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfMedium/fit-12         	      10	  14479296 ns/op	 4439022 B/op	     930 allocs/op
+BenchmarkSparseSVC/rbfMedium/scores-12      	     268	    527430 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfMedium/labels-12      	     268	    529710 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfUneven/fit-12         	       8	  15654188 ns/op	 4246074 B/op	      52 allocs/op
+BenchmarkSparseSVC/rbfUneven/scores-12      	     220	    642690 ns/op	   10187 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfUneven/labels-12      	     229	    625885 ns/op	   10039 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfBroad/fit-12          	       6	  25865674 ns/op	 7981332 B/op	     960 allocs/op
+BenchmarkSparseSVC/rbfBroad/scores-12       	      46	   2797826 ns/op	   14723 B/op	     159 allocs/op
+BenchmarkSparseSVC/rbfBroad/labels-12       	      50	   2977094 ns/op	   13652 B/op	     159 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRSVC/rbf/fit-12         	      36	   3926455 ns/op	  303559 B/op	      46 allocs/op
+BenchmarkCSRSVC/rbf/scores-12      	     932	    149586 ns/op	    1651 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbf/labels-12      	    1108	    140156 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/fit-12     	      12	  11515149 ns/op	  604930 B/op	      50 allocs/op
+BenchmarkCSRSVC/rbfWide/scores-12  	     447	    301736 ns/op	    1744 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/labels-12  	     525	    274050 ns/op	    1587 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/fit-12     	      96	   1450384 ns/op	  162816 B/op	      44 allocs/op
+BenchmarkCSRSVC/rbfLong/scores-12  	    1197	    107321 ns/op	    1605 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/labels-12  	    1408	     95335 ns/op	    1585 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/fit-12    	     141	   1013892 ns/op	  124688 B/op	      32 allocs/op
+BenchmarkCSRSVC/rbfShort/scores-12 	    1797	     78414 ns/op	    1596 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/labels-12 	    1744	     82383 ns/op	    1585 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/fit-12   	      40	   3395891 ns/op	  298672 B/op	      47 allocs/op
+BenchmarkCSRSVC/rbfMedium/scores-12         	     949	    152196 ns/op	    1622 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/labels-12         	     964	    141311 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/fit-12            	      42	   3317203 ns/op	  373776 B/op	      45 allocs/op
+BenchmarkCSRSVC/rbfUneven/scores-12         	     757	    182097 ns/op	    1625 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/labels-12         	     919	    161523 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/fit-12             	      15	   8754003 ns/op	  779536 B/op	      32 allocs/op
+BenchmarkCSRSVC/rbfBroad/scores-12          	     309	    448238 ns/op	    1749 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/labels-12          	     374	    429304 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkSparseSVC/rbf/fit-12               	      32	   4131294 ns/op	 1296631 B/op	      52 allocs/op
+BenchmarkSparseSVC/rbf/scores-12            	     910	    155898 ns/op	    4451 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbf/labels-12            	     948	    156580 ns/op	    4402 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfWide/fit-12           	      10	  12215975 ns/op	 6059410 B/op	      59 allocs/op
+BenchmarkSparseSVC/rbfWide/scores-12        	     435	    298335 ns/op	    7624 B/op	     135 allocs/op
+BenchmarkSparseSVC/rbfWide/labels-12        	     518	    294243 ns/op	    7475 B/op	     135 allocs/op
+BenchmarkSparseSVC/rbfLong/fit-12           	      78	   1816996 ns/op	 5026220 B/op	      52 allocs/op
+BenchmarkSparseSVC/rbfLong/scores-12        	    1527	    105351 ns/op	    4418 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfLong/labels-12        	    1508	     99123 ns/op	    4419 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfShort/fit-12          	     128	   1121347 ns/op	  442444 B/op	      37 allocs/op
+BenchmarkSparseSVC/rbfShort/scores-12       	    1665	     79968 ns/op	    2877 B/op	      87 allocs/op
+BenchmarkSparseSVC/rbfShort/labels-12       	    1850	     77923 ns/op	    2865 B/op	      87 allocs/op
+BenchmarkSparseSVC/rbfMedium/fit-12         	      38	   3663427 ns/op	 2050508 B/op	      54 allocs/op
+BenchmarkSparseSVC/rbfMedium/scores-12      	     967	    159077 ns/op	    4441 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfMedium/labels-12      	    1022	    141870 ns/op	    4405 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfUneven/fit-12         	      38	   3650149 ns/op	 4482885 B/op	      53 allocs/op
+BenchmarkSparseSVC/rbfUneven/scores-12      	     826	    180598 ns/op	   10073 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfUneven/labels-12      	     813	    180487 ns/op	   10034 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfBroad/fit-12          	      13	   9676606 ns/op	 8383606 B/op	      40 allocs/op
+BenchmarkSparseSVC/rbfBroad/scores-12       	     344	    442201 ns/op	   13764 B/op	     159 allocs/op
+BenchmarkSparseSVC/rbfBroad/labels-12       	     312	    450233 ns/op	   13621 B/op	     159 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRSVC/rbf/fit-12         	      34	   4019708 ns/op	  303709 B/op	      46 allocs/op
+BenchmarkCSRSVC/rbf/scores-12      	     832	    348281 ns/op	    1659 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbf/labels-12      	     148	    972180 ns/op	    1596 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/fit-12     	      12	  11587764 ns/op	  604930 B/op	      50 allocs/op
+BenchmarkCSRSVC/rbfWide/scores-12  	     512	    280840 ns/op	    1734 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/labels-12  	     522	    292839 ns/op	    1587 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/fit-12     	      96	   1498513 ns/op	  162816 B/op	      44 allocs/op
+BenchmarkCSRSVC/rbfLong/scores-12  	    1220	    114666 ns/op	    1607 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/labels-12  	    1471	     87144 ns/op	    1585 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/fit-12    	     139	   1033385 ns/op	  124688 B/op	      32 allocs/op
+BenchmarkCSRSVC/rbfShort/scores-12 	    1742	     80825 ns/op	    1595 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/labels-12 	    1809	     77590 ns/op	    1586 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/fit-12   	      40	   3394618 ns/op	  298672 B/op	      47 allocs/op
+BenchmarkCSRSVC/rbfMedium/scores-12         	     910	    167685 ns/op	    1627 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/labels-12         	     930	    156616 ns/op	    1585 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/fit-12            	      42	   3518734 ns/op	  373779 B/op	      45 allocs/op
+BenchmarkCSRSVC/rbfUneven/scores-12         	     897	    176309 ns/op	    1618 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/labels-12         	     800	    177079 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/fit-12             	      15	   8779697 ns/op	  779536 B/op	      32 allocs/op
+BenchmarkCSRSVC/rbfBroad/scores-12          	     304	    462385 ns/op	    1751 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/labels-12          	     368	    426658 ns/op	    1588 B/op	      16 allocs/op
+BenchmarkSparseSVC/rbf/fit-12               	      34	   4069880 ns/op	 1299838 B/op	      53 allocs/op
+BenchmarkSparseSVC/rbf/scores-12            	     871	    157319 ns/op	    4458 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbf/labels-12            	     885	    159124 ns/op	    4402 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfWide/fit-12           	      12	  12123403 ns/op	 6058282 B/op	      58 allocs/op
+BenchmarkSparseSVC/rbfWide/scores-12        	     496	    288694 ns/op	    7605 B/op	     135 allocs/op
+BenchmarkSparseSVC/rbfWide/labels-12        	     493	    288853 ns/op	    7475 B/op	     135 allocs/op
+BenchmarkSparseSVC/rbfLong/fit-12           	      74	   1907452 ns/op	 5021010 B/op	      51 allocs/op
+BenchmarkSparseSVC/rbfLong/scores-12        	    1179	    115130 ns/op	    4424 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfLong/labels-12        	    1340	    115813 ns/op	    4401 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfShort/fit-12          	     126	   1145125 ns/op	  439356 B/op	      37 allocs/op
+BenchmarkSparseSVC/rbfShort/scores-12       	    1514	     90397 ns/op	    2877 B/op	      87 allocs/op
+BenchmarkSparseSVC/rbfShort/labels-12       	    1638	     89693 ns/op	    2865 B/op	      87 allocs/op
+BenchmarkSparseSVC/rbfMedium/fit-12         	      37	   3692681 ns/op	 2046364 B/op	      54 allocs/op
+BenchmarkSparseSVC/rbfMedium/scores-12      	     745	    179930 ns/op	    4448 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfMedium/labels-12      	     768	    180105 ns/op	    4406 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfUneven/fit-12         	      37	   3701693 ns/op	 4475921 B/op	      53 allocs/op
+BenchmarkSparseSVC/rbfUneven/scores-12      	     723	    203304 ns/op	   10071 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfUneven/labels-12      	     728	    201988 ns/op	   10038 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfBroad/fit-12          	      14	   9480268 ns/op	 8396958 B/op	      41 allocs/op
+BenchmarkSparseSVC/rbfBroad/scores-12       	     321	    442751 ns/op	   13775 B/op	     159 allocs/op
+BenchmarkSparseSVC/rbfBroad/labels-12       	     306	    459311 ns/op	   13621 B/op	     159 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRSVC/rbf/fit-12         	       6	  21159306 ns/op	  139650 B/op	      44 allocs/op
+BenchmarkCSRSVC/rbf/scores-12      	     232	    637224 ns/op	    1895 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbf/labels-12      	     218	    668877 ns/op	    1592 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/fit-12     	       4	  36954823 ns/op	  327892 B/op	    1393 allocs/op
+BenchmarkCSRSVC/rbfWide/scores-12  	     100	   1541177 ns/op	    2247 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/labels-12  	      93	   1435511 ns/op	    1604 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/fit-12     	      21	   6571802 ns/op	   84928 B/op	      42 allocs/op
+BenchmarkCSRSVC/rbfLong/scores-12  	     464	    311505 ns/op	    1657 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/labels-12  	     450	    319020 ns/op	    1588 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/fit-12    	      38	   3698452 ns/op	   65232 B/op	      30 allocs/op
+BenchmarkCSRSVC/rbfShort/scores-12 	     723	    196203 ns/op	    1621 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/labels-12 	     745	    199575 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/fit-12   	       7	  19295702 ns/op	  134769 B/op	      45 allocs/op
+BenchmarkCSRSVC/rbfMedium/scores-12         	     218	    657926 ns/op	    1782 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/labels-12         	     216	    662310 ns/op	    1592 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/fit-12            	       9	  14862991 ns/op	  119760 B/op	      43 allocs/op
+BenchmarkCSRSVC/rbfUneven/scores-12         	     228	    628899 ns/op	    1733 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/labels-12         	     225	    635338 ns/op	    1592 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/fit-12             	       5	  29028675 ns/op	  339364 B/op	     948 allocs/op
+BenchmarkCSRSVC/rbfBroad/scores-12          	      50	   2849128 ns/op	    2605 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/labels-12          	      48	   2868049 ns/op	    1621 B/op	      16 allocs/op
+BenchmarkSparseSVC/rbf/fit-12               	      12	  10803299 ns/op	 2638232 B/op	    1010 allocs/op
+BenchmarkSparseSVC/rbf/scores-12            	     427	    338907 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbf/labels-12            	     417	    342169 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfWide/fit-12           	       3	  50963278 ns/op	13888242 B/op	    1418 allocs/op
+BenchmarkSparseSVC/rbfWide/scores-12        	      84	   1635448 ns/op	    1265 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfWide/labels-12        	      86	   1621495 ns/op	    1265 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfLong/fit-12           	      20	   6929848 ns/op	 4943568 B/op	      49 allocs/op
+BenchmarkSparseSVC/rbfLong/scores-12        	     464	    312836 ns/op	    4473 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfLong/labels-12        	     458	    327344 ns/op	    4403 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfShort/fit-12          	      25	   4864208 ns/op	  464849 B/op	     655 allocs/op
+BenchmarkSparseSVC/rbfShort/scores-12       	     902	    159454 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfShort/labels-12       	     855	    159810 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfMedium/fit-12         	       7	  18210691 ns/op	 4439004 B/op	     930 allocs/op
+BenchmarkSparseSVC/rbfMedium/scores-12      	     259	    568977 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfMedium/labels-12      	     243	    579586 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfUneven/fit-12         	       8	  16088156 ns/op	 4232166 B/op	      52 allocs/op
+BenchmarkSparseSVC/rbfUneven/scores-12      	     212	    695229 ns/op	   10192 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfUneven/labels-12      	     213	    668449 ns/op	   10040 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfBroad/fit-12          	       4	  32748417 ns/op	 8089774 B/op	     962 allocs/op
+BenchmarkSparseSVC/rbfBroad/scores-12       	      42	   2984977 ns/op	   14829 B/op	     159 allocs/op
+BenchmarkSparseSVC/rbfBroad/labels-12       	      44	   3027973 ns/op	   13656 B/op	     159 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRSVC/rbf/fit-12         	       6	  21994764 ns/op	  139650 B/op	      44 allocs/op
+BenchmarkCSRSVC/rbf/scores-12      	     229	    623452 ns/op	    1923 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbf/labels-12      	     231	    623084 ns/op	    1591 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/fit-12     	       3	  40710792 ns/op	  327896 B/op	    1393 allocs/op
+BenchmarkCSRSVC/rbfWide/scores-12  	      90	   1547554 ns/op	    2322 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/labels-12  	      94	   1488899 ns/op	    1603 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/fit-12     	      21	   6421149 ns/op	   84928 B/op	      42 allocs/op
+BenchmarkCSRSVC/rbfLong/scores-12  	     494	    311123 ns/op	    1653 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/labels-12  	     382	    372254 ns/op	    1588 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/fit-12    	      38	   3691909 ns/op	   65232 B/op	      30 allocs/op
+BenchmarkCSRSVC/rbfShort/scores-12 	     717	    203251 ns/op	    1622 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/labels-12 	     692	    211381 ns/op	    1586 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/fit-12   	       7	  19883613 ns/op	  134769 B/op	      45 allocs/op
+BenchmarkCSRSVC/rbfMedium/scores-12         	     219	    669445 ns/op	    1781 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/labels-12         	     217	    656694 ns/op	    1592 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/fit-12            	       8	  15766891 ns/op	  119760 B/op	      43 allocs/op
+BenchmarkCSRSVC/rbfUneven/scores-12         	     218	    660507 ns/op	    1740 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/labels-12         	     220	    648589 ns/op	    1592 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/fit-12             	       5	  29715308 ns/op	  339390 B/op	     948 allocs/op
+BenchmarkCSRSVC/rbfBroad/scores-12          	      46	   2700466 ns/op	    2694 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/labels-12          	      55	   2811774 ns/op	    1619 B/op	      16 allocs/op
+BenchmarkSparseSVC/rbf/fit-12               	      13	  11029192 ns/op	 2639433 B/op	    1013 allocs/op
+BenchmarkSparseSVC/rbf/scores-12            	     444	    334049 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbf/labels-12            	     340	    377950 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfWide/fit-12           	       3	  43684056 ns/op	13889874 B/op	    1422 allocs/op
+BenchmarkSparseSVC/rbfWide/scores-12        	      93	   1461764 ns/op	    1265 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfWide/labels-12        	      92	   1573809 ns/op	    1265 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfLong/fit-12           	      20	   6994108 ns/op	 4946754 B/op	      50 allocs/op
+BenchmarkSparseSVC/rbfLong/scores-12        	     440	    322424 ns/op	    4477 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfLong/labels-12        	     478	    308375 ns/op	    4404 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfShort/fit-12          	      31	   4467059 ns/op	  465793 B/op	     656 allocs/op
+BenchmarkSparseSVC/rbfShort/scores-12       	     932	    179559 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfShort/labels-12       	     909	    160419 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfMedium/fit-12         	       9	  16101759 ns/op	 4437707 B/op	     927 allocs/op
+BenchmarkSparseSVC/rbfMedium/scores-12      	     279	    543691 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfMedium/labels-12      	     249	    569315 ns/op	    1264 B/op	       3 allocs/op
+BenchmarkSparseSVC/rbfUneven/fit-12         	       8	  16015912 ns/op	 4241577 B/op	      52 allocs/op
+BenchmarkSparseSVC/rbfUneven/scores-12      	     214	    659843 ns/op	   10191 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfUneven/labels-12      	     217	    659143 ns/op	   10040 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfBroad/fit-12          	       4	  32103521 ns/op	 8071368 B/op	     961 allocs/op
+BenchmarkSparseSVC/rbfBroad/scores-12       	      56	   2533749 ns/op	   14529 B/op	     159 allocs/op
+BenchmarkSparseSVC/rbfBroad/labels-12       	      56	   2640894 ns/op	   13648 B/op	     159 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRSVC/rbf/fit-12         	      34	   4086191 ns/op	  303555 B/op	      46 allocs/op
+BenchmarkCSRSVC/rbf/scores-12      	     793	    185181 ns/op	    1658 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbf/labels-12      	     782	    186898 ns/op	    1586 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/fit-12     	      12	  11736076 ns/op	  604940 B/op	      50 allocs/op
+BenchmarkCSRSVC/rbfWide/scores-12  	     423	    329573 ns/op	    1765 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfWide/labels-12  	     324	    383757 ns/op	    1589 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/fit-12     	      94	   1510039 ns/op	  162816 B/op	      44 allocs/op
+BenchmarkCSRSVC/rbfLong/scores-12  	    1204	    138434 ns/op	    1607 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfLong/labels-12  	    1395	    107791 ns/op	    1604 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/fit-12    	     136	   1052919 ns/op	  124688 B/op	      32 allocs/op
+BenchmarkCSRSVC/rbfShort/scores-12 	    1593	     99312 ns/op	    1598 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfShort/labels-12 	    1029	    129404 ns/op	    1585 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/fit-12   	      39	   3606519 ns/op	  298672 B/op	      47 allocs/op
+BenchmarkCSRSVC/rbfMedium/scores-12         	     793	    178308 ns/op	    1634 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfMedium/labels-12         	     832	    188200 ns/op	    1590 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/fit-12            	      42	   3381094 ns/op	  373776 B/op	      45 allocs/op
+BenchmarkCSRSVC/rbfUneven/scores-12         	     694	    207596 ns/op	    1629 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfUneven/labels-12         	     718	    205678 ns/op	    1586 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/fit-12             	      15	   8885719 ns/op	  779536 B/op	      32 allocs/op
+BenchmarkCSRSVC/rbfBroad/scores-12          	     301	    476911 ns/op	    1753 B/op	      16 allocs/op
+BenchmarkCSRSVC/rbfBroad/labels-12          	     295	    483105 ns/op	    1590 B/op	      16 allocs/op
+BenchmarkSparseSVC/rbf/fit-12               	      33	   4312524 ns/op	 1299058 B/op	      52 allocs/op
+BenchmarkSparseSVC/rbf/scores-12            	     751	    190969 ns/op	    4457 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbf/labels-12            	     756	    190473 ns/op	    4402 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfWide/fit-12           	      10	  12424612 ns/op	 6039709 B/op	      58 allocs/op
+BenchmarkSparseSVC/rbfWide/scores-12        	     410	    346572 ns/op	    7633 B/op	     135 allocs/op
+BenchmarkSparseSVC/rbfWide/labels-12        	     404	    350414 ns/op	    7476 B/op	     135 allocs/op
+BenchmarkSparseSVC/rbfLong/fit-12           	      68	   2010197 ns/op	 5021251 B/op	      51 allocs/op
+BenchmarkSparseSVC/rbfLong/scores-12        	    1084	    131776 ns/op	    4423 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfLong/labels-12        	    1132	    131446 ns/op	    4401 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfShort/fit-12          	     121	   1184486 ns/op	  440740 B/op	      37 allocs/op
+BenchmarkSparseSVC/rbfShort/scores-12       	    1467	     93873 ns/op	    2877 B/op	      87 allocs/op
+BenchmarkSparseSVC/rbfShort/labels-12       	    1503	    137275 ns/op	    2868 B/op	      87 allocs/op
+BenchmarkSparseSVC/rbfMedium/fit-12         	      36	   3797610 ns/op	 2047739 B/op	      54 allocs/op
+BenchmarkSparseSVC/rbfMedium/scores-12      	     801	    192839 ns/op	    4445 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfMedium/labels-12      	     764	    204377 ns/op	    4402 B/op	     111 allocs/op
+BenchmarkSparseSVC/rbfUneven/fit-12         	      36	   3811674 ns/op	 4484042 B/op	      53 allocs/op
+BenchmarkSparseSVC/rbfUneven/scores-12      	     756	    192887 ns/op	   10073 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfUneven/labels-12      	     753	    191543 ns/op	   10034 B/op	     145 allocs/op
+BenchmarkSparseSVC/rbfBroad/fit-12          	      14	   9637247 ns/op	 8308152 B/op	      39 allocs/op
+BenchmarkSparseSVC/rbfBroad/scores-12       	     312	    458015 ns/op	   13779 B/op	     159 allocs/op
+BenchmarkSparseSVC/rbfBroad/labels-12       	     314	    439811 ns/op	   13621 B/op	     159 allocs/op
+PASS

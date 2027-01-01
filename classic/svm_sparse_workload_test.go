@@ -22,6 +22,10 @@ var sparseSVCCases = []sparseSVCFixture{
 	{"rbf", SVMKernelRBF, 768, 256, 7},
 	{"rbfWide", SVMKernelRBF, 1024, 1024, 12},
 	{"rbfLong", SVMKernelRBF, 512, 2048, 5},
+	{"rbfShort", SVMKernelRBF, 517, 128, 3},
+	{"rbfMedium", SVMKernelRBF, 641, 512, 8},
+	{"rbfUneven", SVMKernelRBF, 521, 1537, 17},
+	{"rbfBroad", SVMKernelRBF, 513, 2048, 30},
 	{"odd", SVMKernelPoly, 513, 131, 5},
 	{"dense", SVMKernelLinear, 512, 128, 128},
 }
@@ -33,7 +37,11 @@ func (tc sparseSVCFixture) data() ([][]float64, []float64, [][]float64, []float6
 	for i, r := range x {
 		y[i] = float64((i%2)*2 - 1)
 		r[0] = rng.NormFloat64()*.35 + y[i]*.3
-		for j := 1; j < tc.active; j++ {
+		active := tc.active
+		if tc.name == "rbfUneven" {
+			active = 1 + rng.IntN(active)
+		}
+		for j := 1; j < active; j++ {
 			c := j
 			if tc.active != tc.d {
 				c = 1 + rng.IntN(tc.d-1)
