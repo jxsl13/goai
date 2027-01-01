@@ -12,14 +12,15 @@ import (
 // A mixed update keeps optimizer state in FP64. Use FP32 tiles when
 // both inputs fit exactly, and FP64 tiles when either input requires it.
 type mixedUpdate struct {
-	adam   *adamF64Coefficients
-	mix    *adEMAMixUpdate
-	sf     *scheduleFreeUpdate
-	sophia *Sophia
-	mars   *marsUpdate
-	sgd    *SGD
-	lion   *Lion
-	m, v   []float64
+	adam     *adamF64Coefficients
+	mix      *adEMAMixUpdate
+	samScale *float64
+	sf       *scheduleFreeUpdate
+	sophia   *Sophia
+	mars     *marsUpdate
+	sgd      *SGD
+	lion     *Lion
+	m, v     []float64
 }
 
 func (u mixedUpdate) run(p, g *tensor.Tensor) bool {
@@ -189,6 +190,8 @@ func updateTile[T float32 | float64](p, g []T, base int, u mixedUpdate) {
 		m = u.m[base : base+len(p)]
 	}
 	switch {
+	case u.samScale != nil:
+		samAscend(p, g, m, *u.samScale)
 	case u.mix != nil:
 		adEMAMixTile(p, g, m, u.mix.slow[base:base+len(p)], u.v[base:base+len(p)], u.mix)
 	case u.mars != nil:

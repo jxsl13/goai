@@ -14,6 +14,18 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+// Use fixed gradients for both calls to isolate optimizer work from
+// the two model evaluations. Measure SAM alone and with AdamW.
+func BenchmarkSAMPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"sam", "samadamw"})
+}
+
+type samFixedGrad struct{ s *nn.SAM }
+
+func (o samFixedGrad) Step(grad nn.GradFn) error {
+	return o.s.Step(func() (nn.GradFn, error) { return grad, nil })
+}
+
 func BenchmarkAdEMAMixPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"ademamix"})
 }
@@ -98,6 +110,12 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "sam", "samadamw":
+					var base nn.Optimizer = samNoopBase{}
+					if name == "samadamw" {
+						base = nn.NewAdamW(params, lr, .01)
+					}
+					opt = samFixedGrad{nn.NewSAM(params, base)}
 				case "ademamix":
 					opt = nn.NewAdEMAMix(params, lr, nn.WithAdEMAMixWeightDecay(.01))
 				case "dadapt":

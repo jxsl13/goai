@@ -95,9 +95,14 @@ func (s *SAM) Step(grads func() (GradFn, error)) error {
 			continue
 		}
 		if gf := flatF32(g); gf != nil {
-			for _, gv := range gf {
-				v := float64(gv)
-				sumsq += v * v
+			sumsq = sumSqOrderedF32(gf, sumsq)
+			continue
+		}
+		if g.Shape().Equal(p.Shape()) && (g.IsContiguous() || g.Ndim() == 2) {
+			if g.Dtype() == tensor.F64 {
+				sumsq = samSumSquares[float64](g, sumsq)
+			} else {
+				sumsq = samSumSquares[float32](g, sumsq)
 			}
 			continue
 		}
@@ -117,26 +122,8 @@ func (s *SAM) Step(grads func() (GradFn, error)) error {
 			}
 			continue
 		}
-		// Typed fast paths (contiguous f64/f32 param+grad pairs): flat ascend saving the
-		// perturbation, all arithmetic in float64 exactly as the generic path computes it.
-		if pf := flatF64(p); pf != nil {
-			if gf := flatF64(g); gf != nil {
-				for i, gv := range gf {
-					e := scale * gv
-					pert[i] = e
-					pf[i] += e
-				}
-				continue
-			}
-		} else if pf := flatF32(p); pf != nil {
-			if gf := flatF32(g); gf != nil {
-				for i := range gf {
-					e := scale * float64(gf[i])
-					pert[i] = e
-					pf[i] = float32(float64(pf[i]) + e)
-				}
-				continue
-			}
+		if g.Shape().Equal(p.Shape()) && (mixedUpdate{samScale: &scale, m: pert}).run(p, g) {
+			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		for i := range p.Numel() {
@@ -155,20 +142,13 @@ func (s *SAM) Step(grads func() (GradFn, error)) error {
 	// optimizer take its step using the sharpness-aware gradient g2
 	for pi, p := range s.Params {
 		pert := s.pert[pi]
-		// Typed fast paths (contiguous f64/f32): flat restore, exact generic arithmetic.
-		if pf := flatF64(p); pf != nil {
-			for i := range pf {
-				pf[i] -= pert[i]
-			}
-		} else if pf := flatF32(p); pf != nil {
-			for i := range pf {
-				pf[i] = float32(float64(pf[i]) - pert[i])
-			}
-		} else {
-			for i := range p.Numel() {
-				idx := tensor.Unravel(i, p.Shape())
-				p.SetF64(p.AtF64(idx...)-pert[i], idx...)
-			}
+		if p.IsContiguous() {
+			parStep(p.Numel(), func(lo, hi int) { samRestore(p, pert, lo, hi) })
+			continue
+		}
+		for i := range p.Numel() {
+			idx := tensor.Unravel(i, p.Shape())
+			p.SetF64(p.AtF64(idx...)-pert[i], idx...)
 		}
 	}
 	return s.Base.Step(g2)
