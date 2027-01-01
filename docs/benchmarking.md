@@ -15,6 +15,64 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Muon workspace on Apple M2 Pro, 2027-01-01
+
+Muon now reuses the search direction buffer for the transpose, matrix
+product and final tall output. The polynomial update overwrites the
+squared Gram matrix once its last consumer reads it. For an R × C matrix
+with short axis S, momentum and workspace now occupy 3RC + 2S² FP64
+values. Each parameter retains independent storage. Mixed gradients are
+read in tiles and strided gradients no longer need a full contiguous copy.
+
+On supported Apple processors the backend can pack aligned Gram products
+from a transpose view. Small irregular panels also benefited from a view.
+Long, narrow reductions kept the blocked transpose because packing the
+view added temporary allocations.
+
+Median milliseconds per warmed update. GoAI columns show previous → new.
+Torch columns show an FP64 recurrence matching GoAI / native
+`torch.optim.Muon` in PyTorch 2.12.1. Native Muon uses BF16 for the
+Newton-Schulz iteration and clamps the norm to epsilon. GoAI and the FP64
+control add epsilon to the norm. T marks a transposed gradient.
+Constructor allocation in MiB is the eight-worker Go benchmark median.
+
+| Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 | Constructor MiB |
+|---|---|---|---:|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 1.927 → 1.519 | 0.723 / 3.935 | 1.945 → 1.465 | 1.189 / 4.659 | 3.008 → 1.505 |
+| BF16 | BF16 | 16 × 4096 | 2.059 → 1.232 | 0.722 / 4.376 | 2.053 → 1.181 | 1.189 / 5.294 | 2.507 → 1.505 |
+| F16 | F16 | 4096 × 16 | 2.415 → 1.523 | 0.715 / 3.938 | 2.516 → 1.527 | 1.192 / 4.758 | 3.008 → 1.505 |
+| F32 | F32 | 16 × 4096 T | 1.392 → 1.246 | 0.735 / 3.842 | 1.496 → 1.333 | 1.225 / 5.297 | 2.507 → 1.505 |
+| F64 | F64 | 31 × 513 | 0.621 → 0.523 | 0.318 / 0.915 | 0.657 → 0.534 | 0.334 / 1.042 | 0.650 → 0.392 |
+| F32 | F32 | 128 × 128 | 0.679 → 0.623 | 0.340 / 7.378 | 0.723 → 0.660 | 0.353 / 7.136 | 1.002 → 0.626 |
+| BF16 | BF16 | 128 × 1024 | 4.903 → 2.843 | 1.510 / 58.652 | 5.438 → 3.704 | 2.118 / 55.279 | 5.377 → 3.251 |
+| F32 | F32 | 1024 × 128 | 4.257 → 3.321 | 1.679 / 49.787 | 4.724 → 3.859 | 2.280 / 47.671 | 6.377 → 3.251 |
+| F32 | F32 | 256 × 256 | 3.864 → 2.885 | 1.987 / 62.040 | 3.641 → 2.777 | 2.907 / 57.874 | 4.002 → 2.501 |
+
+All 18 step medians improved over previous GoAI by 1.09–1.74×.
+On one worker, the 256 × 256 case ran 21.50× faster than native
+PyTorch Muon. The FP64 Torch control was faster in 16 of 18 cases.
+These measurements cover CPU updates alone. The native BF16 result is
+specific to this processor and software stack.
+
+At eight workers the transposed 16 × 4096 gradient fell from 265,616
+to 3,248 allocated bytes per step. The 31 × 513 case traded higher
+temporary panel allocations (3,248 → 24,725 bytes per step) for lower
+latency (0.657 → 0.534 ms) and lower constructor allocation.
+
+After seven updates all nine GoAI parameter buffers matched the
+previous version byte for byte. Maximum absolute differences against
+the FP64 control were 0.00048828125 for FP16, below 2e-16 for FP64
+and zero for FP32 and BF16. Native Torch differed by up to 0.013671875.
+
+Build Go 1.27.5 binaries with
+`CGO_ENABLED=0 go test -c -o /tmp/after ./nn` and repeat for
+`/tmp/before` on `bc92446c5` with `nn/muon_precision_bench_test.go`
+added. Run
+`python3 internal/benchcompare/muon_compare.py /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-muon-20270101/timings.csv)
+cover eight alternating rounds of six updates after warmup, five
+Newton-Schulz iterations, learning rate 0.02 and weight decay 0.01.
+
 ## Mixed SAM on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes took 75% of CPU samples in a BF16 SAM

@@ -206,7 +206,7 @@ func TestMuonStepIgnoresStaleScratch(t *testing.T) {
 			}
 			workspace := &poisoned.ns[i]
 			for _, scratchTensor := range []*tensor.Tensor{
-				workspace.x, workspace.xt, workspace.out, workspace.a, workspace.a2, workspace.bm, workspace.bx,
+				workspace.x, workspace.xt, workspace.a, workspace.bm, workspace.bx,
 			} {
 				if scratchTensor == nil {
 					continue
