@@ -17,7 +17,7 @@ func (s *svcDualTrial) finish(kc *kernelCache, alpha, errors, y []float64, fullG
 	C, tol := kc.m.cfg.c, kc.m.cfg.tol
 	// Allow a few dependent rows while moving coefficients to their bounds.
 	// Keep the cubic-time factorization small even on wide inputs.
-	limit := min(len(kc.x[0])+6, 128)
+	limit := min(kc.m.nFeat+6, 128)
 	fixedBounds := kc.smallRBF != nil
 	if fixedBounds {
 		limit = min(kc.n, 64)

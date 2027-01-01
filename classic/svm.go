@@ -93,7 +93,8 @@ func WithSVMCoef0(c float64) SVMOption { return func(cfg *svmConfig) { cfg.coef0
 // support vectors for repeated short queries. Off by default. Native
 // ARM64 builds pack complete groups of eight during Fit for continuous
 // models with at least 32 supports and eight features, up to 8 MiB.
-// Other models and builds keep their ordinary scoring paths.
+// Models using sparse postings skip the packed copy. Other models
+// and builds keep their ordinary scoring paths.
 func WithSVMPackedSupports(enable bool) SVMOption {
 	return func(cfg *svmConfig) { cfg.packSupports = enable }
 }
@@ -162,6 +163,7 @@ type SVC struct {
 	classNeg float64 // original label mapped to −1
 	classPos float64 // original label mapped to +1
 	short    []float64
+	sparse   *svcSparse
 	binary   *svcBinary
 	linear   *svcLinearPredictor
 	poly     *svcPolynomialPredictor
@@ -239,14 +241,26 @@ func (m *SVC) Fit(x [][]float64, y []float64) error {
 
 // fit returns the measured SMO step count to same-package acceptance tests.
 func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
+	return m.fitInput(x, nil, y)
+}
+
+func (m *SVC) fitInput(x [][]float64, csr *CSR, y []float64) (int, error) {
 	n := len(x)
+	if csr != nil {
+		n = len(csr.RowPtr) - 1
+	}
 	if n == 0 || len(y) != n {
 		return 0, fmt.Errorf("classic: svc bad shapes n=%d len(y)=%d", n, len(y))
 	}
 	if m.cfg.c <= 0 {
 		return 0, fmt.Errorf("classic: svc C must be > 0, got %g", m.cfg.c)
 	}
-	d := len(x[0])
+	var d int
+	if csr != nil {
+		d = csr.Cols
+	} else {
+		d = len(x[0])
+	}
 	if d == 0 {
 		return 0, fmt.Errorf("classic: svc needs ≥1 feature")
 	}
@@ -275,7 +289,9 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 
 	// resolve γ ("scale" = 1/(d·Var(X)), population variance over all entries)
 	m.gammaVal = m.cfg.gamma
-	if m.cfg.gammaScal {
+	if m.cfg.gammaScal && csr != nil {
+		m.gammaVal = csrGamma(*csr)
+	} else if m.cfg.gammaScal {
 		var mean, m2 float64
 		cnt := 0
 		for _, row := range x {
@@ -304,21 +320,25 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	// never touched — kernel columns K(:,i) are computed on demand and cached,
 	// so the solver only pays for the columns of the indices it actually selects
 	// into a working set (≈ the support vectors + KKT violators).
-	cache := newKernelCache(m, x, n)
+	cache := kernelCacheFor(m, x, csr, n, d)
 	alpha, b, steps := m.smo(cache, yi, n)
 	cache.releasePanels()
 	cache.storage.release()
 
-	// Own a contiguous copy of just the support rows. Refit replaces
-	// the entire snapshot so a smaller model cannot pin the old rows.
+	// Own just the support rows. CSR fits keep them compressed.
+	// Refit replaces the entire previous snapshot.
 	count := 0
 	for _, a := range alpha {
 		if a > 0 {
 			count++
 		}
 	}
-	m.sv = make([][]float64, count)
-	rows := make([]float64, count*d)
+	var rows []float64
+	m.sv = nil
+	if csr == nil {
+		m.sv = make([][]float64, count)
+		rows = make([]float64, count*d)
+	}
 	coeff := make([]float64, 3*count)
 	m.dualCoef = coeff[:count:count]
 	m.svAlpha = coeff[count : 2*count : 2*count]
@@ -326,8 +346,10 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	j := 0
 	for i, a := range alpha {
 		if a > 0 {
-			m.sv[j] = rows[j*d : (j+1)*d : (j+1)*d]
-			copy(m.sv[j], x[i])
+			if csr == nil {
+				m.sv[j] = rows[j*d : (j+1)*d : (j+1)*d]
+				copy(m.sv[j], x[i])
+			}
 			m.dualCoef[j], m.svAlpha[j], m.svY[j] = a*yi[i], a, yi[i]
 			j++
 		}
@@ -340,8 +362,19 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	if cache.smallRBF != nil {
 		m.binary = newSVCBinary(m, m.sv)
 	}
+	m.sparse = nil
+	if csr != nil {
+		m.sparse = newSparseSVCIndex(csrSupports(*csr, alpha, count), m.cfg.kernel)
+		m.short, m.linear, m.poly = nil, m.prepareLinearPredictor(), nil
+		m.fitted = true
+		return steps, nil
+	}
+	if cache.sparse != nil {
+		releaseCompressedRows(cache.sparse.x)
+		m.sparse = m.sparseIndex(m.sv)
+	}
 	m.short = nil
-	if m.cfg.packSupports && svcVectorRows && m.binary == nil && count >= 32 && d >= 8 && d <= (1<<20)/count {
+	if m.cfg.packSupports && svcVectorRows && m.binary == nil && m.sparse == nil && count >= 32 && d >= 8 && d <= (1<<20)/count {
 		nPacked := count &^ 7
 		m.short = make([]float64, nPacked*d)
 		svcPack(m.short, m.sv[:nPacked], d)
@@ -358,6 +391,7 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 // small fraction of the full O(n²) Gram matrix. The cache is bounded (FIFO
 // eviction past a memory budget) and single-threaded, so it needs no locking.
 type kernelCache struct {
+	sparse   *svcSparse
 	binary   *svcBinary
 	storage  svcColumns
 	packed   []float64
@@ -375,11 +409,37 @@ type kernelCache struct {
 }
 
 func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
+	return kernelCacheFor(m, x, nil, n, len(x[0]))
+}
+
+func kernelCacheFor(m *SVC, x [][]float64, csr *CSR, n, d int) *kernelCache {
 	kc := &kernelCache{m: m, x: x, n: n, diag: make([]float64, n)}
-	if n > 256 || m.cfg.kernel != SVMKernelRBF {
-		kc.binary = newSVCBinary(m, x)
+	if csr != nil {
+		kc.sparse = newSparseSVCIndex(csr, m.cfg.kernel)
+	} else {
+		if n > 256 || m.cfg.kernel != SVMKernelRBF {
+			kc.binary = newSVCBinary(m, x)
+		}
+		if kc.binary == nil && (m.cfg.kernel != SVMKernelRBF || n > 256) {
+			kc.sparse = m.sparseIndex(x)
+		}
 	}
-	if p := kc.binary; p != nil {
+	if p := kc.sparse; p != nil {
+		for i := range kc.diag {
+			if m.cfg.kernel == SVMKernelRBF {
+				kc.diag[i] = 1
+				continue
+			}
+			var sum float64
+			for _, v := range p.x.row(i).vals {
+				sum += v * v
+			}
+			kc.diag[i] = sum
+		}
+		if m.cfg.kernel == SVMKernelPoly {
+			m.transformKernels(kc.diag)
+		}
+	} else if p := kc.binary; p != nil {
 		for i := range kc.diag {
 			if p.norms == nil {
 				kc.diag[i] = p.table[0]
@@ -413,15 +473,14 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 	}
 	kc.cap = c
 	// Up to 256 rows the complete float64 cache fits in 512 KiB.
-	if n <= 256 && m.cfg.kernel == SVMKernelRBF && !m.forceScalarRBF {
+	if csr == nil && n <= 256 && m.cfg.kernel == SVMKernelRBF && !m.forceScalarRBF {
 		kc.smallRBF = newSmallRBFCache(x)
 	} else {
 		kc.cols = make([][]float64, n)
 	}
-	d := len(x[0])
 	// Pack once per fit, up to 16 MiB. The small RBF cache only
 	// processes rows that have not yet been selected as columns.
-	if kc.binary == nil && svcVectorRows && !m.forceScalarRBF && d <= (2<<20)/n {
+	if kc.binary == nil && kc.sparse == nil && svcVectorRows && !m.forceScalarRBF && d <= (2<<20)/n {
 		if kc.smallRBF != nil {
 			if n >= 32 && d >= 12 && d <= 128 {
 				kc.smallRBF.packed = svcTrainingPanels(x, d)
@@ -499,6 +558,8 @@ func (kc *kernelCache) column(i int) []float64 {
 	}
 	if kc.binary != nil {
 		kc.binary.column(col, i, kc.m.gammaVal)
+	} else if kc.sparse != nil {
+		kc.sparse.column(col, i, kc.m)
 	} else {
 		kc.fillColumn(col, kc.x[i])
 	}
@@ -861,6 +922,11 @@ func twoLabels(y []float64) (neg, pos float64, ok bool) {
 
 // decision evaluates f(x)=Σ αᵢyᵢK(xᵢ,x)+b over the support vectors.
 func (m *SVC) decision(x []float64) float64 {
+	if m.sv == nil && m.sparse != nil {
+		var out [1]float64
+		m.sparseQueries(out[:], [][]float64{x})
+		return out[0]
+	}
 	s := m.b
 	//perfscan:ignore PS3010 reduction; predict already row-parallelized
 	for i := range m.sv {
@@ -886,6 +952,16 @@ func (m *SVC) Predict(x [][]float64) ([]float64, error) {
 // SupportVectors returns a copy of the fitted support vectors (the training
 // rows with αᵢ > 0).
 func (m *SVC) SupportVectors() [][]float64 {
+	if m.sv == nil && m.sparse != nil {
+		out := gmmRows(len(m.dualCoef), m.nFeat)
+		for i, row := range out {
+			r := m.sparse.x.row(i)
+			for j, c := range r.cols {
+				row[c] = r.vals[j]
+			}
+		}
+		return out
+	}
 	out := make([][]float64, len(m.sv))
 	for i, r := range m.sv {
 		out[i] = append([]float64(nil), r...)
