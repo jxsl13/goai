@@ -15,6 +15,55 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed Cautious AdamW on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads and writes accounted for 54% of sampled time in the
+BF16 optimizer step. Workers now gather gradient tiles, update FP64
+moments and count retained coordinates while writing the masked direction.
+Summing those integer counts removes a separate scan. Weight decay
+still applies outside the mask. All gradient reads finish before the
+parameter changes, including when a gradient aliases the parameter.
+
+Median milliseconds per warmed optimizer step on eight workers. T
+indicates a transposed gradient. Eager PyTorch 2.12.1 uses the same
+equations and reusable buffers. The first control matches GoAI's FP64
+state. The second uses FP32 state except with F64 parameters.
+
+| Parameter | Gradient | Shape | Before | After | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---:|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.576 | 0.107 | 5.37× | 0.764 | 0.653 |
+| F32 | F16 | 1024 × 1024 | 8.488 | 0.724 | 11.73× | 2.177 | 1.237 |
+| F32 | BF16 | 1024 × 1024 | 8.264 | 0.713 | 11.59× | 2.198 | 1.271 |
+| F16 | F16 | 1024 × 1024 | 17.147 | 0.740 | 23.18× | 2.169 | 1.432 |
+| BF16 | BF16 | 1024 × 1024 | 15.945 | 0.736 | 21.66× | 2.235 | 1.439 |
+| BF16 | F32 | 1024 × 1024 | 9.349 | 0.720 | 12.99× | 2.310 | 1.341 |
+| F64 | BF16 | 1024 × 1024 | 8.319 | 0.720 | 11.55× | 2.004 | 2.063 |
+| F32 | F32 | 1024 × 1024 | 1.434 | 0.699 | 2.05× | 2.244 | 1.204 |
+| F32 | F32 | 512 × 512 T | 3.246 | 0.286 | 11.34× | 0.933 | 0.855 |
+| F32 | BF16 | 512 × 512 T | 3.496 | 0.288 | 12.15× | 0.929 | 0.783 |
+
+GoAI led the FP64 control in all 20 configurations. Against the faster
+PyTorch control it led all ten eight-worker cases and two one-worker
+cases, reaching 6.08× on the narrow adapter. These comparisons include
+storage conversion and use eager tensor operations. No fused third-party
+Cautious AdamW kernel was measured. On eight workers the adapter's
+dispatch allocations rose from 192 to 384 bytes per step. Dense F32
+allocations fell from 448 to 400 bytes.
+
+All ten parameter tensors matched baseline bitwise after seven updates.
+Maximum absolute differences were below 0.000489 against the FP64 control
+and 0.00586 against the lower precision control. Tests compare both
+moments and the scaled direction, including zero and single-coordinate
+masks, offset views, shifted overlapping storage and transposed gradients.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`4c56bb2c0` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/cautious_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six updates after one warmup, alternating two gradients.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-cautious-20270101/timings.csv)
+
 ## Mixed LAMB on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes accounted for 54% of sampled time in the

@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkCautiousPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"cautious"})
+}
+
 func BenchmarkMARSPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"mars", "marsclip"})
 }
@@ -86,6 +90,8 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "cautious":
+					opt = nn.NewCautiousAdamW(params, lr, nn.WithCautiousWeightDecay(.01))
 				case "mars", "marsclip":
 					radius := 0.0
 					if name == "marsclip" {
@@ -142,8 +148,8 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 					opt = nn.NewLion(params, lr, nn.WithLionWeightDecay(0.01))
 				}
 				grad := func(*tensor.Tensor) *tensor.Tensor { return g }
-				if name == "mars" || name == "marsclip" {
-					// Alternate two gradients so correction stays nonzero after warmup.
+				if name == "mars" || name == "marsclip" || name == "cautious" {
+					// Alternate two gradients to exercise correction and masking after warmup.
 					other := tensor.New(tc.g, shape)
 					for i := range other.Numel() {
 						other.SetF64(float64(i%211-105)/1024, i/tc.cols, i%tc.cols)
