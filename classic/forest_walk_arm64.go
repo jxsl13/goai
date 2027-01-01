@@ -14,12 +14,25 @@ func nativeLeaves(t forestTree, roots []int, row []float64, out *[walkBlock]floa
 	return true
 }
 
+const useRowGroups = true
+
+//go:noescape
+func walkGroup(nodes *forestNode, rows *[]float64, out *float64, count int) bool
+
 func nativeLeavesRows(t forestTree, root int, rows [][]float64, out *[walkBlock]float64) bool {
-	if len(rows) < 8 {
+	n := min(len(rows), walkBlock)
+	if n < 8 {
 		return false
 	}
+	if (n == 16 || n >= 28) && walkGroup(&t[root], &rows[0], &out[0], n&^15) {
+		// Repeat up to fifteen rows to keep the last group in bounds.
+		// Each identical result overwrites a private scratch slot.
+		if n%16 == 0 || walkGroup(&t[root], &rows[n-16], &out[n-16], 16) {
+			return true
+		}
+	}
 	var scratch [walkBlock][2]int
-	forestWalk(&t[0], nil, nil, &out[0], min(len(rows), walkBlock), &scratch, &rows[0], root)
+	forestWalk(&t[0], nil, nil, &out[0], n, &scratch, &rows[0], root)
 	return true
 }
 

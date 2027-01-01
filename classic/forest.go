@@ -240,9 +240,11 @@ func forestRows(n int, levels bool, work func(lo, hi int)) {
 	workers := min(runtime.GOMAXPROCS(0), n)
 	// Full blocks for large batches, smaller chunks for short requests.
 	grain := max(1, min(walkBlock, n/(4*workers)))
-	// Keep complete groups of four in the same worker.
+	// Keep complete level or compact traversal groups in one worker.
 	if levels {
 		grain = (grain + 3) &^ 3
+	} else if useRowGroups && n >= 32*workers {
+		grain = max(32, (grain+15)&^15)
 	}
 	var next atomic.Int64
 	parallel.Rows(workers, func(_, _ int) {
@@ -267,13 +269,17 @@ func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
 		return
 	}
 	k, nodes, roots := len(m.classes), m.trees.nodes, m.trees.roots
+	if useRowGroups && len(x) >= 32 && k <= 32 && len(roots) <= 65535 {
+		m.voteRows(x, out)
+		return
+	}
 	if k == 2 && len(roots) >= 32 {
 		m.voteBinary(x, out)
 		return
 	}
 	var small [walkBlock]int
 	var leaf [walkBlock]float64
-	if !m.trees.acrossRows(len(x)) || k > walkBlock {
+	if len(roots) >= min(len(x), 24) || k > walkBlock {
 		votes := small[:]
 		if k > len(small) {
 			votes = make([]int, k)
@@ -320,6 +326,43 @@ func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
 			out[i] = m.classes[mostVotes(votes[i*k:(i+1)*k])]
 		}
 		x, out = x[len(rows):], out[len(rows):]
+	}
+}
+
+// voteRows bounds the histogram to 32 rows of at most 32 classes.
+// At most 65535 trees vote, so a counter cannot overflow.
+func (m *RandomForestClassifier) voteRows(x [][]float64, out []int) {
+	f := m.trees
+	k := len(m.classes)
+	if k == 2 {
+		// Count positive leaves in row batches. A tie selects class zero.
+		var votes [walkBlock]float64
+		for len(x) > 0 {
+			n := min(walkBlock, len(x))
+			clear(votes[:n])
+			m.trees.sumRows(x[:n], votes[:n])
+			for i, v := range votes[:n] {
+				out[i] = m.trees.binaryLabel(m.classes, v)
+			}
+			x, out = x[n:], out[n:]
+		}
+		return
+	}
+	var leaf [walkBlock]float64
+	var counts [32 * 32]uint16
+	for len(x) > 0 {
+		n := min(32, len(x))
+		clear(counts[:n*k])
+		for _, root := range f.roots {
+			f.nodes.leavesRows(root, x[:n], &leaf)
+			for i, v := range leaf[:n] {
+				counts[i*k+int(v)]++
+			}
+		}
+		for i := range n {
+			out[i] = m.classes[mostVotes(counts[i*k:][:k])]
+		}
+		x, out = x[n:], out[n:]
 	}
 }
 
@@ -405,7 +448,7 @@ func (m *RandomForestClassifier) settlesQuickly(x [][]float64) bool {
 }
 
 // mostVotes resolves ties in favor of the first (lowest) class.
-func mostVotes(votes []int) int {
+func mostVotes[T int | uint16](votes []T) int {
 	best := 0
 	for i := 1; i < len(votes); i++ {
 		if votes[i] > votes[best] {

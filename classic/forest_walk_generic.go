@@ -6,6 +6,8 @@ func nativeLeaves(_ forestTree, _ []int, _ []float64, _ *[walkBlock]float64) boo
 
 func nativeLeavesRows(_ forestTree, _ int, _ [][]float64, _ *[walkBlock]float64) bool { return false }
 
+const useRowGroups = false
+
 const maxLevelDepth = 3
 
 // Values accumulate in tree order. For binary forests the leaf
