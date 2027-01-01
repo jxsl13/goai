@@ -64,6 +64,46 @@ Eight rounds alternate order at one and eight workers. Each sample
 times six updates after one warmup step.
 [Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-lamb-20270101/timings.csv)
 
+## ARM64 MARS updates on Apple M2 Pro, 2027-01-01
+
+For a single-worker clipped FP32 update with BF16 gradients, the update
+kernel accounted for 61% of sampled time and the clipping pass for 30%.
+The new ARM64 kernel processes four independent coordinates per group.
+It retains FP64 state, the two bias-correction divisions and the ordered
+clipping sum. When a group produces a NaN, scalar execution resumes
+before that group writes weights, momentum, variance or previous gradients.
+The first step and disabled correction retain scalar arithmetic.
+
+Selected median milliseconds per optimizer step. Each GoAI column shows
+previous → new. Torch gives the faster eager PyTorch 2.12.1 median with
+FP64 or reduced precision state. GoAI always uses FP64 state.
+T indicates a transposed gradient and clipping uses radius one.
+
+| Clip | Parameter / gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| Off | F32 / BF16 | 4096 × 16 | 0.136 → 0.099 | 0.123 | 0.073 → 0.063 | 0.523 |
+| Off | F32 / BF16 | 1024 × 1024 | 2.162 → 1.574 | 1.766 | 0.526 → 0.390 | 1.011 |
+| Off | BF16 / BF16 | 1024 × 1024 | 2.391 → 1.843 | 2.143 | 0.572 → 0.448 | 1.172 |
+| Off | F32 / F32 | 512 × 512 T | 0.689 → 0.625 | 0.694 | 0.205 → 0.212 | 0.829 |
+| On | F32 / BF16 | 4096 × 16 | 0.259 → 0.178 | 0.145 | 0.175 → 0.143 | 0.591 |
+| On | F32 / BF16 | 1024 × 1024 | 4.251 → 2.849 | 2.085 | 2.021 → 1.727 | 1.432 |
+| On | BF16 / BF16 | 1024 × 1024 | 4.492 → 3.130 | 2.481 | 2.338 → 1.761 | 1.522 |
+| On | F32 / F32 | 1024 × 1024 | 4.160 → 2.777 | 1.881 | 1.997 → 1.661 | 1.276 |
+
+GoAI led the matched FP64 control in all 40 settings. Against the faster
+PyTorch control it led all 20 unclipped settings, reaching 8.32× on the
+eight-worker adapter. PyTorch led 15 of 20 clipped settings. No fused
+third-party MARS kernel was measured. GoAI improved over baseline in
+38 of 40 settings. Both eight-worker unclipped transpose medians rose,
+by 3.3% with F32 gradients and 1.9% with BF16 gradients.
+
+All 20 parameter tensors matched baseline bitwise after seven updates.
+Direct vector tests check both input widths, offset buffers, partial groups
+and NaN replay against single-element updates. Repeat the
+[mixed MARS procedure](#mixed-mars-training-on-apple-m2-pro-2027-01-01)
+with complete baseline `471972028` and this revision.
+[Raw timings for both controls](../internal/benchcompare/leadership/evidence/m2-mars-neon-20270101/timings.csv)
+
 ## Mixed MARS training on Apple M2 Pro, 2027-01-01
 
 Index reconstruction alone took 23% of samples across BF16 MARS steps

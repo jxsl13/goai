@@ -55,6 +55,11 @@ func marsClipScale[T float32 | float64](g *tensor.Tensor, prev []float64, factor
 }
 
 func marsTile[T float32 | float64](p, g []T, m, v, prev []float64, r *marsUpdate) {
+	done := marsPrefix(p, g, m, v, prev, r)
+	if done == len(g) {
+		return
+	}
+	p, g, m, v, prev = p[done:], g[done:], m[done:], v[done:], prev[done:]
 	// Keep the common corrected, unclipped loop free of per-element branches.
 	if r.factor != 0 && r.scale == 1 {
 		b1, b2, lr, decay, factor := r.b1, r.b2, r.lr, r.decay, r.factor
