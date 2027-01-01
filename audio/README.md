@@ -46,7 +46,17 @@ Consume or copy the output before reusing its storage. Input bytes
 must be disjoint from the destination. An error may leave the buffer
 partially written.
 
+For mono float32 input, `audio.ResampleInto(dst, samples, rate)`
+uses the same capacity rule. Keep input and destination separate.
+At 16 kHz, `ResampleInto` copies into the destination while `Resample`
+returns the original slice.
+
 ## Resampling and feature benchmarks
+
+On M2 Pro, the one-worker median for a ten-second 48 kHz clip
+with nine seconds of trailing zeros fell from 1.61 to 0.205 ms.
+A dense one-second 48 kHz clip took about 2% longer on repeat.
+[Silent spans, cold filters, reusable output and dense controls](../internal/benchcompare/leadership/evidence/m2-resample-spans-20270101/README.md).
 
 On Apple M2 Pro, the December 30 measurements showed warm 20 ms
 resampling 1.42–4.91× faster than soxr HQ across six rates. For one-second
