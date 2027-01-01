@@ -94,7 +94,17 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 	n, nt := len(x), cfg.nTrees
 	regression := yf != nil
 	cfg.tree.maxFeatures = resolveMaxFeatures(cfg.maxFeatures, d, regression)
-	ranks := makeForestRanks(x, nt, cfg.tree.maxFeatures)
+	var binary *cartBits
+	if !regression {
+		binary = newCartBits(x, classes)
+		if binary != nil && nt >= 4 && cfg.tree.maxFeatures < d {
+			binary.indexSparse(yi, d)
+		}
+	}
+	var ranks *forestRanks
+	if binary == nil {
+		ranks = makeForestRanks(x, nt, cfg.tree.maxFeatures)
+	}
 	trees := make([]forestTree, nt)
 	rng := lcg{state: seedState(cfg.seed)}
 	var mu sync.Mutex
@@ -122,7 +132,7 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 
 			b := cartBuilder{
 				cfg: cfg.tree, nClasses: classes, regression: regression,
-				ranks: ranks, sample: gb.sample, rng: &lcg{state: nonzero(seed)},
+				binary: binary, ranks: ranks, sample: gb.sample, rng: &lcg{state: nonzero(seed)},
 			}
 			if regression {
 				b.x, b.yf = gb.takeFloat(x, yf, gb.sample)

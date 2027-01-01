@@ -1154,6 +1154,14 @@ held-out accuracy on this synthetic problem, 14.2% and 13.6% respectively.
 All 15 fitted trees matched the previous GoAI build.
 [CART fit times, accuracy and reproduction](internal/benchcompare/leadership/evidence/m2-cart-fit-20261231/README.md).
 
+Counting binary features by class reduced a 4096×512 sparse tree
+fit on M2 Pro from 125.74 to 2.53 ms at one worker. A separate
+run took 2.37 ms in GoAI versus 20.28 ms with scikit-learn on
+prebuilt CSC input. The 16-tree forest on that data took 13.67 ms
+versus 26.47 ms and scored 79.69% versus 78.32%. On the wider
+1024-feature forest, scikit-learn led in accuracy by 18.55 points.
+[Binary tree and forest timings, model checks and memory](internal/benchcompare/leadership/evidence/m2-cart-bits-20270101/README.md).
+
 On M2 Pro, the 100-tree random forest classifier fit 3.48× as fast as
 scikit-learn with all cores and scored 91.30% versus 91.13% accuracy.
 Histogram boosting predicted 1.46× as fast as all-core XGBoost on the
