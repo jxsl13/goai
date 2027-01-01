@@ -24,6 +24,28 @@ model-specific padding before the transform and windowing afterwards.
 For Qwen3-ASR, pass the samples directly to `Qwen3Projector.Project`.
 It computes the features and projects them into the text embedding space.
 
+## Reusing decode buffers
+
+For successive independent clips, pass the previous result as the
+destination. Both `DecodeWAVInto` and `DecodePCM16Into` write from the
+beginning and allocate a new result if capacity is insufficient.
+
+```go
+var samples []float32
+for _, clip := range clips {
+    var err error
+    samples, err = audio.DecodeWAVInto(samples, clip)
+    if err != nil {
+        return err
+    }
+    consume(samples)
+}
+```
+
+Consume or copy the output before reusing its storage. Input bytes
+must be disjoint from the destination. An error may leave the buffer
+partially written.
+
 ## Resampling and feature benchmarks
 
 On Apple M2 Pro, the December 30 measurements showed warm 20 ms

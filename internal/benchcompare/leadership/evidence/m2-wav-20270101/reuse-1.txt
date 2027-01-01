@@ -1,0 +1,53 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAVInto/u8mono         	  133543	      1107 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/u8mono         	  155534	      1135 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/u8mono         	  147220	      1137 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/u8stereo       	   63526	      2142 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/u8stereo       	  111307	      1346 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/u8stereo       	  111355	      1329 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s16mono        	  180222	       946.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s16mono        	  153392	       976.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s16mono        	  146882	       919.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s16stereo      	  154100	       916.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s16stereo      	  169461	      1031 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s16stereo      	  148842	      1020 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s24mono        	  139764	      1126 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s24mono        	  124495	      1147 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s24mono        	  137594	      1101 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s24stereo      	   57613	      2510 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s24stereo      	   57189	      2500 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s24stereo      	   56526	      2495 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s32mono        	  114758	      1346 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s32mono        	  100611	      1343 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s32mono        	  111595	      1455 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s32stereo      	   36537	      3801 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s32stereo      	   37674	      3791 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/s32stereo      	   38906	      3680 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/floatmono      	   77998	      1840 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/floatmono      	   76768	      1836 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/floatmono      	   79327	      1974 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/floatstereo    	   30068	      7460 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/floatstereo    	   13711	      8912 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/floatstereo    	   12033	     11569 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/surround       	   11378	     13443 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/surround       	   12206	     11757 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/surround       	   12397	     11945 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/short          	 1959380	        79.26 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/short          	 1000000	       143.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/short          	 1811731	        88.03 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/long           	    1873	     95181 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/long           	    1861	     80239 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/long           	    1850	    115704 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecodeWAVInto/capture        	     651	    206044 ns/op	     495 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/capture        	     811	    203779 ns/op	      64 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/capture        	     661	    225407 ns/op	      64 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/studio         	     516	    240657 ns/op	      64 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/studio         	     802	    175547 ns/op	      64 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/studio         	     824	    175922 ns/op	      64 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/music          	     816	    171765 ns/op	     697 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/music          	     842	    170181 ns/op	      64 B/op	       1 allocs/op
+BenchmarkDecodeWAVInto/music          	     840	    169561 ns/op	      64 B/op	       1 allocs/op
+PASS

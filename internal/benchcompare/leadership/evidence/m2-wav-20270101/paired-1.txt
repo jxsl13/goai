@@ -1,0 +1,132 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/u8mono         	    4508	     29900 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/u8stereo       	    2674	     59786 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16mono        	   30847	      5895 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo      	   22652	      7182 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24mono        	    3304	     46395 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24stereo      	    1743	     86708 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32mono        	    3711	     40158 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32stereo      	    1914	     93901 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatmono      	    3670	     46794 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatstereo    	    2019	     73732 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround       	     714	    208629 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/short          	   83121	      1793 ns/op	    1408 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long           	      60	   2464805 ns/op	 1925120 B/op	       1 allocs/op
+BenchmarkDecodeWAV/capture        	     661	    194283 ns/op	  262235 B/op	       3 allocs/op
+BenchmarkDecodeWAV/studio         	     336	    471487 ns/op	  262208 B/op	       3 allocs/op
+BenchmarkDecodeWAV/music          	     381	    320848 ns/op	  247179 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/u8mono         	   30676	      4916 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/u8stereo       	   28818	      5068 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16mono        	   30679	      5001 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo      	   31276	      4954 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24mono        	   31218	      4619 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24stereo      	   18805	      7025 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32mono        	   30507	      5088 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32stereo      	   19186	      7495 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatmono      	   26372	      5463 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatstereo    	   17848	      8073 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround       	    9679	     16235 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/short          	  769536	       181.9 ns/op	    1408 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long           	     931	    153455 ns/op	 1925120 B/op	       1 allocs/op
+BenchmarkDecodeWAV/capture        	     825	    170903 ns/op	   65943 B/op	       2 allocs/op
+BenchmarkDecodeWAV/studio         	     831	    173450 ns/op	   65603 B/op	       2 allocs/op
+BenchmarkDecodeWAV/music          	     824	    190593 ns/op	   66548 B/op	       2 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/u8mono         	   31704	      4552 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/u8stereo       	   30573	      4757 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16mono        	   30903	      4633 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo      	   31084	      4565 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24mono        	   32659	      4447 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24stereo      	   17059	      7511 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32mono        	   31048	      4762 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32stereo      	   19734	      7328 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatmono      	   26654	      5400 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatstereo    	   17804	      8080 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround       	    9788	     14796 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/short          	  872418	       201.9 ns/op	    1408 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long           	     998	    150161 ns/op	 1925120 B/op	       1 allocs/op
+BenchmarkDecodeWAV/capture        	     836	    170491 ns/op	   65939 B/op	       2 allocs/op
+BenchmarkDecodeWAV/studio         	     830	    173824 ns/op	   65603 B/op	       2 allocs/op
+BenchmarkDecodeWAV/music          	     822	    171350 ns/op	   66551 B/op	       2 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/u8mono         	    4640	     28060 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/u8stereo       	    2769	     52757 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16mono        	   32739	      4800 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo      	   21636	      5974 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24mono        	    3313	     50550 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24stereo      	    1722	     84576 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32mono        	    3850	     39388 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32stereo      	    2034	     76314 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatmono      	    4926	     29766 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatstereo    	    2979	     48342 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround       	     716	    219457 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/short          	   84387	      1714 ns/op	    1408 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long           	      58	   2471825 ns/op	 1925120 B/op	       1 allocs/op
+BenchmarkDecodeWAV/capture        	     758	    187226 ns/op	  262232 B/op	       3 allocs/op
+BenchmarkDecodeWAV/studio         	     282	    449870 ns/op	  262208 B/op	       3 allocs/op
+BenchmarkDecodeWAV/music          	     475	    299583 ns/op	  246911 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/u8mono         	    4710	     28767 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/u8stereo       	    2698	     53448 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16mono        	   33356	      4950 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo      	   28088	      5130 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24mono        	    3367	     42501 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24stereo      	    1794	     80724 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32mono        	    3870	     42223 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32stereo      	    1968	     73282 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatmono      	    5077	     28887 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatstereo    	    2925	     50238 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround       	     711	    208231 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/short          	   82830	      1749 ns/op	    1408 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long           	      58	   2504493 ns/op	 1925120 B/op	       1 allocs/op
+BenchmarkDecodeWAV/capture        	     783	    180361 ns/op	  262231 B/op	       3 allocs/op
+BenchmarkDecodeWAV/studio         	     356	    406262 ns/op	  262208 B/op	       3 allocs/op
+BenchmarkDecodeWAV/music          	     483	    296355 ns/op	  246893 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/u8mono         	   31630	      4611 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/u8stereo       	   30192	      4767 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16mono        	   30307	      4616 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo      	   31910	      4534 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24mono        	   30716	      4581 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s24stereo      	   23389	      6134 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32mono        	   30573	      4696 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s32stereo      	   19466	      7373 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatmono      	   26994	      5350 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/floatstereo    	   17996	      8019 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround       	    9852	     14756 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/short          	  842022	       174.8 ns/op	    1408 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long           	     949	    150253 ns/op	 1925120 B/op	       1 allocs/op
+BenchmarkDecodeWAV/capture        	     842	    170618 ns/op	   65936 B/op	       2 allocs/op
+BenchmarkDecodeWAV/studio         	     830	    174558 ns/op	   65603 B/op	       2 allocs/op
+BenchmarkDecodeWAV/music          	     823	    178841 ns/op	   66549 B/op	       2 allocs/op
+PASS

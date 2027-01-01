@@ -16,6 +16,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - Accelerated LAMB training with mixed precision and transposed gradients. A 1024 × 1024 BF16 step fell from 19.48 to 1.95 ms on eight M2 Pro workers. [LAMB measurements](docs/benchmarking.md#mixed-lamb-on-apple-m2-pro-2027-01-01)
 
+- Added `audio.DecodeWAVInto` and `audio.DecodePCM16Into` for reusable sample buffers and accelerated integer and floating-point WAV conversion. [Audio benchmarks](internal/benchcompare/leadership/evidence/m2-wav-20270101/README.md).
+
 - Added `LeaveOneOut` to `classic.KNNClassifier` and `classic.KNNRegressor`. Each call predicts every row using at most one search index. [Validation benchmarks](internal/benchcompare/leadership/evidence/m2-knn-loo-20270101/README.md).
 
 - Added `LeaveOneOut` to `classic.LinearRegression` and `classic.GaussianNB`. One pass replaces a refit per row. On one M2 Pro worker, 1,024 rows with 20 features take 0.33 and 0.32 ms, against 666 and 628 ms for scikit-learn 1.9.0's `cross_val_predict`. [Leave-one-out measurements](internal/benchcompare/leadership/evidence/m2-leave-one-out-20270101/README.md).

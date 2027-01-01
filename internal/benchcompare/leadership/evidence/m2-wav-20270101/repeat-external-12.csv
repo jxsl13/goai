@@ -1,0 +1,4 @@
+case,workers,go_ns,reuse_ns,scipy_ns,soxr_ns,max_scipy_error,max_soxr_error
+capture,12,84955.0,78857.0,3727834,442666,0.0,0.06580425
+music,12,89261.0,83340.0,3384333,461334,0.0,0.06384246
+studio,12,89487.0,82798.0,4149417,869334,0.0,0.06102687
