@@ -1577,6 +1577,14 @@ A separate run including output allocation took 197 µs in GoAI,
 245 µs in NumPy and 297 µs in scikit-learn.
 [Probability timings, class counts and buffer reuse](internal/benchcompare/leadership/evidence/m2-softmax-proba-20261231/README.md).
 
+### Shallow random forests
+
+On M2 Pro, classifying 1024 distinct rows with 100 decision stumps
+fell from 351.22 to 41.76 µs at one worker. In a separate comparison
+GoAI took 41.45 µs versus 3222.58 µs for scikit-learn, both scoring
+83.30% accuracy. Eligible forests can use up to 50% more nodes.
+[Level-order traversal, short requests and storage](internal/benchcompare/leadership/evidence/m2-forest-levels-20270101/README.md).
+
 ### Repeated prediction queries
 
 On M2 Pro, eight native prediction APIs ran 2.48× to 35.57× faster

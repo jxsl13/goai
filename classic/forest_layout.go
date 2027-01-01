@@ -23,6 +23,7 @@ type forestTree []forestNode
 
 // forest stores all trees back to back. Tree i starts at roots[i].
 type forest struct {
+	depth int // nonzero for complete level-order storage
 	nodes forestTree
 	roots []int
 }
