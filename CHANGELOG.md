@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated D-Adapted Adam with mixed precision and transposed gradients. A 1024 × 1024 BF16 step with FP32 gradients fell from 8.59 to 0.61 ms on eight M2 Pro workers. [D-Adaptation measurements](docs/benchmarking.md#mixed-d-adaptation-on-apple-m2-pro-2027-01-01)
+
 - Vectorized the Cautious AdamW mask and weight updates on ARM64. A 1024 × 1024 FP32 step on one M2 Pro worker fell from 3.19 to 1.22 ms. [Cautious AdamW vector measurements](docs/benchmarking.md#arm64-cautious-adamw-on-apple-m2-pro-2027-01-01)
 
 - Accelerated Cautious AdamW with mixed precision and transposed gradients. A 1024 × 1024 BF16 step fell from 15.94 to 0.74 ms on eight M2 Pro workers. [Cautious AdamW measurements](docs/benchmarking.md#mixed-cautious-adamw-on-apple-m2-pro-2027-01-01)
