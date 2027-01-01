@@ -23,7 +23,7 @@ func TestKQuantAMXF32Prefill(t *testing.T) {
 		checkKQuantAMXF32Prefill(t, 256, []int{32, 63, 128, 257, 513, 33, 31})
 	})
 	t.Run("partial", func(t *testing.T) {
-		checkKQuantAMXF32Prefill(t, 6656, []int{2, 3, 4, 8, 15})
+		checkKQuantAMXF32Prefill(t, 6656, []int{2, 3, 4, 5, 8, 15})
 	})
 	t.Run("wide", func(t *testing.T) {
 		checkKQuantAMXF32Prefill(t, 8960, []int{257})
@@ -70,7 +70,9 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !slices.Equal(fast.Storage().F32(), output) {
+					if rows <= 4 {
+						checkQ50Short(t, fast.Storage().F32(), data, raw, rows, n, k)
+					} else if !slices.Equal(fast.Storage().F32(), output) {
 						t.Fatal("Q5_0 skipped the FP32 tile")
 					}
 				}
@@ -96,5 +98,48 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 				}
 			})
 		}
+	}
+}
+
+// Reproduce the vector reduction with eight independent scalar sums.
+// Decode with the portable unpacker so the reference shares no SIMD code.
+func checkQ50Short(t *testing.T, got, x []float32, raw []byte, m, n, k int) {
+	t.Helper()
+	row := make([]float32, k)
+	for col := range n {
+		dequantQ5Into(row, raw[col*(k/blockElems)*q50BlockSize:], false)
+		for r := range m {
+			var lanes [8]float32
+			var exact float64
+			for i, w := range row {
+				a := float64(x[r*k+i])
+				lanes[i%8] = float32(math.FMA(a, float64(w), float64(lanes[i%8])))
+				exact += a * float64(w)
+			}
+			for j := range 4 {
+				lanes[j] += lanes[j+4]
+			}
+			want := (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+			v := got[r*n+col]
+			if v != want || !(math.Abs(float64(v)-exact) <= 2e-5*max(1, math.Abs(exact))) {
+				t.Fatalf("row %d col %d got %g want %g exact %g", r, col, v, want, exact)
+			}
+		}
+	}
+}
+
+func BenchmarkQ50ShortF32(b *testing.B) {
+	const n, k = 1024, 3136
+	raw := q50TestData(n * k / blockElems)
+	for _, m := range []int{2, 3, 4, 5, 8} {
+		b.Run(fmt.Sprintf("rows=%d", m), func(b *testing.B) {
+			x := tensor.WrapFloat32(tensor.Shape{m, k}, benchF32(m*k))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := QMatMulF32(x, raw, Q5_0, n, k); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
