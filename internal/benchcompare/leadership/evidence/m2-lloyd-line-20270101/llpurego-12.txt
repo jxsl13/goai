@@ -1,0 +1,108 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair-12         	     423	    332071 ns/op	  135385 B/op	      58 allocs/op
+BenchmarkLloydLine/three-12        	      93	   1825168 ns/op	  339928 B/op	     158 allocs/op
+BenchmarkLloydLine/converged-12    	       9	  14156509 ns/op	  202492 B/op	     255 allocs/op
+BenchmarkLloydLine/quantize-12     	       3	  41673389 ns/op	 4434456 B/op	     891 allocs/op
+BenchmarkLloydLine/few-12          	     231	    618552 ns/op	  197280 B/op	      16 allocs/op
+BenchmarkLloydLine/bins-12         	      21	   6285498 ns/op	  199550 B/op	     127 allocs/op
+BenchmarkLloydLine/many-12         	       8	  15188677 ns/op	  399490 B/op	     175 allocs/op
+BenchmarkLloydLine/palette-12      	       2	  75357104 ns/op	17142888 B/op	     562 allocs/op
+BenchmarkLloydLine/low-12          	      92	   1564068 ns/op	   27064 B/op	      43 allocs/op
+BenchmarkLloydLine/partial-12      	     218	    655245 ns/op	  199178 B/op	      48 allocs/op
+BenchmarkLloydLine/oneStep-12      	     897	    157222 ns/op	  199114 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail-12  	      14	   9304310 ns/op	  200697 B/op	     143 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair-12         	    1183	    118722 ns/op	   65604 B/op	       5 allocs/op
+BenchmarkLloydLine/three-12        	     282	    505305 ns/op	  196856 B/op	       9 allocs/op
+BenchmarkLloydLine/converged-12    	      75	   1836459 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/quantize-12     	     238	    598423 ns/op	  108672 B/op	     134 allocs/op
+BenchmarkLloydLine/few-12          	     487	    291037 ns/op	  197016 B/op	      11 allocs/op
+BenchmarkLloydLine/bins-12         	     147	    972877 ns/op	  197888 B/op	      22 allocs/op
+BenchmarkLloydLine/many-12         	      70	   1983939 ns/op	  398592 B/op	      70 allocs/op
+BenchmarkLloydLine/palette-12      	      91	   1531739 ns/op	  403585 B/op	     134 allocs/op
+BenchmarkLloydLine/low-12          	    1180	    118025 ns/op	   27264 B/op	      38 allocs/op
+BenchmarkLloydLine/partial-12      	     582	    245343 ns/op	  199305 B/op	      38 allocs/op
+BenchmarkLloydLine/oneStep-12      	     936	    154610 ns/op	  199122 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail-12  	     145	    984486 ns/op	  199296 B/op	      38 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair-12         	    1200	    117537 ns/op	   65600 B/op	       5 allocs/op
+BenchmarkLloydLine/three-12        	     282	    505061 ns/op	  196875 B/op	       9 allocs/op
+BenchmarkLloydLine/converged-12    	      76	   1835380 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/quantize-12     	     240	    594318 ns/op	  108672 B/op	     134 allocs/op
+BenchmarkLloydLine/few-12          	     487	    292122 ns/op	  197016 B/op	      11 allocs/op
+BenchmarkLloydLine/bins-12         	     147	    970591 ns/op	  197888 B/op	      22 allocs/op
+BenchmarkLloydLine/many-12         	      70	   1979115 ns/op	  398593 B/op	      70 allocs/op
+BenchmarkLloydLine/palette-12      	      86	   1529198 ns/op	  403584 B/op	     134 allocs/op
+BenchmarkLloydLine/low-12          	    1222	    117372 ns/op	   27264 B/op	      38 allocs/op
+BenchmarkLloydLine/partial-12      	     579	    243394 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/oneStep-12      	     902	    156766 ns/op	  199122 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail-12  	     145	    983256 ns/op	  199296 B/op	      38 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair-12         	     423	    330316 ns/op	  135398 B/op	      58 allocs/op
+BenchmarkLloydLine/three-12        	      74	   1840409 ns/op	  339922 B/op	     158 allocs/op
+BenchmarkLloydLine/converged-12    	       9	  14151722 ns/op	  202503 B/op	     255 allocs/op
+BenchmarkLloydLine/quantize-12     	       3	  41681028 ns/op	 4433986 B/op	     892 allocs/op
+BenchmarkLloydLine/few-12          	     232	    617568 ns/op	  197280 B/op	      16 allocs/op
+BenchmarkLloydLine/bins-12         	      22	   6273966 ns/op	  199544 B/op	     127 allocs/op
+BenchmarkLloydLine/many-12         	       8	  15164995 ns/op	  400832 B/op	     176 allocs/op
+BenchmarkLloydLine/palette-12      	       2	  74527688 ns/op	17137916 B/op	     555 allocs/op
+BenchmarkLloydLine/low-12          	      92	   1564511 ns/op	   27064 B/op	      43 allocs/op
+BenchmarkLloydLine/partial-12      	     219	    653615 ns/op	  199180 B/op	      48 allocs/op
+BenchmarkLloydLine/oneStep-12      	     897	    156779 ns/op	  199116 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail-12  	      14	   9330182 ns/op	  200697 B/op	     143 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair-12         	     424	    330492 ns/op	  135398 B/op	      58 allocs/op
+BenchmarkLloydLine/three-12        	      76	   1837775 ns/op	  339925 B/op	     158 allocs/op
+BenchmarkLloydLine/converged-12    	       9	  14144667 ns/op	  202488 B/op	     255 allocs/op
+BenchmarkLloydLine/quantize-12     	       3	  41432139 ns/op	 4433632 B/op	     891 allocs/op
+BenchmarkLloydLine/few-12          	     232	    615721 ns/op	  197281 B/op	      16 allocs/op
+BenchmarkLloydLine/bins-12         	      21	   6306187 ns/op	  199552 B/op	     127 allocs/op
+BenchmarkLloydLine/many-12         	       8	  15233792 ns/op	  400155 B/op	     175 allocs/op
+BenchmarkLloydLine/palette-12      	       2	  74638062 ns/op	17138792 B/op	     560 allocs/op
+BenchmarkLloydLine/low-12          	      92	   1563915 ns/op	   27064 B/op	      43 allocs/op
+BenchmarkLloydLine/partial-12      	     216	    659039 ns/op	  199179 B/op	      48 allocs/op
+BenchmarkLloydLine/oneStep-12      	     926	    156356 ns/op	  199116 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail-12  	      14	   9289607 ns/op	  200698 B/op	     143 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair-12         	    1189	    117674 ns/op	   65600 B/op	       5 allocs/op
+BenchmarkLloydLine/three-12        	     284	    509000 ns/op	  196875 B/op	       9 allocs/op
+BenchmarkLloydLine/converged-12    	      78	   1829818 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/quantize-12     	     238	    597003 ns/op	  108694 B/op	     134 allocs/op
+BenchmarkLloydLine/few-12          	     482	    293712 ns/op	  197016 B/op	      11 allocs/op
+BenchmarkLloydLine/bins-12         	     147	    969433 ns/op	  197888 B/op	      22 allocs/op
+BenchmarkLloydLine/many-12         	      69	   1993863 ns/op	  398592 B/op	      70 allocs/op
+BenchmarkLloydLine/palette-12      	      92	   1526445 ns/op	  403584 B/op	     134 allocs/op
+BenchmarkLloydLine/low-12          	    1172	    117309 ns/op	   27264 B/op	      38 allocs/op
+BenchmarkLloydLine/partial-12      	     572	    247145 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/oneStep-12      	     903	    155536 ns/op	  199122 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail-12  	     144	    989758 ns/op	  199296 B/op	      38 allocs/op
+PASS

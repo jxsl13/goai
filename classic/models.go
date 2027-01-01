@@ -567,6 +567,9 @@ func KMeans(x [][]float64, init [][]float64, maxIter int) (centers [][]float64, 
 		}
 		return centers, labels, nil
 	}
+	if d == 1 && n >= 256 && (k == 2 || k > lloydLimit || maxIter >= 3) && lloydLine(x, centers, labels, maxIter) {
+		return centers, labels, nil
+	}
 	if p := newBinaryLloyd(x, centers); p != nil {
 		lloydRun(nil, centers, labels[:len(p.rows)], d, maxIter, p)
 		// Each representative precedes or equals its original row.

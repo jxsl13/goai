@@ -29,14 +29,16 @@ def measure(x, init, steps, algorithm, rounds, weights=None, inverse=None):
 
 
 def compare(args, directory):
+    suite = "LloydLine" if args.line else "LloydWorkload"
+    export = "LloydLine" if args.line else "Lloyd"
     env = dict(os.environ, GOAI_LLOYD_DIR=str(directory), GOMAXPROCS=str(args.workers))
-    subprocess.run([args.binary, "-test.run=^TestExportLloyd$"],
+    subprocess.run([args.binary, f"-test.run=^TestExport{export}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkLloydWorkload$",
+        [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{suite}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkLloydWorkload/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^Benchmark{suite}/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, ns in re.findall(pattern, raw, re.M):
         times.setdefault(case, []).append(float(ns))
 
@@ -85,6 +87,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--line", action="store_true", help="compare single-feature fits")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))
