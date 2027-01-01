@@ -106,43 +106,19 @@ func (l *LAMB) Step(grad GradFn) error {
 		u := growF64(l.uScr, n) // per-layer update direction m̂/(√v̂+ε) + λθ
 		l.uScr = u
 		var wNorm2, uNorm2 float64
-		// Typed fast paths (contiguous f64/f32 pairs): flat loops, moments and the
-		// update arithmetic in float64 exactly as the generic path computes them.
 		pf64, gf64 := flatF64(p), flatF64(g)
 		pf32, gf32 := flatF32(p), flatF32(g)
 		switch {
 		case pf64 != nil && gf64 != nil:
-			// Pass 1 writes only per-index state (m[i]/v[i]/u[i]) → parStep is bit-identical to serial
-			// (like the Adam/SGD/Lion #923-925 parallelization); the Σθ²/Σu² reductions move to parSumSq.
-			parStep(n, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					gv := gf64[i]
-					//perfscan:ignore PS3084 optimizer moment-update, bandwidth-bound streaming in typed fastpath
-					m[i] = l.Beta1*m[i] + (1-l.Beta1)*gv
-					//perfscan:ignore PS3084 v-update streaming, memory-bound; SIMD Adam-class benched slower
-					v[i] = l.Beta2*v[i] + (1-l.Beta2)*gv*gv
-					mh := m[i] * ic1
-					vh := v[i] * ic2
-					u[i] = mh/(math.Sqrt(vh)+l.Eps) + l.WeightDecay*pf64[i]
-				}
-			})
-			wNorm2 = parSumSqF64(pf64, 0) // Σθ² over the pre-update params; reassociated (tol ~1 ULP, cf. ClipGradNorm)
-			uNorm2 = parSumSqF64(u, 0)
+			wNorm2, uNorm2 = lambDense(l, pf64, gf64, m, v, u, ic1, ic2)
 		case pf32 != nil && gf32 != nil:
-			parStep(n, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					gv := float64(gf32[i])
-					//perfscan:ignore PS3084 F32 fastpath moment update, bandwidth-bound streaming
-					m[i] = l.Beta1*m[i] + (1-l.Beta1)*gv
-					//perfscan:ignore PS3084 F32 v-update, memory-bound; no compute-bound win
-					v[i] = l.Beta2*v[i] + (1-l.Beta2)*gv*gv
-					mh := m[i] * ic1
-					vh := v[i] * ic2
-					u[i] = mh/(math.Sqrt(vh)+l.Eps) + l.WeightDecay*float64(pf32[i])
-				}
-			})
-			wNorm2 = parSumSqF32(pf32, 0)
-			uNorm2 = parSumSqF64(u, 0)
+			wNorm2, uNorm2 = lambDense(l, pf32, gf32, m, v, u, ic1, ic2)
+		case p.IsContiguous() && (g.IsContiguous() || g.Ndim() == 2):
+			if p.Dtype() == tensor.F64 || g.Dtype() == tensor.F64 {
+				wNorm2, uNorm2 = lambMixed[float64](l, p, g, m, v, u, ic1, ic2)
+			} else {
+				wNorm2, uNorm2 = lambMixed[float32](l, p, g, m, v, u, ic1, ic2)
+			}
 		default:
 			// Generic fallback: any dtype/layout via the widening accessors.
 			for i := range n {
@@ -167,16 +143,28 @@ func (l *LAMB) Step(grad GradFn) error {
 		}
 		step := l.LR * trust
 		switch {
-		case pf64 != nil && gf64 != nil:
+		case pf64 != nil:
 			parStep(n, func(lo, hi int) {
 				for i := lo; i < hi; i++ {
 					pf64[i] = pf64[i] - step*u[i]
 				}
 			})
-		case pf32 != nil && gf32 != nil:
+		case pf32 != nil:
 			parStep(n, func(lo, hi int) {
 				for i := lo; i < hi; i++ {
 					pf32[i] = float32(float64(pf32[i]) - step*u[i])
+				}
+			})
+		case p.Dtype().IsFloat16() && p.IsContiguous():
+			parStep(n, func(lo, hi int) {
+				var buf [stepTile]float32
+				for start := lo; start < hi; start += stepTile {
+					end := min(start+stepTile, hi)
+					weights := loadStepTile(p, start, end, buf[:end-start])
+					for j, val := range weights {
+						weights[j] = float32(float64(val) - step*u[start+j])
+					}
+					storeStepTile(p, start, end, weights)
 				}
 			})
 		default:

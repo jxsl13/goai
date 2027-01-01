@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkLAMBPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"lamb"})
+}
+
 func BenchmarkProdigyPrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"prodigy"})
 }
@@ -74,6 +78,8 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "lamb":
+					opt = nn.NewLAMB(params, lr, nn.WithLAMBWeightDecay(.01))
 				case "prodigy":
 					// Use a large enough initial distance to move half weights on the first step.
 					opt = nn.NewProdigy(params, nn.WithProdigyD0(lr), nn.WithProdigyWeightDecay(.01))
