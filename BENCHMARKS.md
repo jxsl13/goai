@@ -1204,6 +1204,14 @@ versus 18.09 ms for XGBoost, both with held-out R² of 0.6508. The
 sparse classifier scored 63.48% versus 65.04% for XGBoost.
 [Discrete boosting fit times, quality and memory](internal/benchcompare/leadership/evidence/m2-discrete-gbm-20270101/README.md).
 
+With exact splitting, the one-worker 2048×512 binary regression fit
+fell from 185.04 to 19.78 ms on M2 Pro. At twelve workers, continuous
+regression fell from 24.16 to 17.61 ms. In a separate twelve-worker
+comparison on the binary fixture, GoAI took 9.39 ms versus 97.06 ms
+for exact XGBoost and 33.77 ms for XGBoost histogram. All three scored
+0.6508 held-out R² to four decimals.
+[Exact boosting performance, control algorithms and quality](internal/benchcompare/leadership/evidence/m2-exact-gbm-20270101/README.md).
+
 On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
 full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
 matrices. GoAI led by 2.20–6.24× on the three wide matrices.

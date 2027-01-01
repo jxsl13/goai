@@ -1,4 +1,4 @@
-"""Time histogram boosting fits on shared discrete and continuous features."""
+"""Time exact or histogram boosting fits on shared discrete and continuous features."""
 import argparse
 import csv
 import os
@@ -21,6 +21,11 @@ import xgboost
 def build(lib, classification, workers):
     suffix = "Classifier" if classification else "Regressor"
     params = dict(max_depth=3, learning_rate=0.1, random_state=17)
+    if lib == "sklearn_exact":
+        return getattr(ensemble, "GradientBoosting" + suffix)(**params, n_estimators=24)
+    if lib == "xgboost_exact":
+        return getattr(xgboost, "XGB" + suffix)(
+            **params, n_estimators=24, n_jobs=workers, tree_method="exact")
     if lib == "sklearn":
         return getattr(ensemble, "HistGradientBoosting" + suffix)(
             **params, max_iter=24, max_bins=255, min_samples_leaf=1, early_stopping=False)
@@ -33,20 +38,25 @@ def build(lib, classification, workers):
 
 def compare(args, directory):
     env = dict(os.environ, GOAI_DISCRETE_GBM=str(directory), GOMAXPROCS=str(args.workers))
+    env["GOAI_GBM_EXACT"] = "1" if args.exact else "0"
+    bench = "BenchmarkExactGBM" if args.exact else "BenchmarkDiscreteGBM"
     subprocess.run([args.binary, "-test.run=^TestExportDiscreteGBM$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkDiscreteGBM$",
+        [args.binary, "-test.run=^$", f"-test.bench=^{bench}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkDiscreteGBM/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^{bench}/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
+    libs = ["sklearn", "lightgbm", "xgboost"]
+    if args.exact:
+        libs.extend(["sklearn_exact", "xgboost_exact"])
+    fields = [f"{lib}_{field}" for lib in libs for field in ("ns", "score")]
     writer.writerow(["case", "operation", "n", "d", "workers", "go_ns", "go_score",
-                     "sklearn_ns", "sklearn_score", "lightgbm_ns", "lightgbm_score",
-                     "xgboost_ns", "xgboost_score", "tree_loss_sha256"])
+                     *fields, "tree_loss_sha256"])
     paths = sorted(directory.glob("*.bin"))
     if not paths or 2*len(paths) != len(times):
         raise ValueError("incomplete exports")
@@ -69,7 +79,7 @@ def compare(args, directory):
                     raise ValueError("incomplete timings")
                 result = [path.stem, op, n, d, args.workers, median(samples),
                           score(target[n:], pred >= .5 if cls else pred)]
-                for lib in ("sklearn", "lightgbm", "xgboost"):
+                for lib in libs:
                     runs = []
                     for _ in range(args.rounds+1):
                         start = perf_counter_ns()
@@ -86,6 +96,8 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--exact", action="store_true",
+                        help="run exact GoAI boosting and include exact reference fits")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))
