@@ -1,0 +1,108 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair         	     760	    187237 ns/op	   98808 B/op	      14 allocs/op
+BenchmarkLloydLine/three        	     163	    871611 ns/op	  197184 B/op	      15 allocs/op
+BenchmarkLloydLine/converged    	       9	  14219597 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/quantize     	       3	  44413944 ns/op	 4406162 B/op	     678 allocs/op
+BenchmarkLloydLine/few          	     259	    580656 ns/op	  197344 B/op	      17 allocs/op
+BenchmarkLloydLine/bins         	      26	   5193671 ns/op	  198072 B/op	      28 allocs/op
+BenchmarkLloydLine/many         	       6	  23914847 ns/op	  398392 B/op	      76 allocs/op
+BenchmarkLloydLine/palette      	       2	 102106604 ns/op	17126796 B/op	     449 allocs/op
+BenchmarkLloydLine/low          	     146	    980539 ns/op	   27320 B/op	      44 allocs/op
+BenchmarkLloydLine/partial      	     186	    778451 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/oneStep      	     810	    177678 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail  	      14	   9289420 ns/op	  199352 B/op	      44 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair         	    1171	    122596 ns/op	   65600 B/op	       5 allocs/op
+BenchmarkLloydLine/three        	     270	    530737 ns/op	  196856 B/op	       9 allocs/op
+BenchmarkLloydLine/converged    	      75	   1877332 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/quantize     	     234	    607043 ns/op	  108672 B/op	     134 allocs/op
+BenchmarkLloydLine/few          	     472	    303103 ns/op	  197016 B/op	      11 allocs/op
+BenchmarkLloydLine/bins         	     146	    978534 ns/op	  197888 B/op	      22 allocs/op
+BenchmarkLloydLine/many         	      70	   2015029 ns/op	  398592 B/op	      70 allocs/op
+BenchmarkLloydLine/palette      	      92	   1568847 ns/op	  403584 B/op	     134 allocs/op
+BenchmarkLloydLine/low          	    1144	    120107 ns/op	   27264 B/op	      38 allocs/op
+BenchmarkLloydLine/partial      	     544	    262872 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/oneStep      	     813	    177146 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail  	     141	   1006759 ns/op	  199296 B/op	      38 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair         	    1168	    121562 ns/op	   65600 B/op	       5 allocs/op
+BenchmarkLloydLine/three        	     274	    521929 ns/op	  196856 B/op	       9 allocs/op
+BenchmarkLloydLine/converged    	      75	   1858362 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/quantize     	     238	    598914 ns/op	  108672 B/op	     134 allocs/op
+BenchmarkLloydLine/few          	     471	    309600 ns/op	  197016 B/op	      11 allocs/op
+BenchmarkLloydLine/bins         	     140	   1016904 ns/op	  197888 B/op	      22 allocs/op
+BenchmarkLloydLine/many         	      69	   2052582 ns/op	  398592 B/op	      70 allocs/op
+BenchmarkLloydLine/palette      	      91	   1582718 ns/op	  403584 B/op	     134 allocs/op
+BenchmarkLloydLine/low          	    1062	    128189 ns/op	   27264 B/op	      38 allocs/op
+BenchmarkLloydLine/partial      	     537	    266295 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/oneStep      	     802	    180139 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail  	     140	   1022315 ns/op	  199296 B/op	      38 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair         	     739	    191366 ns/op	   98808 B/op	      14 allocs/op
+BenchmarkLloydLine/three        	     164	    871898 ns/op	  197184 B/op	      15 allocs/op
+BenchmarkLloydLine/converged    	       9	  14460810 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/quantize     	       3	  45001167 ns/op	 4406114 B/op	     677 allocs/op
+BenchmarkLloydLine/few          	     259	    550887 ns/op	  197344 B/op	      17 allocs/op
+BenchmarkLloydLine/bins         	      27	   5234637 ns/op	  198072 B/op	      28 allocs/op
+BenchmarkLloydLine/many         	       5	  24273133 ns/op	  398393 B/op	      76 allocs/op
+BenchmarkLloydLine/palette      	       2	 103391812 ns/op	17126820 B/op	     449 allocs/op
+BenchmarkLloydLine/low          	     146	    980213 ns/op	   27320 B/op	      44 allocs/op
+BenchmarkLloydLine/partial      	     183	    782570 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/oneStep      	     804	    178423 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail  	      14	   9295509 ns/op	  199352 B/op	      44 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair         	     758	    187082 ns/op	   98808 B/op	      14 allocs/op
+BenchmarkLloydLine/three        	     166	    858827 ns/op	  197184 B/op	      15 allocs/op
+BenchmarkLloydLine/converged    	       9	  14202708 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/quantize     	       3	  44230764 ns/op	 4406114 B/op	     677 allocs/op
+BenchmarkLloydLine/few          	     265	    540419 ns/op	  197344 B/op	      17 allocs/op
+BenchmarkLloydLine/bins         	      27	   5151883 ns/op	  198072 B/op	      28 allocs/op
+BenchmarkLloydLine/many         	       6	  23950861 ns/op	  398392 B/op	      76 allocs/op
+BenchmarkLloydLine/palette      	       2	 102152750 ns/op	17126820 B/op	     449 allocs/op
+BenchmarkLloydLine/low          	     146	    978351 ns/op	   27320 B/op	      44 allocs/op
+BenchmarkLloydLine/partial      	     186	    770088 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/oneStep      	     820	    176465 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail  	      14	   9292265 ns/op	  199352 B/op	      44 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydLine/pair         	    1134	    124145 ns/op	   65600 B/op	       5 allocs/op
+BenchmarkLloydLine/three        	     274	    520252 ns/op	  196856 B/op	       9 allocs/op
+BenchmarkLloydLine/converged    	      76	   1847697 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/quantize     	     238	    599816 ns/op	  108672 B/op	     134 allocs/op
+BenchmarkLloydLine/few          	     469	    304643 ns/op	  197016 B/op	      11 allocs/op
+BenchmarkLloydLine/bins         	     146	    976513 ns/op	  197888 B/op	      22 allocs/op
+BenchmarkLloydLine/many         	      72	   2011973 ns/op	  398592 B/op	      70 allocs/op
+BenchmarkLloydLine/palette      	      92	   1556967 ns/op	  403584 B/op	     134 allocs/op
+BenchmarkLloydLine/low          	    1096	    121416 ns/op	   27264 B/op	      38 allocs/op
+BenchmarkLloydLine/partial      	     549	    261041 ns/op	  199296 B/op	      38 allocs/op
+BenchmarkLloydLine/oneStep      	     812	    177425 ns/op	  199352 B/op	      44 allocs/op
+BenchmarkLloydLine/orderedTail  	     142	   1005323 ns/op	  199296 B/op	      38 allocs/op
+PASS

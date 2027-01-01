@@ -1,10 +1,12 @@
 package classic
 
 import (
+	"cmp"
 	"encoding/binary"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -31,6 +33,21 @@ var lloydCases = []lloydCase{
 	{"repeatBits", 8192, 256, 16, 30, 0},
 	{"wideBits", 2048, 1024, 32, 30, 0},
 	{"denseBits", 2048, 256, 8, 30, 0},
+}
+
+var lineLloydCases = []lloydCase{
+	{"pair", 4096, 1, 2, 100, .5},
+	{"three", 8192, 1, 3, 100, .5},
+	{"converged", 8192, 1, 32, 1000, 1},
+	{"quantize", 4096, 1, 128, 1000, 1},
+	{"few", 8192, 1, 5, 100, .5},
+	{"bins", 8192, 1, 16, 100, 1},
+	{"many", 16384, 1, 64, 100, 1},
+	{"palette", 16384, 1, 128, 50, 1},
+	{"low", 1024, 1, 32, 100, .25},
+	{"partial", 8192, 1, 32, 5, 1},
+	{"oneStep", 8192, 1, 32, 1, 1},
+	{"orderedTail", 8192, 1, 32, 100, 1},
 }
 
 func (tc lloydCase) data() ([][]float64, [][]float64) {
@@ -74,10 +91,15 @@ func (tc lloydCase) data() ([][]float64, [][]float64) {
 			row[j] = centers[i%tc.k][j] + rng.NormFloat64()
 		}
 	}
+	if tc.name == "orderedTail" {
+		slices.SortFunc(x[tc.k:], func(a, b []float64) int { return cmp.Compare(a[0], b[0]) })
+	}
 	return x, x[:tc.k]
 }
-func BenchmarkLloydWorkload(b *testing.B) {
-	for _, tc := range lloydCases {
+func BenchmarkLloydWorkload(b *testing.B) { benchmarkLloydCases(b, lloydCases) }
+func BenchmarkLloydLine(b *testing.B)     { benchmarkLloydCases(b, lineLloydCases) }
+func benchmarkLloydCases(b *testing.B, cases []lloydCase) {
+	for _, tc := range cases {
 		x, init := tc.data()
 		b.Run(tc.name, func(b *testing.B) {
 			for b.Loop() {
@@ -89,12 +111,14 @@ func BenchmarkLloydWorkload(b *testing.B) {
 	}
 }
 
-func TestExportLloyd(t *testing.T) {
+func TestExportLloyd(t *testing.T)     { exportLloydCases(t, lloydCases) }
+func TestExportLloydLine(t *testing.T) { exportLloydCases(t, lineLloydCases) }
+func exportLloydCases(t *testing.T, cases []lloydCase) {
 	dir := os.Getenv("GOAI_LLOYD_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_LLOYD_DIR to export")
 	}
-	for _, tc := range lloydCases {
+	for _, tc := range cases {
 		x, init := tc.data()
 		centers, labels, err := KMeans(x, init, tc.steps)
 		if err != nil {
