@@ -21,6 +21,12 @@ var widePCACases = []struct {
 	{"weak", 32, 1024, 12, true},
 	{"all", 64, 512, 64, false},
 	{"null", 33, 513, 50, true},
+	{"opposite", 129, 256, 16, false},
+	{"sensors", 1024, 192, 12, false},
+	{"padded", 512, 256, 24, false},
+	{"fullBasis", 96, 128, 128, false},
+	{"distinct", 512, 128, 20, false},
+	{"late", 256, 128, 10, false},
 }
 
 func widePCAData(n, d int, weak bool) [][]float64 {
@@ -35,9 +41,43 @@ func widePCAData(n, d int, weak bool) [][]float64 {
 	return x
 }
 
+func pcaFeatureData(name string, n, d int, weak bool) [][]float64 {
+	x := widePCAData(n, d, weak)
+	for _, row := range x {
+		switch name {
+		case "opposite", "fullBasis":
+			for j := 23; j < d; j++ {
+				row[j] = row[j%23]
+				if j%2 == 0 {
+					row[j] = -row[j]
+				}
+			}
+		case "sensors":
+			for j := 32; j < d; j++ {
+				row[j] = row[j%32]
+			}
+		case "padded":
+			for j := range row {
+				if j%8 != 0 {
+					row[j] = float64(j % 3)
+				}
+			}
+		case "late":
+			for j := 16; j < d; j++ {
+				row[j] = row[j%16]
+			}
+		}
+	}
+	if name == "late" {
+		x[n-2][d-1] += 1
+		x[n-3][d-1] -= 1
+	}
+	return x
+}
+
 func BenchmarkPCAWide(b *testing.B) {
 	for _, tc := range widePCACases {
-		x := widePCAData(tc.n, tc.d, tc.weak)
+		x := pcaFeatureData(tc.name, tc.n, tc.d, tc.weak)
 		b.Run(fmt.Sprintf("%s/n%d_d%d_k%d", tc.name, tc.n, tc.d, tc.k), func(b *testing.B) {
 			for b.Loop() {
 				var p PCA
@@ -55,7 +95,7 @@ func TestExportPCAWide(t *testing.T) {
 		t.Skip("set GOAI_PCA_WIDE_DIR to export")
 	}
 	for _, tc := range widePCACases {
-		x := widePCAData(tc.n, tc.d, tc.weak)
+		x := pcaFeatureData(tc.name, tc.n, tc.d, tc.weak)
 		var p PCA
 		if err := p.Fit(x, tc.k); err != nil {
 			t.Fatal(err)

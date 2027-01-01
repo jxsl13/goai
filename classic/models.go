@@ -692,6 +692,9 @@ func (p *PCA) Fit(x [][]float64, ncomp int) error {
 	if !ok {
 		return fmt.Errorf("classic: cpu backend unavailable")
 	}
+	if d >= 32 && n >= 16 && p.fitRepeated(x, ncomp) {
+		return nil
+	}
 	if data, stride := tryDenseGram(x, p.Mean, nil); data != nil {
 		cov := make([][]float64, d)
 		for i := range cov {
