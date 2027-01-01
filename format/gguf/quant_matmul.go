@@ -6,8 +6,10 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/internal/half"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -154,6 +156,10 @@ var q8FusedDecodeM1 func(row []float32, weight []byte, n, k, rowBytes int, outf 
 // 1<<17 and above collapse to serial at about 604 ms.
 const qmatmulGrain = 1 << 15
 
+// Reserve the shared queue for one projection at a time. Concurrent
+// expert projections keep their static partition without waiting.
+var quantQueueBusy atomic.Bool
+
 func qmatmulParallelChunks(n, workPerRow int, body func(lo, hi int)) {
 	qmatmulParallelChunksAligned(n, workPerRow, 1, body)
 }
@@ -177,6 +183,25 @@ func qmatmulParallelChunksAligned(n, workPerRow, alignment int, body func(lo, hi
 	}
 	if nw <= 1 || n*workPerRow < 1<<17 {
 		body(0, n)
+		return
+	}
+	// Leave multiple aligned ranges for each worker so faster cores
+	// can take more output rows. Keep small projections on the static
+	// split to avoid repeating per-range setup.
+	if nw >= 4 && n*workPerRow >= 1<<20 && n/alignment >= 2*nw && quantQueueBusy.CompareAndSwap(false, true) {
+		defer quantQueueBusy.Store(false)
+		size := (n + 4*nw - 1) / (4 * nw)
+		size = (size + alignment - 1) / alignment * alignment
+		var next atomic.Int64
+		parallel.Rows(nw, func(int, int) {
+			for {
+				lo := int(next.Add(int64(size))) - size
+				if lo >= n {
+					return
+				}
+				body(lo, min(lo+size, n))
+			}
+		})
 		return
 	}
 	//perfscan:ignore PS3011 comment line in already-fused Q8_0 decode kernel; no loop
