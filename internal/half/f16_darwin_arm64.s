@@ -33,25 +33,20 @@ TEXT ·widenF16Blocks(SB), NOSPLIT, $0-24
 	VDUP R4, V20.S4
 	MOVD $0x80000000, R4
 	VDUP R4, V21.S4
-// Test 32 words together. For a normal binary16 value the unsigned
-// difference (magnitude - 0x0400) is at most 0x77ff.
-	MOVD $0x7fff, R4
-	VDUP R4, V22.H8
-	MOVD $0x400, R4
-	VDUP R4, V23.H8
-	MOVD $0x77ff, R4
+	// With default FPCR, FCVTL is exact for signed zeros, subnormals,
+	// normal values and infinities. Shift away the sign and replay only
+	// groups containing NaNs, whose payloads FCVTL could change.
+	MRS FPCR, R4
+	CBNZ R4, tail
+	MOVD $0xf800, R4
 loop:
 	CMP $4, R2
 	BLO tail
 	VLD1 (R1), [V24.H8, V25.H8, V26.H8, V27.H8]
-	VAND V22.B16, V24.B16, V0.B16
-	VSUB V23.H8, V0.H8, V0.H8
-	VAND V22.B16, V25.B16, V1.B16
-	VSUB V23.H8, V1.H8, V1.H8
-	VAND V22.B16, V26.B16, V2.B16
-	VSUB V23.H8, V2.H8, V2.H8
-	VAND V22.B16, V27.B16, V3.B16
-	VSUB V23.H8, V3.H8, V3.H8
+	VSHL $1, V24.H8, V0.H8
+	VSHL $1, V25.H8, V1.H8
+	VSHL $1, V26.H8, V2.H8
+	VSHL $1, V27.H8, V3.H8
 	VUMAX V1.H8, V0.H8, V0.H8
 	VUMAX V3.H8, V2.H8, V2.H8
 	VUMAX V2.H8, V0.H8, V0.H8

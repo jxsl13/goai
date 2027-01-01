@@ -15,6 +15,64 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## FP16 conversion on Apple M2 Pro, 2027-01-01
+
+Previously one zero or subnormal in a 32-value group forced the entire
+group through the integer widening routine. With default floating-point
+settings, Darwin ARM64 now widens all groups without NaNs in hardware.
+The integer routine preserves NaN payloads. Narrowing canonicalizes
+signed NaNs after conversion, operating on eight half words per vector.
+
+Single-worker median nanoseconds for reusable buffers. Each cell gives
+previous GoAI → new GoAI / PyTorch 2.12.1 `copy_`. Sparse inputs contain
+75% zeros. Tiny inputs use subnormal magnitudes and zeros. Special
+inputs include a NaN every 257 elements. Python dispatch is included
+and has a large effect on the 1,024-element timings. PyTorch conversion
+is a throughput control and can handle NaN payloads differently.
+
+| Operation | Input | 1,024 | 65,539 | 1,048,576 |
+|---|---|---:|---:|---:|
+| Widen | normal | 77.0 → 58.8 / 761.1 | 4829.5 → 3688.5 / 9243.9 | 75555.5 → 61084.5 / 139556.0 |
+| Widen | sparse | 276.5 → 59.2 / 774.6 | 17325.0 → 3563.0 / 9401.0 | 276874.0 → 60468.0 / 138533.2 |
+| Widen | tiny | 276.6 → 59.3 / 749.6 | 17320.5 → 3562.0 / 9500.6 | 277054.0 → 60534.0 / 139742.8 |
+| Widen | special | 100.8 → 85.1 / 750.0 | 6323.0 → 5298.0 / 9503.2 | 101052.5 → 84523.0 / 139132.2 |
+| Narrow | normal | 112.8 → 58.7 / 743.0 | 7095.5 → 3863.0 / 8491.5 | 113350.5 → 61664.0 / 127175.1 |
+| Narrow | sparse | 112.5 → 58.8 / 742.6 | 7098.5 → 3794.5 / 8672.5 | 113532.5 → 61210.0 / 125985.7 |
+| Narrow | tiny | 112.5 → 58.8 / 742.1 | 7099.0 → 3867.5 / 8671.5 | 113723.5 → 61670.0 / 126986.3 |
+| Narrow | special | 112.5 → 58.0 / 741.5 | 7102.5 → 3870.0 / 8672.6 | 113345.5 → 61621.5 / 128197.9 |
+
+The following table shows median milliseconds for a warmed optimizer
+step with 1024 × 1024 FP16 gradients. Torch runs the repository's FP64
+work-buffer controls with a cast back to weight precision each step.
+AdamW and momentum use fused optimizers. SGD and Lion use tensor
+operations. These timings exclude forward and backward passes.
+
+| Optimizer | Weight | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---:|---:|---:|---:|
+| AdamW | F32 | 1.248 → 1.229 | 1.512 | 0.332 → 0.323 | 0.656 |
+| AdamW | F16 | 1.457 → 1.391 | 1.500 | 0.376 → 0.354 | 0.633 |
+| SGD | F32 | 0.393 → 0.351 | 0.669 | 0.115 → 0.105 | 0.315 |
+| SGD | F16 | 0.297 → 0.303 | 0.665 | 0.182 → 0.144 | 0.315 |
+| Momentum | F32 | 0.459 → 0.409 | 1.195 | 0.251 → 0.240 | 0.522 |
+| Momentum | F16 | 0.665 → 0.562 | 1.184 | 0.297 → 0.275 | 0.503 |
+| Lion | F32 | 0.905 → 0.869 | 2.336 | 0.247 → 0.237 | 1.177 |
+| Lion | F16 | 1.119 → 1.028 | 2.341 | 0.298 → 0.276 | 1.210 |
+
+Sparse widening improved 4.58× at 1,048,576 values. Fifteen optimizer
+medians improved, by up to 1.26×. Single-worker FP16 SGD uses a separate
+direct path and took 1.8% longer. All eight final buffers matched prior
+GoAI byte for byte and matched the FP64 Torch control after 13 updates.
+
+Use Go 1.27.5 to build `d034dda85` with the added
+`internal/half/convert_bench_test.go`, then build this revision.
+For each revision, run `CGO_ENABLED=0 go test -c -o /tmp/half-after ./internal/half`
+and `CGO_ENABLED=0 go test -c -o /tmp/nn-after ./nn`, substituting
+`before` in the output paths for the baseline. From the repository root run
+`python3 internal/benchcompare/half_convert_compare.py /tmp/half-before /tmp/half-after /tmp/nn-before /tmp/nn-after`.
+The [raw timings](../internal/benchcompare/leadership/evidence/m2-half-convert-20270101/timings.csv)
+cover eight alternating rounds, 50 ms Go conversion benchmarks and
+12 optimizer steps per trial after one warmup step.
+
 ## ARM64 Grokfast on Apple M2 Pro, 2027-01-01
 
 For one worker, the filter loop and FP16 conversions accounted for
