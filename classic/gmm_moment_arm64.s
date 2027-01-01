@@ -194,15 +194,17 @@ done:
 #define COV_ADD(out, data, coeff, lane) WORD $(0x4fc01000 | (coeff)<<16 | (data)<<5 | (out) | (lane)<<11)
 
 // Positive n and d, d a multiple of eight. Each tile loads and stores
-// its 32 accumulators once per batch of observations.
-TEXT ·gmmCov4x8(SB), NOSPLIT, $0-40
+// its 32 accumulators once per batch of observations. The destination
+// starts at row first. Both row bounds are multiples of four.
+TEXT ·gramCov4x8(SB), NOSPLIT, $0-56
 	MOVD dst+0(FP), R0
 	MOVD centered+8(FP), R1
 	MOVD weighted+16(FP), R2
 	MOVD n+24(FP), R3
 	MOVD d+32(FP), R4
 	LSL $3, R4, R5
-	MOVD ZR, R6
+	MOVD first+40(FP), R6
+	MOVD last+48(FP), R4
 covRows:
 	MOVD ZR, R7
 covCols:
