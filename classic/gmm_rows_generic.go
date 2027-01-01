@@ -159,3 +159,6 @@ func (m *GaussianMixture) fullQuad4(c int, a, b, u, v []float64, sc *gmmScratch)
 	}
 	return q0, q1, q2, q3
 }
+
+func (m *GaussianMixture) csrPanel(_ int, _, _ []float64, _ float64) *gmmScratch { return nil }
+func gmmPanelJoint(_, _ []float64, _ csrRow) bool                                { return false }

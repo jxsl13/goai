@@ -210,38 +210,21 @@ func (m *GaussianMixture) evaluateCSR(x CSR, logW []float64, out gmmOutputs) {
 		zero[c] = gmmZeroQuad(mu, m.invCov[c])
 	}
 	dlog := float64(m.nFeat) * 1.8378770664093453
+	panel := m.csrPanel(len(x.Values), zero, logW, dlog)
+	if panel != nil {
+		defer putGMMScratch(panel)
+	}
 	gmmParallelCSR(x, k, len(x.RowPtr)-1, func(lo, hi int) {
 		sc := getGMMScratch(k, 0)
 		defer putGMMScratch(sc)
 		for i := lo; i < hi; i++ {
 			q := x.row(i)
-			for c, mu := range m.Means {
-				iv := m.invCov[c]
-				var removed, added float64
-				for a, j := range q.cols {
-					u := mu[j]
-					delta := q.vals[a] - u
-					removed += u * u * iv[j]
-					added += delta * delta * iv[j]
-				}
-				quad := (zero[c] - removed) + added
-				// Large matching coordinates can erase small residuals. Replay
-				// the centered terms in feature order without materializing a row.
-				if !(quad >= zero[c]*1e-4) || math.IsInf(zero[c], 0) {
-					quad = 0
-					a := 0
-					for j, u := range mu {
-						delta := -u
-						if a < len(q.cols) && q.cols[a] == j {
-							delta += q.vals[a]
-							a++
-						}
-						quad += delta * delta * iv[j]
-					}
-				}
-				sc.lr[c] = logW[c] + (-0.5*(dlog+quad) - m.logDetHalf[c])
+			if panel == nil || !gmmPanelJoint(sc.lr, panel.tile, q) {
+				m.scalarJoint(sc.lr, q, zero, logW, dlog)
 			}
-			out.finish(i, sc.lr)
+			if !out.finishSeparated(i, sc.lr) {
+				out.finish(i, sc.lr)
+			}
 		}
 	})
 }
@@ -267,4 +250,73 @@ func gmmZeroQuad(mu, iv []float64) float64 {
 		a += mu[j] * mu[j] * iv[j]
 	}
 	return (a + b) + (c + d)
+}
+
+func (m *GaussianMixture) scalarJoint(dst []float64, q csrRow, zero, logW []float64, dlog float64) {
+	for c, mu := range m.Means {
+		iv := m.invCov[c]
+		var removed, added float64
+		for a, j := range q.cols {
+			u := mu[j]
+			delta := q.vals[a] - u
+			removed += u * u * iv[j]
+			added += delta * delta * iv[j]
+		}
+		quad := (zero[c] - removed) + added
+		// Large matching coordinates can erase small residuals. Replay
+		// the centered terms in feature order without materializing a row.
+		if !(quad >= zero[c]*1e-4) || math.IsInf(zero[c], 0) {
+			quad = 0
+			a := 0
+			for j, u := range mu {
+				delta := -u
+				if a < len(q.cols) && q.cols[a] == j {
+					delta += q.vals[a]
+					a++
+				}
+				quad += delta * delta * iv[j]
+			}
+		}
+		dst[c] = logW[c] + (-0.5*(dlog+quad) - m.logDetHalf[c])
+	}
+}
+
+// If every runner-up exponential rounds to zero, the log density is the
+// winning log joint and the probability vector is exactly one-hot.
+func (out gmmOutputs) finishSeparated(i int, lr []float64) bool {
+	if len(lr) < 4 || len(lr) > 8 {
+		return false
+	}
+	first, second := math.Inf(-1), math.Inf(-1)
+	winner := 0
+	for c, v := range lr {
+		if math.IsNaN(v) {
+			return false
+		}
+		if v > first {
+			second, first, winner = first, v, c
+		} else if v > second {
+			second = v
+		}
+	}
+	if !(second-first < -746) || math.IsInf(first, 1) {
+		return false
+	}
+	if out.scores != nil {
+		out.scores[i] = first
+	}
+	if out.labels != nil {
+		out.labels[i] = winner
+	}
+	var dst []float64
+	if out.probabilities != nil {
+		dst = out.probabilities[i*len(lr):][:len(lr)]
+	} else if out.rows != nil {
+		dst = out.rows[i]
+	}
+	if dst != nil {
+		clear(dst)
+		dst[winner] = 1
+	}
+	return true
 }

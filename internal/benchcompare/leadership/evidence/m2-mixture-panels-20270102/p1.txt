@@ -1,0 +1,72 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCSR/overlap/fit                       66           2717675 ns/op          234376 B/op         77 allocs/op
+BenchmarkMixtureCSR/overlap/eval                    1916             93704 ns/op             320 B/op          4 allocs/op
+BenchmarkMixtureCSR/tokens/fit                        90           1996523 ns/op         1024555 B/op         51 allocs/op
+BenchmarkMixtureCSR/tokens/eval                      668            268206 ns/op             400 B/op          4 allocs/op
+BenchmarkMixtureCSR/wide/fit                         303            579854 ns/op         1165731 B/op         47 allocs/op
+BenchmarkMixtureCSR/wide/eval                       3595             50699 ns/op             336 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCSR/overlap/fit                       68           2596641 ns/op          234386 B/op         77 allocs/op
+BenchmarkMixtureCSR/overlap/eval                    2146             83578 ns/op             320 B/op          4 allocs/op
+BenchmarkMixtureCSR/tokens/fit                        99           1833981 ns/op         1025968 B/op         51 allocs/op
+BenchmarkMixtureCSR/tokens/eval                     1240            147460 ns/op             400 B/op          4 allocs/op
+BenchmarkMixtureCSR/wide/fit                         318            563721 ns/op         1165731 B/op         47 allocs/op
+BenchmarkMixtureCSR/wide/eval                       4396             42180 ns/op             336 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCSR/overlap/fit                       67           2590187 ns/op          234386 B/op         77 allocs/op
+BenchmarkMixtureCSR/overlap/eval                    2150             83767 ns/op             320 B/op          4 allocs/op
+BenchmarkMixtureCSR/tokens/fit                        94           1837879 ns/op         1026041 B/op         51 allocs/op
+BenchmarkMixtureCSR/tokens/eval                     1242            146632 ns/op             400 B/op          4 allocs/op
+BenchmarkMixtureCSR/wide/fit                         319            562837 ns/op         1165731 B/op         47 allocs/op
+BenchmarkMixtureCSR/wide/eval                       4365             42231 ns/op             336 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCSR/overlap/fit                       66           2756936 ns/op          234376 B/op         77 allocs/op
+BenchmarkMixtureCSR/overlap/eval                    1916             92315 ns/op             320 B/op          4 allocs/op
+BenchmarkMixtureCSR/tokens/fit                        86           2165333 ns/op         1024555 B/op         51 allocs/op
+BenchmarkMixtureCSR/tokens/eval                      649            273886 ns/op             400 B/op          4 allocs/op
+BenchmarkMixtureCSR/wide/fit                         301            598852 ns/op         1165731 B/op         47 allocs/op
+BenchmarkMixtureCSR/wide/eval                       3498             51819 ns/op             336 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCSR/overlap/fit                       62           2802700 ns/op          234377 B/op         77 allocs/op
+BenchmarkMixtureCSR/overlap/eval                    1891             95333 ns/op             320 B/op          4 allocs/op
+BenchmarkMixtureCSR/tokens/fit                        87           2091744 ns/op         1024555 B/op         51 allocs/op
+BenchmarkMixtureCSR/tokens/eval                      654            272429 ns/op             400 B/op          4 allocs/op
+BenchmarkMixtureCSR/wide/fit                         292            605759 ns/op         1165731 B/op         47 allocs/op
+BenchmarkMixtureCSR/wide/eval                       3492             51800 ns/op             336 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkMixtureCSR/overlap/fit                       67           2632826 ns/op          234386 B/op         77 allocs/op
+BenchmarkMixtureCSR/overlap/eval                    2142             84185 ns/op             320 B/op          4 allocs/op
+BenchmarkMixtureCSR/tokens/fit                        96           1887394 ns/op         1026009 B/op         51 allocs/op
+BenchmarkMixtureCSR/tokens/eval                     1191            150074 ns/op             400 B/op          4 allocs/op
+BenchmarkMixtureCSR/wide/fit                         304            581617 ns/op         1165731 B/op         47 allocs/op
+BenchmarkMixtureCSR/wide/eval                       4322             42625 ns/op             336 B/op          4 allocs/op
+PASS
