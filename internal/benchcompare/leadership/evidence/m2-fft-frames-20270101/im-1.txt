@@ -1,0 +1,240 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkFrameFFT/tile/forward       506            281529 ns/op          404204 B/op          6 allocs/op
+BenchmarkFrameFFT/tile/inverse       470            306223 ns/op          393816 B/op          6 allocs/op
+BenchmarkFrameFFT/panorama/forward                  1285            109350 ns/op          156671 B/op          6 allocs/op
+BenchmarkFrameFFT/panorama/inverse                  1219            117442 ns/op          148024 B/op          6 allocs/op
+BenchmarkFrameFFT/mixed32/forward                    363            393861 ns/op          563567 B/op          6 allocs/op
+BenchmarkFrameFFT/mixed32/inverse                    336            427409 ns/op          557644 B/op          6 allocs/op
+BenchmarkFrameFFT/five/forward                       594            243166 ns/op          328346 B/op          6 allocs/op
+BenchmarkFrameFFT/five/inverse                       530            267583 ns/op          328259 B/op          6 allocs/op
+BenchmarkFrameFFT/portrait/forward                   145            983722 ns/op         1267228 B/op          6 allocs/op
+BenchmarkFrameFFT/portrait/inverse                   135           1060561 ns/op         1229389 B/op          6 allocs/op
+BenchmarkFrameFFT/fullhd/forward                      16           8525359 ns/op        25018537 B/op         12 allocs/op
+BenchmarkFrameFFT/fullhd/inverse                      15           9411186 ns/op        25004850 B/op         11 allocs/op
+BenchmarkImageFFT/patch/forward                      735            194883 ns/op          221718 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse                      675            212713 ns/op          205287 B/op          6 allocs/op
+BenchmarkImageFFT/small/forward                     1862             77963 ns/op          139865 B/op          6 allocs/op
+BenchmarkImageFFT/small/inverse                     1596             90445 ns/op          131635 B/op          6 allocs/op
+BenchmarkImageFFT/crop/forward                       350            408214 ns/op          615147 B/op          6 allocs/op
+BenchmarkImageFFT/crop/inverse                       319            450273 ns/op          606782 B/op          6 allocs/op
+BenchmarkImageFFT/photo/forward                      148            960175 ns/op         1238403 B/op          6 allocs/op
+BenchmarkImageFFT/photo/inverse                      138           1037794 ns/op         1229386 B/op          6 allocs/op
+BenchmarkImageFFT/square/forward                     169            846831 ns/op         1057975 B/op          6 allocs/op
+BenchmarkImageFFT/square/inverse                     162            885407 ns/op         1049160 B/op          6 allocs/op
+BenchmarkImageFFT/video/forward                       43           3208441 ns/op         3893406 B/op          7 allocs/op
+BenchmarkImageFFT/video/inverse                       39           3371295 ns/op         3687003 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/forward                      247            580025 ns/op         1090420 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/inverse                      255            561848 ns/op         1081920 B/op          6 allocs/op
+BenchmarkImageFFT/odd/forward                        518            275828 ns/op          492180 B/op          6 allocs/op
+BenchmarkImageFFT/odd/inverse                        518            281306 ns/op          492087 B/op          6 allocs/op
+BenchmarkImageFFT/prime/forward                      476            301621 ns/op          263332 B/op          6 allocs/op
+BenchmarkImageFFT/prime/inverse                      459            312803 ns/op          262628 B/op          6 allocs/op
+BenchmarkImageFFT/power/forward                      726            198316 ns/op          533136 B/op          6 allocs/op
+BenchmarkImageFFT/power/inverse                      634            226184 ns/op          524854 B/op          6 allocs/op
+BenchmarkImageFFT/rows/forward                      1192            116208 ns/op          418336 B/op          6 allocs/op
+BenchmarkImageFFT/rows/inverse                      1060            136363 ns/op          410082 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkFrameFFT/tile/forward       936            151483 ns/op          402077 B/op          8 allocs/op
+BenchmarkFrameFFT/tile/inverse       850            168495 ns/op          394327 B/op          8 allocs/op
+BenchmarkFrameFFT/panorama/forward                  2458             58179 ns/op          156291 B/op          8 allocs/op
+BenchmarkFrameFFT/panorama/inverse                  2370             61190 ns/op          148078 B/op          8 allocs/op
+BenchmarkFrameFFT/mixed32/forward                    638            226065 ns/op          557741 B/op          8 allocs/op
+BenchmarkFrameFFT/mixed32/inverse                    573            250881 ns/op          558673 B/op          8 allocs/op
+BenchmarkFrameFFT/five/forward                       984            158465 ns/op          328343 B/op          8 allocs/op
+BenchmarkFrameFFT/five/inverse                       864            164055 ns/op          328313 B/op          8 allocs/op
+BenchmarkFrameFFT/portrait/forward                   250            569884 ns/op         1237816 B/op          8 allocs/op
+BenchmarkFrameFFT/portrait/inverse                   238            602234 ns/op         1234643 B/op          8 allocs/op
+BenchmarkFrameFFT/fullhd/forward                      33           4205355 ns/op         8310155 B/op          9 allocs/op
+BenchmarkFrameFFT/fullhd/inverse                      28           4577385 ns/op         8595819 B/op          8 allocs/op
+BenchmarkImageFFT/patch/forward                      727            195401 ns/op          222439 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse                      678            212327 ns/op          205287 B/op          6 allocs/op
+BenchmarkImageFFT/small/forward                     1872             77934 ns/op          139866 B/op          6 allocs/op
+BenchmarkImageFFT/small/inverse                     1598             90359 ns/op          131635 B/op          6 allocs/op
+BenchmarkImageFFT/crop/forward                       346            412377 ns/op          621207 B/op          6 allocs/op
+BenchmarkImageFFT/crop/inverse                       318            450345 ns/op          606779 B/op          6 allocs/op
+BenchmarkImageFFT/photo/forward                      278            516275 ns/op         1237765 B/op          8 allocs/op
+BenchmarkImageFFT/photo/inverse                      259            554617 ns/op         1229425 B/op          8 allocs/op
+BenchmarkImageFFT/square/forward                     340            435079 ns/op         1057500 B/op          8 allocs/op
+BenchmarkImageFFT/square/inverse                     292            488657 ns/op         1049200 B/op          8 allocs/op
+BenchmarkImageFFT/video/forward                       80           1767762 ns/op         3695902 B/op          8 allocs/op
+BenchmarkImageFFT/video/inverse                       64           1932932 ns/op         3687040 B/op          8 allocs/op
+BenchmarkImageFFT/mixed/forward                      247            579852 ns/op         1090423 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/inverse                      253            564795 ns/op         1081921 B/op          6 allocs/op
+BenchmarkImageFFT/odd/forward                        512            276376 ns/op          492182 B/op          6 allocs/op
+BenchmarkImageFFT/odd/inverse                        512            280044 ns/op          492089 B/op          6 allocs/op
+BenchmarkImageFFT/prime/forward                      471            302276 ns/op          263340 B/op          6 allocs/op
+BenchmarkImageFFT/prime/inverse                      459            313347 ns/op          262629 B/op          6 allocs/op
+BenchmarkImageFFT/power/forward                      716            197822 ns/op          534615 B/op          6 allocs/op
+BenchmarkImageFFT/power/inverse                      627            227814 ns/op          524856 B/op          6 allocs/op
+BenchmarkImageFFT/rows/forward                      1197            116682 ns/op          418337 B/op          6 allocs/op
+BenchmarkImageFFT/rows/inverse                      1060            136860 ns/op          410083 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkFrameFFT/tile/forward       925            155394 ns/op          402077 B/op          8 allocs/op
+BenchmarkFrameFFT/tile/inverse       769            172185 ns/op          394376 B/op          8 allocs/op
+BenchmarkFrameFFT/panorama/forward                  2440             58533 ns/op          156291 B/op          8 allocs/op
+BenchmarkFrameFFT/panorama/inverse                  2342             62004 ns/op          148078 B/op          8 allocs/op
+BenchmarkFrameFFT/mixed32/forward                    634            226331 ns/op          557741 B/op          8 allocs/op
+BenchmarkFrameFFT/mixed32/inverse                    573            250393 ns/op          558683 B/op          8 allocs/op
+BenchmarkFrameFFT/five/forward                       981            147193 ns/op          328343 B/op          8 allocs/op
+BenchmarkFrameFFT/five/inverse                       930            155750 ns/op          328313 B/op          8 allocs/op
+BenchmarkFrameFFT/portrait/forward                   253            566939 ns/op         1237815 B/op          8 allocs/op
+BenchmarkFrameFFT/portrait/inverse                   238            600245 ns/op         1234643 B/op          8 allocs/op
+BenchmarkFrameFFT/fullhd/forward                      33           4213030 ns/op         8310155 B/op          9 allocs/op
+BenchmarkFrameFFT/fullhd/inverse                      28           4570656 ns/op         8595819 B/op          8 allocs/op
+BenchmarkImageFFT/patch/forward                      721            195624 ns/op          222445 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse                      676            212530 ns/op          205287 B/op          6 allocs/op
+BenchmarkImageFFT/small/forward                     1861             77914 ns/op          139866 B/op          6 allocs/op
+BenchmarkImageFFT/small/inverse                     1599             90341 ns/op          131635 B/op          6 allocs/op
+BenchmarkImageFFT/crop/forward                       348            410963 ns/op          621172 B/op          6 allocs/op
+BenchmarkImageFFT/crop/inverse                       320            449488 ns/op          606779 B/op          6 allocs/op
+BenchmarkImageFFT/photo/forward                      279            513785 ns/op         1237765 B/op          8 allocs/op
+BenchmarkImageFFT/photo/inverse                      259            553509 ns/op         1229425 B/op          8 allocs/op
+BenchmarkImageFFT/square/forward                     342            419626 ns/op         1057499 B/op          8 allocs/op
+BenchmarkImageFFT/square/inverse                     307            466089 ns/op         1049200 B/op          8 allocs/op
+BenchmarkImageFFT/video/forward                       85           1661698 ns/op         3695862 B/op          8 allocs/op
+BenchmarkImageFFT/video/inverse                       67           1842864 ns/op         3687039 B/op          8 allocs/op
+BenchmarkImageFFT/mixed/forward                      247            579641 ns/op         1090423 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/inverse                      254            563233 ns/op         1081921 B/op          6 allocs/op
+BenchmarkImageFFT/odd/forward                        517            275880 ns/op          492182 B/op          6 allocs/op
+BenchmarkImageFFT/odd/inverse                        516            279022 ns/op          492089 B/op          6 allocs/op
+BenchmarkImageFFT/prime/forward                      470            302747 ns/op          263341 B/op          6 allocs/op
+BenchmarkImageFFT/prime/inverse                      459            312561 ns/op          262629 B/op          6 allocs/op
+BenchmarkImageFFT/power/forward                      716            197455 ns/op          534615 B/op          6 allocs/op
+BenchmarkImageFFT/power/inverse                      636            225931 ns/op          524855 B/op          6 allocs/op
+BenchmarkImageFFT/rows/forward                      1221            116207 ns/op          418337 B/op          6 allocs/op
+BenchmarkImageFFT/rows/inverse                      1059            136335 ns/op          410083 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkFrameFFT/tile/forward       530            266701 ns/op          404106 B/op          6 allocs/op
+BenchmarkFrameFFT/tile/inverse       494            295843 ns/op          393816 B/op          6 allocs/op
+BenchmarkFrameFFT/panorama/forward                  1400            102143 ns/op          156636 B/op          6 allocs/op
+BenchmarkFrameFFT/panorama/inverse                  1270            113680 ns/op          148024 B/op          6 allocs/op
+BenchmarkFrameFFT/mixed32/forward                    362            391973 ns/op          563584 B/op          6 allocs/op
+BenchmarkFrameFFT/mixed32/inverse                    332            428867 ns/op          557644 B/op          6 allocs/op
+BenchmarkFrameFFT/five/forward                       586            243918 ns/op          328347 B/op          6 allocs/op
+BenchmarkFrameFFT/five/inverse                       538            267313 ns/op          328258 B/op          6 allocs/op
+BenchmarkFrameFFT/portrait/forward                   145            986791 ns/op         1267228 B/op          6 allocs/op
+BenchmarkFrameFFT/portrait/inverse                   135           1057740 ns/op         1229389 B/op          6 allocs/op
+BenchmarkFrameFFT/fullhd/forward                      16           8658594 ns/op        25018537 B/op         12 allocs/op
+BenchmarkFrameFFT/fullhd/inverse                      15           9422131 ns/op        25004850 B/op         11 allocs/op
+BenchmarkImageFFT/patch/forward                      724            195561 ns/op          221718 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse                      673            212993 ns/op          205287 B/op          6 allocs/op
+BenchmarkImageFFT/small/forward                     1837             78260 ns/op          139865 B/op          6 allocs/op
+BenchmarkImageFFT/small/inverse                     1597             90398 ns/op          131635 B/op          6 allocs/op
+BenchmarkImageFFT/crop/forward                       349            409121 ns/op          615147 B/op          6 allocs/op
+BenchmarkImageFFT/crop/inverse                       319            450412 ns/op          606782 B/op          6 allocs/op
+BenchmarkImageFFT/photo/forward                      148            963144 ns/op         1238403 B/op          6 allocs/op
+BenchmarkImageFFT/photo/inverse                      138           1037969 ns/op         1229384 B/op          6 allocs/op
+BenchmarkImageFFT/square/forward                     169            848020 ns/op         1057975 B/op          6 allocs/op
+BenchmarkImageFFT/square/inverse                     162            887060 ns/op         1049160 B/op          6 allocs/op
+BenchmarkImageFFT/video/forward                       43           3211205 ns/op         3893406 B/op          7 allocs/op
+BenchmarkImageFFT/video/inverse                       39           3377090 ns/op         3687003 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/forward                      246            580410 ns/op         1090422 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/inverse                      255            562345 ns/op         1081920 B/op          6 allocs/op
+BenchmarkImageFFT/odd/forward                        517            275872 ns/op          492180 B/op          6 allocs/op
+BenchmarkImageFFT/odd/inverse                        517            278419 ns/op          492087 B/op          6 allocs/op
+BenchmarkImageFFT/prime/forward                      477            301336 ns/op          263331 B/op          6 allocs/op
+BenchmarkImageFFT/prime/inverse                      460            312686 ns/op          262628 B/op          6 allocs/op
+BenchmarkImageFFT/power/forward                      727            197213 ns/op          533137 B/op          6 allocs/op
+BenchmarkImageFFT/power/inverse                      637            226099 ns/op          524855 B/op          6 allocs/op
+BenchmarkImageFFT/rows/forward                      1209            116237 ns/op          418336 B/op          6 allocs/op
+BenchmarkImageFFT/rows/inverse                      1046            136395 ns/op          410082 B/op          6 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkFrameFFT/tile/forward       532            268076 ns/op          404099 B/op          6 allocs/op
+BenchmarkFrameFFT/tile/inverse       489            293463 ns/op          393816 B/op          6 allocs/op
+BenchmarkFrameFFT/panorama/forward                  1392            111409 ns/op          156639 B/op          6 allocs/op
+BenchmarkFrameFFT/panorama/inverse                  1126            122641 ns/op          148030 B/op          6 allocs/op
+BenchmarkFrameFFT/mixed32/forward                    332            437301 ns/op          564115 B/op          6 allocs/op
+BenchmarkFrameFFT/mixed32/inverse                    321            448406 ns/op          557642 B/op          6 allocs/op
+BenchmarkFrameFFT/five/forward                       558            256075 ns/op          328348 B/op          6 allocs/op
+BenchmarkFrameFFT/five/inverse                       518            277359 ns/op          328256 B/op          6 allocs/op
+BenchmarkFrameFFT/portrait/forward                   138           1037208 ns/op         1268726 B/op          6 allocs/op
+BenchmarkFrameFFT/portrait/inverse                   128           1120193 ns/op         1229388 B/op          6 allocs/op
+BenchmarkFrameFFT/fullhd/forward                      15           9198006 ns/op        25019052 B/op         12 allocs/op
+BenchmarkFrameFFT/fullhd/inverse                      13          10086295 ns/op        25005187 B/op         11 allocs/op
+BenchmarkImageFFT/patch/forward                      694            205102 ns/op          221718 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse                      643            223042 ns/op          205286 B/op          6 allocs/op
+BenchmarkImageFFT/small/forward                     1747             83078 ns/op          139865 B/op          6 allocs/op
+BenchmarkImageFFT/small/inverse                     1518             95168 ns/op          131635 B/op          6 allocs/op
+BenchmarkImageFFT/crop/forward                       331            432637 ns/op          615155 B/op          6 allocs/op
+BenchmarkImageFFT/crop/inverse                       301            474406 ns/op          606782 B/op          6 allocs/op
+BenchmarkImageFFT/photo/forward                      141           1010271 ns/op         1238442 B/op          6 allocs/op
+BenchmarkImageFFT/photo/inverse                      132           1087246 ns/op         1229385 B/op          6 allocs/op
+BenchmarkImageFFT/square/forward                     164            865339 ns/op         1057992 B/op          6 allocs/op
+BenchmarkImageFFT/square/inverse                     162            887408 ns/op         1049156 B/op          6 allocs/op
+BenchmarkImageFFT/video/forward                       42           3238390 ns/op         3898119 B/op          7 allocs/op
+BenchmarkImageFFT/video/inverse                       39           3393519 ns/op         3687003 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/forward                      246            581063 ns/op         1090422 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/inverse                      255            563082 ns/op         1081920 B/op          6 allocs/op
+BenchmarkImageFFT/odd/forward                        517            277360 ns/op          492180 B/op          6 allocs/op
+BenchmarkImageFFT/odd/inverse                        517            278889 ns/op          492087 B/op          6 allocs/op
+BenchmarkImageFFT/prime/forward                      476            300956 ns/op          263332 B/op          6 allocs/op
+BenchmarkImageFFT/prime/inverse                      459            313885 ns/op          262628 B/op          6 allocs/op
+BenchmarkImageFFT/power/forward                      723            198232 ns/op          533137 B/op          6 allocs/op
+BenchmarkImageFFT/power/inverse                      636            226411 ns/op          524855 B/op          6 allocs/op
+BenchmarkImageFFT/rows/forward                      1207            116372 ns/op          418336 B/op          6 allocs/op
+BenchmarkImageFFT/rows/inverse                      1057            136186 ns/op          410082 B/op          6 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkFrameFFT/tile/forward       928            151921 ns/op          402077 B/op          8 allocs/op
+BenchmarkFrameFFT/tile/inverse       848            169688 ns/op          394328 B/op          8 allocs/op
+BenchmarkFrameFFT/panorama/forward                  2439             59179 ns/op          156291 B/op          8 allocs/op
+BenchmarkFrameFFT/panorama/inverse                  2330             61814 ns/op          148078 B/op          8 allocs/op
+BenchmarkFrameFFT/mixed32/forward                    634            225479 ns/op          557741 B/op          8 allocs/op
+BenchmarkFrameFFT/mixed32/inverse                    574            250502 ns/op          558682 B/op          8 allocs/op
+BenchmarkFrameFFT/five/forward                       985            147998 ns/op          328343 B/op          8 allocs/op
+BenchmarkFrameFFT/five/inverse                       918            157124 ns/op          328313 B/op          8 allocs/op
+BenchmarkFrameFFT/portrait/forward                   250            571186 ns/op         1237816 B/op          8 allocs/op
+BenchmarkFrameFFT/portrait/inverse                   237            602296 ns/op         1234665 B/op          8 allocs/op
+BenchmarkFrameFFT/fullhd/forward                      33           4210230 ns/op         8310155 B/op          9 allocs/op
+BenchmarkFrameFFT/fullhd/inverse                      28           4566710 ns/op         8595819 B/op          8 allocs/op
+BenchmarkImageFFT/patch/forward                      728            195495 ns/op          222438 B/op          6 allocs/op
+BenchmarkImageFFT/patch/inverse                      674            212884 ns/op          205287 B/op          6 allocs/op
+BenchmarkImageFFT/small/forward                     1852             78260 ns/op          139866 B/op          6 allocs/op
+BenchmarkImageFFT/small/inverse                     1596             90487 ns/op          131634 B/op          6 allocs/op
+BenchmarkImageFFT/crop/forward                       346            411451 ns/op          621207 B/op          6 allocs/op
+BenchmarkImageFFT/crop/inverse                       318            450094 ns/op          606779 B/op          6 allocs/op
+BenchmarkImageFFT/photo/forward                      279            514022 ns/op         1237765 B/op          8 allocs/op
+BenchmarkImageFFT/photo/inverse                      258            554124 ns/op         1229426 B/op          8 allocs/op
+BenchmarkImageFFT/square/forward                     340            420040 ns/op         1057500 B/op          8 allocs/op
+BenchmarkImageFFT/square/inverse                     309            464560 ns/op         1049199 B/op          8 allocs/op
+BenchmarkImageFFT/video/forward                       84           1661515 ns/op         3695870 B/op          8 allocs/op
+BenchmarkImageFFT/video/inverse                       76           1845007 ns/op         3687038 B/op          8 allocs/op
+BenchmarkImageFFT/mixed/forward                      246            580354 ns/op         1090424 B/op          6 allocs/op
+BenchmarkImageFFT/mixed/inverse                      254            563061 ns/op         1081921 B/op          6 allocs/op
+BenchmarkImageFFT/odd/forward                        516            275802 ns/op          492182 B/op          6 allocs/op
+BenchmarkImageFFT/odd/inverse                        513            279504 ns/op          492089 B/op          6 allocs/op
+BenchmarkImageFFT/prime/forward                      471            301804 ns/op          263340 B/op          6 allocs/op
+BenchmarkImageFFT/prime/inverse                      460            312637 ns/op          262629 B/op          6 allocs/op
+BenchmarkImageFFT/power/forward                      712            198816 ns/op          534624 B/op          6 allocs/op
+BenchmarkImageFFT/power/inverse                      630            227257 ns/op          524856 B/op          6 allocs/op
+BenchmarkImageFFT/rows/forward                      1198            116412 ns/op          418337 B/op          6 allocs/op
+BenchmarkImageFFT/rows/inverse                      1058            136403 ns/op          410083 B/op          6 allocs/op
+PASS
