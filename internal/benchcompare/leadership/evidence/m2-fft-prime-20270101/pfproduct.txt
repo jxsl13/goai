@@ -1,0 +1,35 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkConjugateProduct/16/native             10827637                11.07 ns/op
+BenchmarkConjugateProduct/16/native             10885998                11.05 ns/op
+BenchmarkConjugateProduct/16/native             10892215                11.02 ns/op
+BenchmarkConjugateProduct/16/scalar              9741411                12.28 ns/op
+BenchmarkConjugateProduct/16/scalar              9783039                12.28 ns/op
+BenchmarkConjugateProduct/16/scalar              9777028                12.28 ns/op
+BenchmarkConjugateProduct/126/native             1766355                68.20 ns/op
+BenchmarkConjugateProduct/126/native             1766658                67.97 ns/op
+BenchmarkConjugateProduct/126/native             1767478                67.91 ns/op
+BenchmarkConjugateProduct/126/scalar             1229454                97.60 ns/op
+BenchmarkConjugateProduct/126/scalar             1229073                97.76 ns/op
+BenchmarkConjugateProduct/126/scalar             1229163                97.63 ns/op
+BenchmarkConjugateProduct/256/native              888147               134.3 ns/op
+BenchmarkConjugateProduct/256/native              894298               134.3 ns/op
+BenchmarkConjugateProduct/256/native              876124               134.4 ns/op
+BenchmarkConjugateProduct/256/scalar              618795               193.2 ns/op
+BenchmarkConjugateProduct/256/scalar              619381               193.5 ns/op
+BenchmarkConjugateProduct/256/scalar              620876               193.1 ns/op
+BenchmarkConjugateProduct/1200/native             192190               624.8 ns/op
+BenchmarkConjugateProduct/1200/native             191694               625.2 ns/op
+BenchmarkConjugateProduct/1200/native             192070               625.0 ns/op
+BenchmarkConjugateProduct/1200/scalar             135334               887.3 ns/op
+BenchmarkConjugateProduct/1200/scalar             135492               886.9 ns/op
+BenchmarkConjugateProduct/1200/scalar             135484               887.4 ns/op
+BenchmarkConjugateProduct/4096/native              56629              2120 ns/op
+BenchmarkConjugateProduct/4096/native              56631              2118 ns/op
+BenchmarkConjugateProduct/4096/native              56697              2118 ns/op
+BenchmarkConjugateProduct/4096/scalar              36476              3286 ns/op
+BenchmarkConjugateProduct/4096/scalar              36440              3287 ns/op
+BenchmarkConjugateProduct/4096/scalar              36572              3284 ns/op
+PASS

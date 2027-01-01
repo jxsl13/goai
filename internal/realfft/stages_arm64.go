@@ -90,3 +90,14 @@ func (s *fftStage) seven(dst, src []complex128) {
 		sevenPairs(&dst[7*i], &src[i], &s.roots[0], &sevenFactors, s.width, stride)
 	}
 }
+
+//go:noescape
+func conjugateProduct4(src, kernel *complex128, groups int)
+
+func conjugatePrefix(src, kernel []complex128) int {
+	groups := min(len(src), len(kernel)) / 4
+	if groups > 0 {
+		conjugateProduct4(&src[0], &kernel[0], groups)
+	}
+	return 4 * groups
+}

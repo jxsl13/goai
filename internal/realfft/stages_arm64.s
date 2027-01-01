@@ -126,3 +126,33 @@ bins:
 	SUBS $1, R5
 	BNE bins
 	RET
+
+// Conjugate four products in place for the second convolution pass.
+TEXT ·conjugateProduct4(SB), NOSPLIT, $0-24
+	MOVD src+0(FP), R0
+	MOVD kernel+8(FP), R1
+	MOVD groups+16(FP), R2
+	MOVD R0, R3
+	MOVD $0x8000000000000000, R4
+	VMOV R4, V16.D[0]
+	VDUP V16.D[0], V16.D2
+loop:
+	VLD2.P 32(R0), [V0.D2, V1.D2]
+	VLD2.P 32(R1), [V2.D2, V3.D2]
+	VLD2.P 32(R0), [V4.D2, V5.D2]
+	VLD2.P 32(R1), [V6.D2, V7.D2]
+	VFMUL V2.D2, V0.D2, V8.D2
+	VFMUL V2.D2, V1.D2, V9.D2
+	VFMUL V6.D2, V4.D2, V10.D2
+	VFMUL V6.D2, V5.D2, V11.D2
+	VFMLS V3.D2, V1.D2, V8.D2
+	VFMLA V3.D2, V0.D2, V9.D2
+	VFMLS V7.D2, V5.D2, V10.D2
+	VFMLA V7.D2, V4.D2, V11.D2
+	VEOR V16.B16, V9.B16, V9.B16
+	VEOR V16.B16, V11.B16, V11.B16
+	VST2.P [V8.D2, V9.D2], 32(R3)
+	VST2.P [V10.D2, V11.D2], 32(R3)
+	SUBS $1, R2
+	BNE loop
+	RET
