@@ -2330,6 +2330,14 @@ Compare complete output and response time in both cases.
      histories. Keep the two results separate.
      [Single-row Q5 decode](nvidia-models.md#single-row-q5-decode).
 
+229. Trace fallback dispatch on the backend named in the test.
+     A mixed checkpoint can use a native kernel for one encoding
+     and a slower fallback for another. Time both paths independently.
+     Look for recurrent updates followed by a strided read of the
+     same state. Test fusing that read before parallelizing heads,
+     then compare state and output with the original two passes.
+     [CPUQ8K hybrid decode](nvidia-models.md#cpuq8k-hybrid-decode).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

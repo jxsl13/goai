@@ -405,19 +405,7 @@ func (b *QuantMamba2Mixer) scan(ctx *backend.Context, state *Mamba2LayerState, u
 				// Accumulate the readout while the updated state row is hot.
 				// Each channel still visits state indices in ascending order.
 				result := y[t][hOff:][:b.HeadDim]
-				first := scanMambaChannels(result, hst, xrow, xc[t][bOff:][:b.N], xc[t][cOff:][:b.N], at)
-				if first < b.HeadDim {
-					for i := range b.N {
-						bi, ci := xc[t][bOff+i], xc[t][cOff+i]
-						hb := hst[i*b.HeadDim:][:b.HeadDim]
-						for j := first; j < len(hb); j++ {
-							v := hb[j]
-							next := at*v + bi*xrow[j]
-							hb[j] = next
-							result[j] += ci * next
-						}
-					}
-				}
+				updateMambaHead(result, hst, xrow, xc[t][bOff:][:b.N], xc[t][cOff:][:b.N], at)
 				for j := range result {
 					result[j] += Dh * xc[t][hOff+j]
 				}
@@ -444,6 +432,24 @@ func (b *QuantMamba2Mixer) scan(ctx *backend.Context, state *Mamba2LayerState, u
 		}
 	})
 	return b.OutProj.Forward(ctx, yT)
+}
+
+// updateMambaHead writes each state row and accumulates its contribution
+// while it is still hot. result must be zeroed on entry.
+func updateMambaHead(result, state, x, b, c []float64, decay float64) {
+	first := scanMambaChannels(result, state, x, b, c, decay)
+	if first == len(x) {
+		return
+	}
+	for i, bi := range b {
+		row := state[i*len(x):][:len(x)]
+		ci := c[i]
+		for j := first; j < len(x); j++ {
+			next := decay*row[j] + bi*x[j]
+			row[j] = next
+			result[j] += ci * next
+		}
+	}
 }
 
 // NewDecodeState returns the pre-first-token decode state: every layer's conv
@@ -516,49 +522,37 @@ func (b *QuantMamba2Mixer) step(ctx *backend.Context, ls *Mamba2LayerState, u *t
 		copy(ls.ConvBuf[(K-2)*D:], xBC)
 	}
 
-	// Per-head SSD step against the persistent state — the float mixer2Step's
-	// loop verbatim, A from the decode-state cache (the stored −exp(A_log)).
+	// Each head owns a disjoint slice of the persistent state and output.
+	// Use the same ordered update as prefill with cached A values.
 	gN := b.NGroups * b.N
 	headsPerGroup := b.NumHeads / b.NGroups
 	dData := b.D.Storage().F32()        // F32 skip gains, hoisted out of the head loop
 	dtbData := b.DtBias.Storage().F32() // F32 Δ biases, likewise
 	y := make([]float64, b.Intermediate)
-	xd := make([]float64, b.HeadDim) // Δ-scaled value, i-invariant (PS5003)
-	for h := range b.NumHeads {
-		g := h / headsPerGroup
-		Dh := float64(dData[h])
-		hOff := h * b.HeadDim
-		bOff := b.Intermediate + g*b.N
-		cOff := b.Intermediate + gN + g*b.N
-		hst := ls.H[h*b.N*b.HeadDim:]
+	parallelChunks(b.NumHeads, b.Intermediate*b.N, func(lo, hi int) {
+		xd := make([]float64, b.HeadDim) // Δ-scaled value, i-invariant (PS5003)
+		for h := lo; h < hi; h++ {
+			g := h / headsPerGroup
+			Dh := float64(dData[h])
+			hOff := h * b.HeadDim
+			bOff := b.Intermediate + g*b.N
+			cOff := b.Intermediate + gN + g*b.N
+			hst := ls.H[h*b.N*b.HeadDim:][:b.N*b.HeadDim]
 
-		delta := softplus(dt[h] + float64(dtbData[h]))
-		at := math.Exp(delta * ls.a[h])
-		// xc[hOff+j]·delta does not depend on i — compute it once per j, then the
-		// (i,j) update reads xd[j] (bit-identical: same xc[hOff+j]*delta product).
-		for j := range b.HeadDim {
-			xd[j] = xc[hOff+j] * delta
-		}
-		for i := range b.N {
-			bi := xc[bOff+i]
-			hrow := hst[i*b.HeadDim : i*b.HeadDim+b.HeadDim]
+			delta := softplus(dt[h] + float64(dtbData[h]))
+			at := math.Exp(delta * ls.a[h])
+			// xc[hOff+j]·delta does not depend on i — compute it once per j, then the
+			// (i,j) update reads xd[j] (bit-identical: same xc[hOff+j]*delta product).
 			for j := range b.HeadDim {
-				//perfscan:ignore PS3084 DecodeStep layer-loop boundary, generic non-hot
-				hrow[j] = at*hrow[j] + bi*xd[j]
+				xd[j] = xc[hOff+j] * delta
+			}
+			result := y[hOff:][:b.HeadDim]
+			updateMambaHead(result, hst, xd, xc[bOff:][:b.N], xc[cOff:][:b.N], at)
+			for j := range result {
+				result[j] += Dh * xc[hOff+j]
 			}
 		}
-		//perfscan:ignore PS3067,PS6010 same step SSD-reduce site covered by PS1006 flag | same step SSD-reduce site, micro; covered
-		for j := range b.HeadDim {
-			var s float64
-			//perfscan:ignore PS3010 residual OpAdd exec, generic non-hot
-			for i := range b.N {
-				//perfscan:ignore PS6011 err-check/store, PS6011 false-positive
-				s += xc[cOff+i] * hst[i*b.HeadDim+j]
-			}
-			y[hOff+j] = s + Dh*xc[hOff+j]
-		}
-	}
-
+	})
 	yT := tensor.New(tensor.F32, tensor.Shape{1, b.Intermediate})
 	b.gatedRMSNorm(yT.Storage().F32(), y, z, make([]float64, b.Intermediate), make([]float64, b.Intermediate))
 	return b.OutProj.Forward(ctx, yT)

@@ -1292,3 +1292,79 @@ All 192 winners agreed and 128 vectors matched bit for bit.
 Maximum softmax total variation across both checks was below
 0.0000121. These samples cannot establish identical generation
 for arbitrary prompts.
+
+## CPUQ8K hybrid decode
+
+Single-token Mamba-2 used to update the entire state matrix,
+then read it again one column at a time. Both decode and prefill
+now accumulate each row's contribution as they update it.
+Workers own disjoint heads and visit state indices in ascending
+order. ARM64 SIMD builds process eight channels at a time, with
+a scalar tail. The scalar implementation uses the same loop
+order on other builds.
+
+### Why the replay matters
+
+Nano 4B Q4_K_M uses several weight formats. The CPUQ8K backend
+accelerated its Q4_K and Q6_K layers but sent single-row Q5_0
+projections through the ordered FP64 fallback. In a 32-output
+profile the ordered dot and Q5_0 expansion together accounted
+for 25% of CPU samples. We screened two alternative reductions.
+
+An integer-dot prototype changed the greedy continuation at
+token 29. Routing Q5_0 to the FP32-enabled CPU kernel preserved
+all three free-running continuations. Combined with the recurrent
+change it reduced median generation time from 3544 to 1677.5 ms
+for 32 outputs from one input. But under fixed histories this
+combination changed seven Gemma 3 winners and one Nano winner
+across 192 predictions. We rejected both projection changes.
+The shipped CPUQ8K projection order remains unchanged.
+
+Use the [single-row decode checks](#single-row-q5-decode) on
+six architectures, explicitly selecting CPUQ8K with cgo and SIMD.
+With the recurrent change alone, all 66 single-step score vectors
+and all 192 replay vectors matched the parent byte for byte.
+Compare the head update independently with the earlier two-pass
+formula over five consecutive updates, including widths smaller
+than, equal to and larger than a SIMD group.
+
+```sh
+GOEXPERIMENT=simd go test ./nlp -run 'Mamba2HeadMatchesTwoPass|Mamba2DecodeMatchesForward'
+```
+
+### Recurrent update measurements
+
+Compare `8b69929af` with the recurrent change alone on Nano 4B
+Q4_K_M. Follow the [single-row decode protocol](#single-row-q5-decode)
+once per backend with Go 1.27.5, cgo, SIMD and 12 logical CPUs
+on M2 Pro. Run parent, revision, llama.cpp twice, revision and
+parent. Warm each process with three tokens. Repeat processes
+with detected competing builds as in the short CPU comparison.
+Use eight CPU threads in llama.cpp build 10566. Each cell gives
+the mean milliseconds for two processes, including prompt
+processing and all greedy outputs.
+
+| Backend | Input | Output | Parent | Revised | llama.cpp | Speedup over parent |
+| --- | --- | --- | --- | --- | --- | --- |
+| CPU | 1 | 32 | 2864.5 | 1986 | 913 | 1.44× |
+| CPU | 16 | 16 | 1548 | 1137 | 686.5 | 1.36× |
+| CPU | 32 | 16 | 1597 | 1180.5 | 1016.5 | 1.35× |
+| CPUQ8K | 1 | 32 | 3524.5 | 2638 | 967 | 1.34× |
+| CPUQ8K | 16 | 16 | 1997.5 | 1558 | 739 | 1.28× |
+| CPUQ8K | 32 | 16 | 2129 | 1668 | 1136.5 | 1.28× |
+
+Both GoAI backends reproduced their parent continuations.
+llama.cpp led all timings. Its 16-output sequences matched,
+while its final four tokens differed in the 32-output case.
+
+For one synthetic head of width 64 and 128 states, compare
+the two-pass and fused updates with a single caller. Median
+time across five 200 ms runs fell from 34.75 to 4.02 µs with
+the default toolchain settings and from 36.09 to 1.85 µs with
+SIMD. This isolates the recurrence and excludes convolution,
+normalization, projections and head scheduling.
+
+```sh
+GOEXPERIMENT=simd go test ./nlp -run '^TestMamba2HeadMatchesTwoPass$' \
+  -bench '^BenchmarkMamba2HeadUpdate$' -benchtime=200ms -count=5
+```
