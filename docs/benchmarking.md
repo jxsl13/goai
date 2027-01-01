@@ -15,6 +15,87 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed embedding AdamW on Apple M2 Pro, 2027-01-01
+
+Default Adam and AdamW keep FP64 moments even for half-precision
+parameters. On ARM64 they now track untouched blocks like AdamF32.
+For contiguous matrices with at least 262,144 elements, each byte of
+history covers 256 elements. A block qualifies for decay alone only
+when it has never needed a full update and every current gradient bit
+is zero. A dense sample or a successful checkpoint restore disables
+this shortcut. The benefit shrinks as training touches more rows.
+
+On 24 sparse cases, median optimizer time improved 1.86–3.66× over
+GoAI at `e6d0724b9` and 1.59–3.14× over the fastest tested PyTorch
+2.12.1 CPU variant. These are short optimizer trajectories with dense
+gradient storage, excluding model execution and gradient construction.
+Final parameter hashes matched the baseline for all 16 fixtures on
+eight workers after nine updates. Trajectory tests also check moment bits.
+
+Median milliseconds per update. Each sparse case touches 128 rows,
+either fixed or alternating between disjoint sets. Dense controls touch
+all 4,096 rows. PyTorch FP64 uses fused AdamW with conversions into
+FP64 working buffers and rounds weights back each step. Native fused
+and foreach keep moments in parameter precision, so their arithmetic
+can differ from GoAI.
+
+| Workers | Type | Table | Rows | Before | After | Torch FP64 | Native fused | Foreach |
+|---:|---|---|---|---:|---:|---:|---:|---:|
+| 1 | F16 | 4096 × 128 | fixed | 0.531 | 0.204 | 0.760 | 0.327 | 0.446 |
+| 1 | F16 | 32768 × 256 | fixed | 8.263 | 2.713 | 13.113 | 4.992 | 6.841 |
+| 1 | F16 | 32768 × 256 | alternating | 8.446 | 2.828 | 12.941 | 5.017 | 6.781 |
+| 1 | F16 | 4096 × 128 | dense | 0.522 | 0.519 | 0.760 | 0.327 | 0.443 |
+| 1 | BF16 | 4096 × 128 | fixed | 0.515 | 0.195 | 0.940 | 0.485 | 0.898 |
+| 1 | BF16 | 32768 × 256 | fixed | 8.334 | 2.543 | 15.317 | 7.600 | 14.235 |
+| 1 | BF16 | 32768 × 256 | alternating | 8.403 | 2.557 | 15.429 | 7.544 | 14.087 |
+| 1 | BF16 | 4096 × 128 | dense | 0.515 | 0.516 | 0.943 | 0.491 | 0.908 |
+| 1 | F32 | 4096 × 128 | fixed | 0.536 | 0.150 | 0.755 | 0.274 | 0.534 |
+| 1 | F32 | 32768 × 256 | fixed | 8.085 | 2.221 | 13.006 | 4.193 | 8.762 |
+| 1 | F32 | 32768 × 256 | alternating | 8.085 | 2.212 | 12.963 | 4.122 | 8.620 |
+| 1 | F32 | 4096 × 128 | dense | 0.509 | 0.506 | 0.757 | 0.276 | 0.532 |
+| 1 | F64 | 4096 × 128 | fixed | 0.494 | 0.176 | 0.557 | 0.553 | 1.070 |
+| 1 | F64 | 32768 × 256 | fixed | 7.742 | 2.878 | 8.543 | 8.384 | 17.356 |
+| 1 | F64 | 32768 × 256 | alternating | 7.923 | 3.003 | 8.513 | 8.351 | 17.527 |
+| 1 | F64 | 4096 × 128 | dense | 0.487 | 0.481 | 0.555 | 0.544 | 1.078 |
+| 8 | F16 | 4096 × 128 | fixed | 0.308 | 0.105 | 0.566 | 0.247 | 0.883 |
+| 8 | F16 | 32768 × 256 | fixed | 2.882 | 0.908 | 7.604 | 1.448 | 4.327 |
+| 8 | F16 | 32768 × 256 | alternating | 2.989 | 0.965 | 7.206 | 1.558 | 4.136 |
+| 8 | F16 | 4096 × 128 | dense | 0.321 | 0.276 | 0.757 | 0.225 | 0.878 |
+| 8 | BF16 | 4096 × 128 | fixed | 0.258 | 0.115 | 0.803 | 0.253 | 1.294 |
+| 8 | BF16 | 32768 × 256 | fixed | 2.898 | 0.807 | 7.834 | 2.079 | 6.046 |
+| 8 | BF16 | 32768 × 256 | alternating | 2.641 | 0.853 | 7.232 | 2.215 | 5.682 |
+| 8 | BF16 | 4096 × 128 | dense | 0.227 | 0.270 | 0.793 | 0.352 | 1.500 |
+| 8 | F32 | 4096 × 128 | fixed | 0.267 | 0.131 | 0.753 | 0.265 | 1.261 |
+| 8 | F32 | 32768 × 256 | fixed | 2.906 | 1.047 | 6.889 | 1.950 | 6.584 |
+| 8 | F32 | 32768 × 256 | alternating | 2.965 | 1.085 | 6.696 | 2.030 | 5.786 |
+| 8 | F32 | 4096 × 128 | dense | 0.220 | 0.301 | 0.914 | 0.291 | 0.924 |
+| 8 | F64 | 4096 × 128 | fixed | 0.268 | 0.144 | 0.521 | 0.405 | 1.547 |
+| 8 | F64 | 32768 × 256 | fixed | 3.543 | 1.839 | 4.003 | 3.881 | 10.700 |
+| 8 | F64 | 32768 × 256 | alternating | 3.566 | 1.822 | 4.110 | 3.894 | 11.112 |
+| 8 | F64 | 4096 × 128 | dense | 0.272 | 0.300 | 0.489 | 0.408 | 1.153 |
+
+Native fused PyTorch wins five dense cases. The short eight-worker
+dense runs varied substantially, including an FP32 slowdown from
+0.220 to 0.301 ms. With 512 steps per trial and 16 alternating rounds
+on eight workers, dense FP32 measured 136.6 → 136.2 µs, FP16
+143.5 → 142.0 µs, BF16 140.9 → 145.2 µs and FP64 134.2 → 134.2 µs.
+Dense gradients retire tracking during warmup.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/after ./nn`.
+Repeat at the baseline with only `nn/adam_embedding_bench_test.go`
+copied in and output to `/tmp/before`. Run the following twice and pool
+the 16 rounds. Each round reverses the previous implementation order
+and times eight steps after one warmup. For the longer dense control,
+alternate the binaries from the nn directory with `GOMAXPROCS=8`,
+`-test.run=^$`, `-test.bench=^BenchmarkAdamEmbedding$/4096x128-4096$`
+and `-test.benchtime=512x`.
+
+```sh
+python3 internal/benchcompare/adam_embedding_compare.py /tmp/before /tmp/after
+```
+
+[First run](../internal/benchcompare/leadership/evidence/m2-adam-embedding-20270101/timings.csv) · [Repeat](../internal/benchcompare/leadership/evidence/m2-adam-embedding-20270101/repeat.csv) · [Long dense controls](../internal/benchcompare/leadership/evidence/m2-adam-embedding-20270101/dense.csv)
+
 ## Embedding AdamW on Apple M2 Pro, 2027-01-01
 
 For a 32,768-row vocabulary, 128 input tokens can touch at most 0.39%
