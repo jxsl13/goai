@@ -51,3 +51,5 @@ func filter16(out, samples []float32, weights []float64, span, step, period int)
 const wideFilter = false
 
 func filter32(_, _ *float32, _ *float64, _, _, _ int) { panic("unreachable") }
+
+func (f *filterBank) variableBlocks(_, _ []float32, lo, _ int) int { return lo }

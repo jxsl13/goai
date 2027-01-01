@@ -119,6 +119,7 @@ type filterBank struct {
 	weights              []float64
 	packed               []float64
 	span                 int
+	pad                  int // shared zero gap between unpacked coefficient rows
 }
 
 type bankEntry struct {
@@ -163,7 +164,14 @@ func resampleBank(rate, n int) *filterBank {
 	if groups*span*64 > 2<<20 {
 		groups = 0
 	}
-	size += groups * span * 64
+	pad := 0
+	if groups == 0 && wideFilter && rows >= 16 {
+		// Four outputs share a source stream. Reserve three input
+		// strides plus a phase carry, rounded up to a pair of taps.
+		// Neighboring filters share the same zero gap.
+		pad = ((3*rate+SampleRate-1)/SampleRate + 2) &^ 1
+	}
+	size += groups*span*64 + (rows+1)*pad*8
 	bankCache.Lock()
 	entries := bankCache.entries[:]
 	for i, e := range entries {
@@ -175,7 +183,7 @@ func resampleBank(rate, n int) *filterBank {
 		}
 	}
 	get := sync.OnceValue(func() *filterBank {
-		f := newFilterBank(rate, phases, rows, radius, cutoff, short)
+		f := newFilterBank(rate, phases, rows, radius, pad, cutoff, short)
 		if groups > 0 {
 			f.pack(groups, span)
 		}
@@ -195,9 +203,10 @@ func resampleBank(rate, n int) *filterBank {
 	return get()
 }
 
-func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *filterBank {
+func newFilterBank(rate, phases, rows, radius, pad int, cutoff float64, short bool) *filterBank {
 	width := 2 * radius
-	weights := make([]float64, rows*width)
+	pitch := width + pad
+	weights := make([]float64, rows*pitch+pad)
 	// The windowed sinc is even. Build complementary phase rows
 	// together, checking the rounded arguments before sharing a tap.
 	// Normalize each row in its own ascending order.
@@ -211,7 +220,7 @@ func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *
 			if short {
 				frac = float64(phase*rate%SampleRate) / SampleRate
 			}
-			row := weights[phase*width:][:width]
+			row := weights[phase*pitch+pad:][:width]
 			var sum float64
 			// Phases zero and one half are their own reflections.
 			// The final tap at phase zero has no partner.
@@ -234,7 +243,7 @@ func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *
 			}
 			other := phases - phase
 			if !short && other > phase && other < phases {
-				mirror := weights[other*width:][:width]
+				mirror := weights[other*pitch+pad:][:width]
 				offset := float64(other) / float64(phases)
 				var total float64
 				for j := range mirror {
@@ -261,7 +270,7 @@ func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *
 	} else {
 		build(0, pairs)
 	}
-	return &filterBank{rate: rate, phases: phases, radius: radius, short: short, weights: weights}
+	return &filterBank{rate: rate, phases: phases, radius: radius, short: short, weights: weights, pad: pad}
 }
 
 func sincTap(x float64, radius int, cutoff float64) float64 {
@@ -399,7 +408,7 @@ func filterEdge(out, samples []float32, w []float64, start, span int) {
 
 // Locate the first tap and the coefficient row for one output.
 // Rounding can advance the sample when a phase wraps back to zero.
-func (f *filterBank) window(i int) (int, []float64) {
+func (f *filterBank) location(i int) (int, int) {
 	pos := int64(i) * int64(f.rate)
 	start := int(pos/SampleRate) + 1 - f.radius
 	phase := (int(pos%SampleRate)*f.phases + SampleRate/2) / SampleRate
@@ -409,8 +418,12 @@ func (f *filterBank) window(i int) (int, []float64) {
 		start++
 		phase = 0
 	}
-	width := 2 * f.radius
-	return start, f.weights[phase*width:][:width]
+	return start, phase*(2*f.radius+f.pad) + f.pad
+}
+
+func (f *filterBank) window(i int) (int, []float64) {
+	start, offset := f.location(i)
+	return start, f.weights[offset:][:2*f.radius]
 }
 
 func (f *filterBank) scalar(out, samples []float32, lo, hi int) {
@@ -440,6 +453,9 @@ func (f *filterBank) unpacked(out, samples []float32, lo, hi int) {
 		}
 		f.scalar(out, samples, lo, lo+1)
 		lo++
+	}
+	if f.pad > 0 {
+		lo = f.variableBlocks(out, samples, lo, hi)
 	}
 	for lo+4 <= hi {
 		var w [4][]float64

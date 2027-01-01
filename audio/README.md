@@ -58,6 +58,12 @@ with nine seconds of trailing zeros fell from 1.61 to 0.205 ms.
 A dense one-second 48 kHz clip took about 2% longer on repeat.
 [Silent spans, cold filters, reusable output and dense controls](../internal/benchcompare/leadership/evidence/m2-resample-spans-20270101/README.md).
 
+For 44101 Hz input, the ARM64 resampler reduced a one-second dense
+conversion from 1004 to 417 µs at one worker. In a separate comparison
+soxr HQ led at one worker, while GoAI took 109 µs versus 313 µs at
+twelve workers. The filters differ.
+[Variable filter timings, numerical checks and cache cost](../internal/benchcompare/leadership/evidence/m2-resample-variable-20270101/README.md).
+
 On Apple M2 Pro, the December 30 measurements showed warm 20 ms
 resampling 1.42–4.91× faster than soxr HQ across six rates. For one-second
 clips, soxr was faster at 8 and 44.1 kHz. GoAI reuses up to 12 MiB of
