@@ -72,12 +72,14 @@ func (m *GaussianNB) scoreBatch(x [][]float64, rows []float64, labels []int, nor
 		(labels != nil || d <= 64 || k >= 8) {
 		step = 16
 	}
+	if !nbVectorFit && n >= 8 && d >= 8 && k >= 2 {
+		step = 8
+	}
 	groups := (n + step - 1) / step
 	if terms < 1<<15 || groups == 1 || parallel.Workers() == 1 || runtime.GOMAXPROCS(0) == 1 {
-		m.scoreRange(x, rows, labels, normalize, step, 0, groups)
+		m.scoreRange(x, rows, labels, normalize, step, 0, groups, nil)
 		return
 	}
-	work := func(lo, hi int) { m.scoreRange(x, rows, labels, normalize, step, lo, hi) }
 	// Let faster workers pick up more chunks. Claim whole row groups so
 	// task order never changes the summation order for a prediction.
 	// Limit dispatch overhead for smaller batches. Allow another worker
@@ -87,25 +89,31 @@ func (m *GaussianNB) scoreBatch(x [][]float64, rows []float64, labels []int, nor
 		var next atomic.Int64
 		chunk := max(1, groups/(6*workers))
 		parallel.Rows(workers, func(_, _ int) {
+			var scratch []float64
+			if nbVectorFit && step == 16 {
+				p := nbScratch(d)
+				defer p.release()
+				scratch = p.packed
+			}
 			for {
 				lo := int(next.Add(int64(chunk))) - chunk
 				if lo >= groups {
 					return
 				}
-				work(lo, min(groups, lo+chunk))
+				m.scoreRange(x, rows, labels, normalize, step, lo, min(groups, lo+chunk), scratch)
 			}
 		})
 	} else {
-		parallel.Rows(groups, work)
+		parallel.Rows(groups, func(lo, hi int) { m.scoreRange(x, rows, labels, normalize, step, lo, hi, nil) })
 	}
 }
 
-func (m *GaussianNB) scoreRange(x [][]float64, rows []float64, labels []int, normalize bool, step, lo, hi int) {
+func (m *GaussianNB) scoreRange(x [][]float64, rows []float64, labels []int, normalize bool, step, lo, hi int, scratch []float64) {
 	n, k := len(x), len(m.classes)
 	first, stop := lo*step, min(n, hi*step)
 	i := first
-	if step == 16 {
-		i = m.scoreTiles(x, rows, labels, first, stop)
+	if step >= 8 {
+		i = m.scoreTiles(x, rows, labels, first, stop, scratch)
 	}
 	for ; i+4 <= stop; i += 4 {
 		var best [4]int

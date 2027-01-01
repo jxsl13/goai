@@ -2,12 +2,7 @@
 
 package classic
 
-import (
-	"math"
-	"sync"
-)
-
-var nbWidePool sync.Pool
+import "math"
 
 //go:noescape
 func nbScorePairs(out *[4]float64, rows *[]float64, theta, norm, inv *float64, pairs int, prior float64)
@@ -61,16 +56,11 @@ func nbTile16(out, packed, theta, norm, inv, prior *float64, d, k int, classes, 
 // scoreTiles consumes complete tiles and returns the first unprocessed
 // row. Parameters and outputs use contiguous storage. Input rows may
 // have separate backing arrays.
-func (m *GaussianNB) scoreTiles(x [][]float64, rows []float64, labels []int, first, stop int) int {
-	var local [16 * nbTileFeatures]float64
-	packed := local[:]
-	if m.nFeat > nbTileFeatures {
-		p, _ := nbWidePool.Get().(*[16 * nbWideFeatures]float64)
-		if p == nil {
-			p = new([16 * nbWideFeatures]float64)
-		}
-		defer nbWidePool.Put(p)
-		packed = p[:]
+func (m *GaussianNB) scoreTiles(x [][]float64, rows []float64, labels []int, first, stop int, packed []float64) int {
+	if packed == nil {
+		p := nbScratch(m.nFeat)
+		defer p.release()
+		packed = p.packed
 	}
 	var best [16]float64
 	d, k := m.nFeat, len(m.classes)

@@ -1542,6 +1542,14 @@ with reuse versus 573630 bytes for the standard API. The reusable
 external comparison took 135.17 µs against 86.29 µs in cached NumPy.
 [Buffer usage, native and portable results, and repeats](internal/benchcompare/leadership/evidence/m2-gnb-buffers-20261231/README.md).
 
+Reusing packing buffers across work chunks reduced 32-class joint
+scoring on M2 Pro from 71.46 to 59.67 µs at twelve workers. In a separate
+run GoAI took 59.56 µs versus 73.29 µs in cached NumPy and 1797.17 µs
+in scikit-learn. Cached NumPy still led on 64-class joint scores.
+The portable eight-row loop reduced serial 32-class joint scoring from
+515.66 to 444.90 µs.
+[Worker buffers, portable scoring and external results](internal/benchcompare/leadership/evidence/m2-gnb-workers-20270101/README.md).
+
 ### Gaussian mixtures
 
 At 12 workers on M2 Pro, fitting four full-covariance components on
