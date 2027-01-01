@@ -12,6 +12,7 @@ import (
 // For dot kernels, each active feature contributes to a list of rows.
 // Walking the features in ascending order preserves every reduction.
 type svcSparse struct {
+	merge        svcMerge
 	x            *CSR
 	offsets, ids []int
 	values       []float64
@@ -22,19 +23,25 @@ func (m *SVC) sparseIndex(x [][]float64) *svcSparse {
 	if m.forceScalarRBF || len(x) < 32 || len(x[0]) < 96 || len(x[0]) > binaryMaxFeatures {
 		return nil
 	}
-	if m.cfg.kernel == SVMKernelRBF && len(x[0]) < 1536 {
+	if m.cfg.kernel == SVMKernelRBF && len(x[0]) < svcMergeMin {
 		return nil
 	}
 	a := compressSparseRows(x)
 	if a == nil {
 		return nil
 	}
-	return newSparseSVCIndex(a, m.cfg.kernel)
+	p := newSparseSVCIndex(a, m.cfg.kernel)
+	if m.cfg.kernel == SVMKernelRBF && a.Cols < 1536 && !p.merge.useDense(a.Cols) {
+		releaseCompressedRows(a)
+		return nil
+	}
+	return p
 }
 
 func newSparseSVCIndex(x *CSR, kernel SVMKernel) *svcSparse {
 	p := &svcSparse{x: x}
 	if kernel == SVMKernelRBF {
+		p.merge = newSVCMerge(x)
 		return p
 	}
 	// Do not allocate an offset for every possible feature of
@@ -77,8 +84,8 @@ func newSparseSVCIndex(x *CSR, kernel SVMKernel) *svcSparse {
 
 func (p *svcSparse) products(dst []float64, q csrRow) {
 	if p.offsets == nil {
-		for i := range dst {
-			dst[i] = csrDistance(q, p.x.row(i), false, math.Inf(1))
+		for i := p.merge.distances(dst, q, 0); i < len(dst); i++ {
+			dst[i] = svcMergeDistance(q, p.x.row(i))
 		}
 		return
 	}
@@ -100,10 +107,10 @@ func (p *svcSparse) products(dst []float64, q csrRow) {
 
 func (p *svcSparse) column(dst []float64, i int, m *SVC) {
 	q := p.x.row(i)
-	if m.cfg.kernel == SVMKernelRBF && len(dst) >= 512 && len(p.x.Values) >= 8192 && runtime.GOMAXPROCS(0) > 1 {
+	if m.cfg.kernel == SVMKernelRBF && len(dst) >= 512 && !p.merge.serial(len(dst)) && len(p.x.Values) >= 8192 && runtime.GOMAXPROCS(0) > 1 {
 		parallel.Rows(len(dst), func(lo, hi int) {
-			for j := lo; j < hi; j++ {
-				dst[j] = csrDistance(q, p.x.row(j), false, math.Inf(1))
+			for j := lo + p.merge.distances(dst[lo:hi], q, lo); j < hi; j++ {
+				dst[j] = svcMergeDistance(q, p.x.row(j))
 			}
 		})
 	} else {
@@ -326,4 +333,33 @@ func (m *SVC) denseQueryScore(q csrRow, row []float64) float64 {
 		row[c] = 0
 	}
 	return v
+}
+
+// No distance cutoff is needed for a kernel column. Once one stream
+// ends the remaining coordinates are differences against zero.
+func svcMergeDistance(x, y csrRow) float64 {
+	a, b := 0, 0
+	var sum float64
+	for a < len(x.cols) && b < len(y.cols) {
+		i, j := x.cols[a], y.cols[b]
+		v, w := math.Float64bits(x.vals[a]), math.Float64bits(y.vals[b])
+		// Columns are nonnegative, so subtraction cannot overflow.
+		// A negative difference leaves the larger key in place and
+		// supplies zero for its value. Equal keys advance both cursors.
+		skipA := int64(j-i) >> 63
+		skipB := int64(i-j) >> 63
+		a += 1 + int(skipA)
+		b += 1 + int(skipB)
+		v &^= uint64(skipA)
+		w &^= uint64(skipB)
+		delta := math.Float64frombits(v) - math.Float64frombits(w)
+		sum += delta * delta
+	}
+	for _, v := range x.vals[a:] {
+		sum += v * v
+	}
+	for _, v := range y.vals[b:] {
+		sum += v * v
+	}
+	return sum
 }
