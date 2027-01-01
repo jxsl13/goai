@@ -15,6 +15,67 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Lookahead on Apple M2 Pro, 2027-01-01
+
+Profiling a BF16 Lookahead cycle exposed repeated tensor indexing during
+synchronization. Workers now capture or update contiguous slow weights in
+independent ranges. Half weights use bounded FP32 conversion tiles and
+FP64 interpolation. NEON widens FP32 values and synchronizes eight weights
+at once. Parallel FP32 and FP64 synchronization kept the scalar inner
+loop because it was faster than vectorizing each worker's range.
+
+Median milliseconds. Capture includes GoAI construction or a PyTorch
+slow-weight copy. Sync measures interpolation and reset with an empty
+GoAI base optimizer. Cycle includes five AdamW steps and one sync with
+alpha 0.5. Weights and gradients share the indicated type except for
+the rank-16 adapter, which uses FP32 weights and BF16 gradients.
+
+GoAI columns show previous → tiled Go → final. Torch columns show
+PyTorch 2.12.1 with FP64 / parameter-precision state. Both use fused
+AdamW and in-place linear interpolation. The FP64 control rounds fast
+weights back to storage precision after each step, as GoAI does.
+
+| Work | Weights | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| Capture | F32 | 4096 × 16 | 0.289 → 0.052 → 0.044 | 0.010 / 0.007 | 0.286 → 0.054 → 0.046 | 0.034 / 0.034 |
+| Capture | F16 | 1024 × 1024 | 5.001 → 0.797 → 0.618 | 0.153 / 0.043 | 4.961 → 0.424 → 0.413 | 0.062 / 0.053 |
+| Capture | BF16 | 1024 × 1024 | 4.824 → 0.555 → 0.375 | 0.149 / 0.043 | 4.880 → 0.358 → 0.319 | 0.063 / 0.051 |
+| Capture | F32 | 1024 × 1024 | 4.234 → 0.490 → 0.305 | 0.132 / 0.084 | 4.267 → 0.384 → 0.352 | 0.070 / 0.055 |
+| Capture | F64 | 1024 × 1024 | 4.489 → 0.318 → 0.314 | 0.167 / 0.168 | 4.523 → 0.324 → 0.301 | 0.077 / 0.079 |
+| Sync | F32 | 4096 × 16 | 0.039 → 0.033 → 0.016 | 0.035 / 0.016 | 0.040 → 0.033 → 0.017 | 0.114 / 0.071 |
+| Sync | F16 | 1024 × 1024 | 9.012 → 0.775 → 0.509 | 0.554 / 0.187 | 9.016 → 0.171 → 0.139 | 0.242 / 0.134 |
+| Sync | BF16 | 1024 × 1024 | 8.078 → 0.738 → 0.494 | 0.878 / 0.293 | 8.078 → 0.169 → 0.136 | 0.270 / 0.213 |
+| Sync | F32 | 1024 × 1024 | 0.639 → 0.543 → 0.267 | 0.560 / 0.232 | 0.637 → 0.143 → 0.146 | 0.233 / 0.123 |
+| Sync | F64 | 1024 × 1024 | 0.647 → 0.495 → 0.307 | 0.464 / 0.463 | 0.645 → 0.138 → 0.143 | 0.179 / 0.185 |
+| Cycle | F32 | 4096 × 16 | 0.423 → 0.414 → 0.398 | 0.576 / 0.308 | 0.275 → 0.273 → 0.260 | 1.016 / 0.597 |
+| Cycle | F16 | 1024 × 1024 | 16.474 → 8.149 → 7.908 | 8.132 / 3.290 | 10.882 → 1.527 → 1.470 | 2.840 / 0.878 |
+| Cycle | BF16 | 1024 × 1024 | 15.483 → 8.170 → 7.932 | 9.946 / 4.907 | 9.953 → 1.529 → 1.497 | 2.963 / 1.143 |
+| Cycle | F32 | 1024 × 1024 | 6.266 → 6.176 → 5.906 | 8.257 / 2.836 | 1.779 → 1.242 → 1.243 | 3.098 / 0.792 |
+| Cycle | F64 | 1024 × 1024 | 5.739 → 5.583 → 5.396 | 5.691 / 5.692 | 2.003 → 1.417 → 1.443 | 1.583 / 1.599 |
+
+Eight-worker FP16 synchronization improved 65.01× over prior GoAI.
+The complete cycle improved 7.40× for FP16 and 6.65× for BF16.
+All ten cycle medians beat the FP64 Torch control. Native Torch won
+seven cycles and was faster at initial capture. The adapter cycle
+ran 2.29× faster than native Torch with eight workers.
+
+After seven cycles (35 AdamW steps) and in all isolated sync cases,
+GoAI fast weights matched the previous version byte for byte. Maximum
+absolute error against the FP64 Torch control was below 8e-16. Against
+native state it reached 0.05176 for FP16 and 0.02735 for BF16. State
+tests separately check unrounded slow weights with alpha 0.37.
+
+Build Go 1.27.5 test binaries with
+`CGO_ENABLED=0 go test -c -o /tmp/after ./nn`. For `/tmp/before`, use
+`0551fcc26` plus `nn/lookahead_bench_test.go`. For `/tmp/tiled`, use a
+Go overlay replacing `nn/lookahead_arm64.go` with the body of
+`nn/lookahead_other.go` without its build constraint and excluding
+`nn/lookahead_arm64.s`. Run
+`python3 internal/benchcompare/lookahead_compare.py /tmp/before /tmp/tiled /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-lookahead-20270101/timings.csv)
+cover eight alternating rounds with six measured iterations after warmup,
+learning rate 1/1024 and weight decay 0.01.
+
 ## ARM64 AdEMAMix on Apple M2 Pro, 2027-01-01
 
 On one worker, the FP64 arithmetic loop accounted for 95% of CPU samples
