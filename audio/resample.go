@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
@@ -27,13 +28,39 @@ func checkSamples(samples []float32) error {
 // Resample converts finite mono samples at 8–192 kHz to 16 kHz, rounding
 // the output length to the nearest sample. At 16 kHz it returns the input.
 func Resample(samples []float32, rate int) ([]float32, error) {
+	return resample(nil, samples, rate, false)
+}
+
+// ResampleInto converts finite mono samples to 16 kHz. It reuses dst
+// from the beginning when its capacity is sufficient and allocates
+// otherwise. Use the returned slice for the output length. Unlike
+// [Resample], it copies input already at 16 kHz. Input and destination
+// must not overlap. On error the destination may be partially written.
+func ResampleInto(dst, samples []float32, rate int) ([]float32, error) {
+	return resample(dst, samples, rate, true)
+}
+
+func resample(dst, samples []float32, rate int, into bool) ([]float32, error) {
 	if !validRate(rate) || len(samples) == 0 {
 		return nil, errors.New("audio: invalid sample rate or empty input")
 	}
-	if err := checkSamples(samples); err != nil {
+	end := len(samples)
+	if rate != SampleRate {
+		end = melEnd(samples)
+	}
+	// Only signed zeros were removed. All nonfinite values remain in the prefix.
+	if err := checkSamples(samples[:end]); err != nil {
 		return nil, err
 	}
-	return resampleFinite(nil, samples, rate)
+	if rate == SampleRate {
+		if !into {
+			return samples, nil
+		}
+		out := sampleBuffer(dst, len(samples))
+		copy(out, samples)
+		return out, nil
+	}
+	return resampleActive(dst, samples, rate, end)
 }
 
 // The caller has validated the sample rate and nonempty finite input.
@@ -42,14 +69,35 @@ func resampleFinite(dst, samples []float32, rate int) ([]float32, error) {
 	if rate == SampleRate {
 		return samples, nil
 	}
+	return resampleActive(dst, samples, rate, melEnd(samples))
+}
+
+func resampleActive(dst, samples []float32, rate, end int) ([]float32, error) {
 	n := (int64(len(samples))*SampleRate + int64(rate/2)) / int64(rate)
 	if n < 1 || n > int64(math.MaxInt/4) {
 		return nil, errors.New("audio: invalid resampled length")
 	}
 	out := sampleBuffer(dst, int(n))
+	reuse := cap(dst) >= len(out)
+	if end == 0 {
+		if reuse {
+			clear(out)
+		}
+		return out, nil
+	}
 	bank := resampleBank(rate, len(out))
-	bank.apply(out, samples)
-	if err := checkSamples(out); err != nil {
+	active := len(out)
+	if end < len(samples) {
+		// The nominal start of output i is floor(i*rate/SampleRate)
+		// + 1 - radius. Rounding a phase can only advance this start.
+		limit := ((int64(end)+int64(bank.radius)-1)*SampleRate + int64(rate) - 1) / int64(rate)
+		active = int(min(int64(active), (limit+7)&^7))
+		if reuse {
+			clear(out[active:])
+		}
+	}
+	bank.apply(out[:active], samples, reuse)
+	if err := checkSamples(out[:active]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -150,6 +198,13 @@ func resampleBank(rate, n int) *filterBank {
 func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *filterBank {
 	width := 2 * radius
 	weights := make([]float64, rows*width)
+	// The windowed sinc is even. Build complementary phase rows
+	// together, checking the rounded arguments before sharing a tap.
+	// Normalize each row in its own ascending order.
+	pairs := rows
+	if !short {
+		pairs = phases/2 + 1
+	}
 	build := func(lo, hi int) {
 		for phase := lo; phase < hi; phase++ {
 			frac := float64(phase) / float64(phases)
@@ -158,16 +213,43 @@ func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *
 			}
 			row := weights[phase*width:][:width]
 			var sum float64
-			for j := range row {
-				x := float64(j+1-radius) - frac
-				angle := math.Pi * x / float64(radius)
-				window := 0.42 + 0.5*math.Cos(angle) + 0.08*math.Cos(2*angle)
-				z := math.Pi * cutoff * x
-				if z != 0 {
-					window *= math.Sin(z) / z
+			// Phases zero and one half are their own reflections.
+			// The final tap at phase zero has no partner.
+			if frac == 0 || frac == .5 {
+				center := width - 2 + int(2*frac)
+				for j := range row {
+					k := center - j
+					if k >= 0 && k < j {
+						row[j] = row[k]
+					} else {
+						row[j] = sincTap(float64(j+1-radius)-frac, radius, cutoff)
+					}
+					sum += row[j]
 				}
-				row[j] = window
-				sum += window
+			} else {
+				for j := range row {
+					row[j] = sincTap(float64(j+1-radius)-frac, radius, cutoff)
+					sum += row[j]
+				}
+			}
+			other := phases - phase
+			if !short && other > phase && other < phases {
+				mirror := weights[other*width:][:width]
+				offset := float64(other) / float64(phases)
+				var total float64
+				for j := range mirror {
+					x := float64(j+1-radius) - offset
+					k := width - 1 - j
+					if x == -(float64(k+1-radius) - frac) {
+						mirror[j] = row[k]
+					} else {
+						mirror[j] = sincTap(x, radius, cutoff)
+					}
+					total += mirror[j]
+				}
+				for j := range mirror {
+					mirror[j] /= total
+				}
 			}
 			for j := range row {
 				row[j] /= sum
@@ -175,11 +257,21 @@ func newFilterBank(rate, phases, rows, radius int, cutoff float64, short bool) *
 		}
 	}
 	if len(weights) >= 8192 {
-		parallel.Rows(rows, build)
+		parallel.Rows(pairs, build)
 	} else {
-		build(0, rows)
+		build(0, pairs)
 	}
 	return &filterBank{rate: rate, phases: phases, radius: radius, short: short, weights: weights}
+}
+
+func sincTap(x float64, radius int, cutoff float64) float64 {
+	angle := math.Pi * x / float64(radius)
+	window := 0.42 + 0.5*math.Cos(angle) + 0.08*math.Cos(2*angle)
+	z := math.Pi * cutoff * x
+	if z != 0 {
+		window *= math.Sin(z) / z
+	}
+	return window
 }
 
 // Consecutive outputs overlap heavily. Shift their filters so that a
@@ -206,24 +298,50 @@ func (f *filterBank) pack(groups, span int) {
 	}
 }
 
-func (f *filterBank) apply(out, samples []float32) {
-	if len(f.packed) == 0 {
-		work := func(lo, hi int) { f.unpacked(out, samples, lo, hi) }
-		if len(out) >= 4096 {
-			parallel.Rows(len(out), work)
-		} else {
-			work(0, len(out))
-		}
-		return
-	}
+func (f *filterBank) apply(out, samples []float32, reuse bool) {
 	blocks := len(out) / 8
-	work := func(lo, hi int) { f.blocks(out, samples, lo, hi) }
-	if len(out) >= 4096 {
-		parallel.Rows(blocks, work)
+	if len(out) >= 4096 && runtime.GOMAXPROCS(0) > 1 {
+		parallel.Rows(blocks, func(lo, hi int) { f.band(out, samples, lo*8, hi*8, reuse) })
 	} else {
-		work(0, blocks)
+		f.band(out, samples, 0, blocks*8, reuse)
 	}
 	f.scalar(out, samples, blocks*8, len(out))
+}
+
+// Check the union of all input windows for each output region.
+// The right endpoint includes a possible one-sample phase wrap.
+// Keep consecutive active regions together for the multi-period kernels.
+func (f *filterBank) band(out, samples []float32, lo, hi int, reuse bool) {
+	step := 128
+	if len(f.packed) == 0 {
+		step = 64
+	}
+	start := lo
+	for i := lo; i+step <= hi; i += step {
+		a := max(0, int(int64(i)*int64(f.rate)/SampleRate)+1-f.radius)
+		b := min(len(samples), int(int64(i+step-1)*int64(f.rate)/SampleRate)+f.radius+2)
+		if melEnd(samples[a:b]) != 0 {
+			continue
+		}
+		if start < i {
+			f.run(out, samples, start, i)
+		}
+		if reuse {
+			clear(out[i : i+step])
+		}
+		start = i + step
+	}
+	if start < hi {
+		f.run(out, samples, start, hi)
+	}
+}
+
+func (f *filterBank) run(out, samples []float32, lo, hi int) {
+	if len(f.packed) == 0 {
+		f.unpacked(out, samples, lo, hi)
+	} else {
+		f.blocks(out, samples, lo/8, hi/8)
+	}
 }
 
 func (f *filterBank) blocks(out, samples []float32, lo, hi int) {

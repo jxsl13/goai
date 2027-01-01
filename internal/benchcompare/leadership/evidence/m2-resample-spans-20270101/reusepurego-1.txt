@@ -1,0 +1,41 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkResampleInto/voice         	    1345	    125846 ns/op	       4 B/op	       0 allocs/op
+BenchmarkResampleInto/voice         	    1338	    131830 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/voice         	    1288	    125966 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/studio        	     423	    380271 ns/op	      43 B/op	       0 allocs/op
+BenchmarkResampleInto/studio        	     432	    371653 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/studio        	     426	    374140 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/music         	     462	    349827 ns/op	    1117 B/op	       0 allocs/op
+BenchmarkResampleInto/music         	     475	    347260 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/music         	     440	    358527 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/rounded       	     157	   1037913 ns/op	    9811 B/op	       0 allocs/op
+BenchmarkResampleInto/rounded       	     169	    980558 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/rounded       	     172	    968244 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/short         	   21609	      7771 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/short         	   21637	      7780 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/short         	   21921	      7661 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/tail          	     352	    474208 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/tail          	     352	    474522 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/tail          	     352	    477526 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/lead          	     300	    556965 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/lead          	     301	    557338 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/lead          	     301	    556508 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/gaps          	     147	   1125448 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/gaps          	     150	   1112784 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/gaps          	     150	   1113080 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/middle        	     709	    238668 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/middle        	     700	    239728 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/middle        	     700	    239691 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/silent        	    1252	    134142 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/silent        	    1250	    134442 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/silent        	    1244	    134617 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/impulses      	     318	    526208 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/impulses      	     316	    526183 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/impulses      	     319	    525086 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/long          	      48	   3407023 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/long          	      49	   3418832 ns/op	       0 B/op	       0 allocs/op
+BenchmarkResampleInto/long          	      48	   3407269 ns/op	       0 B/op	       0 allocs/op
+PASS
