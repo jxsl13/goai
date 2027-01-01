@@ -335,3 +335,35 @@ func ExampleRandomForestRegressor_FitCSR() {
 	fmt.Println(values[0] < values[5])
 	// Output: true
 }
+
+func ExampleGradientBoostingRegressor_FitCSR() {
+	x := classic.CSR{Cols: 3, RowPtr: []int{0, 1, 1, 2, 3}, ColInd: []int{1, 1, 2}, Values: []float64{-2, -1, 3}}
+	m := classic.NewGradientBoostingRegressor(classic.WithGBMNEstimators(1), classic.WithGBMMaxDepth(1), classic.WithGBMLearningRate(1))
+	if err := m.FitCSR(x, []float64{1, 8, 2, 9}); err != nil {
+		panic(err)
+	}
+	values, err := m.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(values)
+	// Output: [1.5 8.5 1.5 8.5]
+}
+
+func ExampleGradientBoostingClassifier_FitCSR() {
+	x := classic.CSR{Cols: 3, RowPtr: []int{0, 1, 1, 2, 3}, ColInd: []int{1, 1, 2}, Values: []float64{-2, -1, 3}}
+	m := classic.NewGradientBoostingClassifier(classic.WithGBMHistogram(4), classic.WithGBMNEstimators(8), classic.WithGBMNewtonLeaves())
+	if err := m.FitCSR(x, []int{0, 1, 0, 1}); err != nil {
+		panic(err)
+	}
+	probs, err := m.PredictProbaCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	labels, err := m.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels, probs[0] < probs[1])
+	// Output: [0 1 0 1] true
+}

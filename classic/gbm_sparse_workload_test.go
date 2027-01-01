@@ -104,60 +104,64 @@ func exportSparseBoost(t *testing.T, histogram bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f, err := os.Create(filepath.Join(dir, tc.name+".bin"))
-		if err != nil {
+		writeBoostExport(t, dir, tc, x, q, y, z, l, truth, pred, proba, reg, cls)
+	}
+}
+
+func writeBoostExport(t *testing.T, dir string, tc sparseBoostCase, x, q [][]float64, y, z []float64, l, truth []int, pred, proba []float64, reg *GradientBoostingRegressor, cls *GradientBoostingClassifier) {
+	f, err := os.Create(filepath.Join(dir, tc.name+".bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(v any) {
+		if err := binary.Write(f, binary.LittleEndian, v); err != nil {
 			t.Fatal(err)
 		}
-		write := func(v any) {
-			if err := binary.Write(f, binary.LittleEndian, v); err != nil {
-				t.Fatal(err)
-			}
+	}
+	write([]int64{int64(tc.n), int64(tc.d), int64(len(q)), int64(tc.depth), int64(tc.rounds)})
+	write(tc.fraction)
+	for _, data := range [][][]float64{x, q} {
+		for _, r := range data {
+			write(r)
 		}
-		write([]int64{int64(tc.n), int64(tc.d), int64(len(q)), int64(tc.depth), int64(tc.rounds)})
-		write(tc.fraction)
-		for _, data := range [][][]float64{x, q} {
-			for _, r := range data {
-				write(r)
-			}
+	}
+	write(y)
+	write(z)
+	for _, labels := range [][]int{l, truth} {
+		for _, v := range labels {
+			write(int64(v))
 		}
-		write(y)
-		write(z)
-		for _, labels := range [][]int{l, truth} {
-			for _, v := range labels {
+	}
+	write(pred)
+	write(proba)
+	write(reg.trainLoss)
+	write(cls.trainLoss)
+	var visit func(*gbmNode)
+	visit = func(node *gbmNode) {
+		write(int64(node.feature))
+		write(node.value)
+		write(node.threshold)
+		write(node.leaf)
+		if !node.leaf {
+			visit(node.left)
+			visit(node.right)
+		}
+	}
+	for _, model := range [][]*gbmTree{reg.trees, cls.trees} {
+		for _, tree := range model {
+			visit(tree.root)
+		}
+	}
+	for _, model := range [][]gbmShallow{reg.packed, cls.packed} {
+		for _, tree := range model {
+			for _, v := range tree.features {
 				write(int64(v))
 			}
+			write(tree.thresholds)
+			write(tree.leaves)
 		}
-		write(pred)
-		write(proba)
-		write(reg.trainLoss)
-		write(cls.trainLoss)
-		var visit func(*gbmNode)
-		visit = func(node *gbmNode) {
-			write(int64(node.feature))
-			write(node.value)
-			write(node.threshold)
-			write(node.leaf)
-			if !node.leaf {
-				visit(node.left)
-				visit(node.right)
-			}
-		}
-		for _, model := range [][]*gbmTree{reg.trees, cls.trees} {
-			for _, tree := range model {
-				visit(tree.root)
-			}
-		}
-		for _, model := range [][]gbmShallow{reg.packed, cls.packed} {
-			for _, tree := range model {
-				for _, v := range tree.features {
-					write(int64(v))
-				}
-				write(tree.thresholds)
-				write(tree.leaves)
-			}
-		}
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

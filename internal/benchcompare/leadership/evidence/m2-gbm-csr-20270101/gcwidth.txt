@@ -1,0 +1,23 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkGBMCSRWidth/exact/4096                       46           3466022 ns/op          815168 B/op        226 allocs/op
+BenchmarkGBMCSRWidth/exact/4096                       51           3436347 ns/op          815168 B/op        226 allocs/op
+BenchmarkGBMCSRWidth/exact/4096                       51           3430968 ns/op          815168 B/op        226 allocs/op
+BenchmarkGBMCSRWidth/hist/4096                        44           3914220 ns/op         1747584 B/op        257 allocs/op
+BenchmarkGBMCSRWidth/hist/4096                        45           3916197 ns/op         1747584 B/op        257 allocs/op
+BenchmarkGBMCSRWidth/hist/4096                        45           3907322 ns/op         1747584 B/op        257 allocs/op
+BenchmarkGBMCSRWidth/exact/1000000                    43           4085231 ns/op          774144 B/op        224 allocs/op
+BenchmarkGBMCSRWidth/exact/1000000                    44           4025647 ns/op          774144 B/op        224 allocs/op
+BenchmarkGBMCSRWidth/exact/1000000                    44           4022426 ns/op          774144 B/op        224 allocs/op
+BenchmarkGBMCSRWidth/hist/1000000                     67           2678488 ns/op         1135408 B/op        266 allocs/op
+BenchmarkGBMCSRWidth/hist/1000000                     67           2691759 ns/op         1135408 B/op        266 allocs/op
+BenchmarkGBMCSRWidth/hist/1000000                     66           2691550 ns/op         1135408 B/op        266 allocs/op
+BenchmarkGBMCSRWidth/exact/10000000                   44           4008375 ns/op          774144 B/op        224 allocs/op
+BenchmarkGBMCSRWidth/exact/10000000                   44           4095317 ns/op          774144 B/op        224 allocs/op
+BenchmarkGBMCSRWidth/exact/10000000                   43           4703640 ns/op          774144 B/op        224 allocs/op
+BenchmarkGBMCSRWidth/hist/10000000                    63           2756128 ns/op         1135408 B/op        266 allocs/op
+BenchmarkGBMCSRWidth/hist/10000000                    64           2735866 ns/op         1135408 B/op        266 allocs/op
+BenchmarkGBMCSRWidth/hist/10000000                    66           2731901 ns/op         1135408 B/op        266 allocs/op
+PASS

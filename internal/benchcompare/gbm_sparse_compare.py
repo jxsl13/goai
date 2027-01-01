@@ -13,7 +13,7 @@ from time import perf_counter_ns
 
 import lightgbm
 import numpy as np
-from scipy.sparse import csc_matrix
+from scipy.sparse import csc_matrix, csr_matrix
 from sklearn import ensemble
 from sklearn.metrics import accuracy_score, r2_score
 from threadpoolctl import threadpool_limits
@@ -41,12 +41,14 @@ def build(lib, classification, depth, rounds, fraction, workers):
 
 
 def compare(args, directory):
-    suite = "SparseHistogram" if args.histogram else "SparseBoost"
+    kind = "Histogram" if args.histogram else "Boost"
+    suite = ("CSR" if args.csr else "Sparse") + kind
     env = dict(os.environ, GOMAXPROCS=str(args.workers))
     for phase, binary in (("old", args.base), ("new", args.binary)):
         folder = directory / phase
         folder.mkdir()
-        subprocess.run([binary, f"-test.run=^TestExport{suite}$"],
+        exporter = "Sparse" + kind if phase == "old" else suite
+        subprocess.run([binary, f"-test.run=^TestExport{exporter}$"],
                        env=dict(env, GOAI_BOOST_SPARSE=str(folder)),
                        stdout=subprocess.DEVNULL, check=True)
     paths = sorted((directory / "new").glob("*.bin"))
@@ -65,6 +67,8 @@ def compare(args, directory):
     libs = ["sklearn", "sklearn_csc", "xgboost", "lightgbm"]
     if args.histogram:
         libs = ["sklearn_hist", "sklearn_csc", "xgboost_hist", "lightgbm"]
+    if args.csr:
+        libs = ["sklearn_csc", "lightgbm_csr"]
     fields = [f"{lib}_{field}" for lib in libs for field in ("ns", "score")]
     writer.writerow(["case", "operation", "n", "d", "depth", "rounds", "fraction",
                      "workers", "go_ns", "go_score", *fields])
@@ -78,6 +82,7 @@ def compare(args, directory):
             query = np.fromfile(f, "<f8", q*d).reshape(q, d).astype(np.float32)
             labels = [(np.fromfile(f, t, n), np.fromfile(f, t, q)) for t in ("<f8", "<i8")]
             sparse = csc_matrix(x)
+            compressed = csr_matrix(x) if args.csr else None
             for op, (y, target) in zip(("reg", "cls"), labels):
                 pred = np.fromfile(f, "<f8", q)
                 cls = op == "cls"
@@ -93,6 +98,8 @@ def compare(args, directory):
                         row.extend(["", ""])
                         continue
                     train = sparse if lib == "sklearn_csc" else x
+                    if lib == "lightgbm_csr":
+                        train = compressed
                     runs = []
                     for _ in range(args.samples + 1):
                         start = perf_counter_ns()
@@ -108,6 +115,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
     parser.add_argument("binary")
+    parser.add_argument("--csr", action="store_true",
+                        help="compare precompressed GoAI CSR, sklearn CSC and LightGBM CSR fits")
     parser.add_argument("--histogram", action="store_true")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)

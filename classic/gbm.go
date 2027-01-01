@@ -538,11 +538,17 @@ func (t *gbmTree) Predict(x [][]float64) []float64 {
 
 // Full rounds already have the exact contribution of every sample.
 // Subsampled rounds also need predictions for the out-of-bag rows.
-func addTreeScore(f []float64, gb gbmGrower, tree *gbmTree, x [][]float64, lr float64, fullSample bool) {
+func addTreeScore(f []float64, gb gbmGrower, tree *gbmTree, x [][]float64, csr *CSR, lr float64, fullSample bool) {
 	if fullSample {
 		c := gb.lastContrib()
 		for i := range f {
 			f[i] += lr * c[i]
+		}
+		return
+	}
+	if csr != nil {
+		for i := range f {
+			f[i] += lr * tree.root.predictCSR(csr.row(i))
 		}
 		return
 	}
@@ -641,6 +647,10 @@ func (m *GradientBoostingRegressor) Fit(x [][]float64, y []float64) error {
 	if err != nil {
 		return err
 	}
+	return m.fitBoost(x, nil, n, d, y)
+}
+
+func (m *GradientBoostingRegressor) fitBoost(x [][]float64, csr *CSR, n, d int, y []float64) error {
 	if d == 0 && m.cfg.nEstimators > 0 {
 		return fmt.Errorf("classic: X has zero features")
 	}
@@ -668,7 +678,7 @@ func (m *GradientBoostingRegressor) Fit(x [][]float64, y []float64) error {
 	var gb gbmGrower
 	if m.cfg.nEstimators > 0 {
 		indices = allIndices(n)
-		gb = newGBMGrower(m.cfg, x, n, d)
+		gb = boostGrower(m.cfg, x, csr, n, d, false)
 	}
 	for round := 0; round < m.cfg.nEstimators; round++ {
 		for i := 0; i < n; i++ {
@@ -676,7 +686,7 @@ func (m *GradientBoostingRegressor) Fit(x [][]float64, y []float64) error {
 		}
 		idx := subsampleIdx(indices, m.cfg.subsample, rng)
 		tree := gb.grow(resid, idx)
-		addTreeScore(f, gb, tree, x, m.cfg.learningRate, len(idx) == n)
+		addTreeScore(f, gb, tree, x, csr, m.cfg.learningRate, len(idx) == n)
 		m.trees = append(m.trees, tree)
 		m.trainLoss = append(m.trainLoss, mseLoss(y, f))
 	}
@@ -712,45 +722,50 @@ func gbmPredictSum(init, lr float64, trees []*gbmTree, packed []gbmShallow, x []
 			defer expandPredictions(b, out)
 		}
 	}
-	work := func(lo, hi int) {
-		if packed != nil {
-			lo += gbmScorePrefix(out[lo:hi], x[lo:hi], packed, init, lr)
-			for ; lo+4 <= hi; lo += 4 {
-				a, b, c, d := x[lo], x[lo+1], x[lo+2], x[lo+3]
-				s0, s1, s2, s3 := init, init, init, init
-				for j := range packed {
-					t := &packed[j]
-					s0 += lr * t.predict(a)
-					s1 += lr * t.predict(b)
-					s2 += lr * t.predict(c)
-					s3 += lr * t.predict(d)
-				}
-				out[lo], out[lo+1], out[lo+2], out[lo+3] = s0, s1, s2, s3
-			}
-			for i := lo; i < hi; i++ {
-				row := x[i]
-				s := init
-				for j := range packed {
-					s += lr * packed[j].predict(row)
-				}
-				out[i] = s
-			}
-			return
-		}
-		for i := lo; i < hi; i++ {
-			s := init
-			for _, tree := range trees {
-				s += lr * tree.root.predict(x[i])
-			}
-			out[i] = s
-		}
-	}
+	work := func(lo, hi int) { gbmScoreRows(init, lr, trees, packed, x[lo:hi], out[lo:hi]) }
+
 	if runtime.GOMAXPROCS(0) <= 1 || len(x)*(len(trees)+len(packed)) < 1<<13 {
 		work(0, len(x))
 	} else {
 		parallel.Rows(len(x), work)
 	}
 	return out
+}
+
+func gbmScoreRows(init, lr float64, trees []*gbmTree, packed []gbmShallow, x [][]float64, out []float64) {
+	lo, hi := 0, len(x)
+
+	if packed != nil {
+		lo += gbmScorePrefix(out[lo:hi], x[lo:hi], packed, init, lr)
+		for ; lo+4 <= hi; lo += 4 {
+			a, b, c, d := x[lo], x[lo+1], x[lo+2], x[lo+3]
+			s0, s1, s2, s3 := init, init, init, init
+			for j := range packed {
+				t := &packed[j]
+				s0 += lr * t.predict(a)
+				s1 += lr * t.predict(b)
+				s2 += lr * t.predict(c)
+				s3 += lr * t.predict(d)
+			}
+			out[lo], out[lo+1], out[lo+2], out[lo+3] = s0, s1, s2, s3
+		}
+		for i := lo; i < hi; i++ {
+			row := x[i]
+			s := init
+			for j := range packed {
+				s += lr * packed[j].predict(row)
+			}
+			out[i] = s
+		}
+		return
+	}
+	for i := lo; i < hi; i++ {
+		s := init
+		for _, tree := range trees {
+			s += lr * tree.root.predict(x[i])
+		}
+		out[i] = s
+	}
 }
 
 // Predict returns the boosted model's prediction F(x) = F_0 + lr·Σ_m h_m(x) for
@@ -835,13 +850,16 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 	if err != nil {
 		return err
 	}
+	return m.fitBoost(x, nil, n, d, y)
+}
+
+func (m *GradientBoostingClassifier) fitBoost(x [][]float64, csr *CSR, n, d int, y []int) error {
 	if d == 0 && m.cfg.nEstimators > 0 {
 		return fmt.Errorf("classic: X has zero features")
 	}
 	if err := m.cfg.validate(n); err != nil {
 		return err
 	}
-	m.nFeat = d
 	yf := make([]float64, n)
 	var pos float64
 	for i, v := range y {
@@ -859,6 +877,7 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 	if p <= 0 || p >= 1 {
 		return fmt.Errorf("classic: classifier needs both classes present (base rate %g)", p)
 	}
+	m.nFeat = d
 	m.init = math.Log(p / (1 - p))
 	f := make([]float64, n)
 	for i := range f {
@@ -872,7 +891,7 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 	var gb gbmGrower
 	if m.cfg.nEstimators > 0 {
 		indices = allIndices(n)
-		gb = newGBMGrower(m.cfg, x, n, d)
+		gb = boostGrower(m.cfg, x, csr, n, d, true)
 	}
 	// The loss for the current scores and the next tree use separate
 	// inputs. Finish both before updating f. This preserves the order
@@ -905,7 +924,7 @@ func (m *GradientBoostingClassifier) Fit(x [][]float64, y []int) error {
 			growAndMeasure(0, 2)
 		}
 		m.trainLoss = append(m.trainLoss, loss)
-		addTreeScore(f, gb, tree, x, m.cfg.learningRate, len(idx) == n)
+		addTreeScore(f, gb, tree, x, csr, m.cfg.learningRate, len(idx) == n)
 		m.trees = append(m.trees, tree)
 	}
 	m.trainLoss = append(m.trainLoss, logLoss(yf, f))
@@ -947,13 +966,17 @@ func (m *GradientBoostingClassifier) Predict(x [][]float64) ([]int, error) {
 		return nil, err
 	}
 	f := m.decision(x)
+	return boostLabels(f), nil
+}
+
+func boostLabels(f []float64) []int {
 	out := make([]int, len(f))
 	for i, v := range f {
 		if v >= 0 { // σ(v) ≥ 0.5 ⇔ v ≥ 0
 			out[i] = 1
 		}
 	}
-	return out, nil
+	return out
 }
 
 func sigmoid(x float64) float64 {
