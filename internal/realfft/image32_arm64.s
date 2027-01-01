@@ -4,6 +4,9 @@
 
 // Four independent butterflies per iteration. The first radix-four
 // pass guarantees widths divisible by four for the remaining passes.
+// VLD1/VST1 transfer separate real and imaginary vectors. VST2 restores
+// alternating real and imaginary scalars on the final pass. Radix two,
+// when present, always runs last.
 TEXT ·imageTwo32(SB), NOSPLIT, $0-32
 	MOVD dst+0(FP), R0
 	MOVD src+8(FP), R1
@@ -12,9 +15,9 @@ TEXT ·imageTwo32(SB), NOSPLIT, $0-32
 	ADD R3<<3, R1, R4
 	ADD R3<<3, R0, R5
 two:
-	VLD2.P 32(R4), [V2.S4, V3.S4]
-	VLD2.P 32(R2), [V4.S4, V5.S4]
-	VLD2.P 32(R1), [V0.S4, V1.S4]
+	VLD1.P 32(R4), [V2.S4, V3.S4]
+	VLD1.P 32(R2), [V4.S4, V5.S4]
+	VLD1.P 32(R1), [V0.S4, V1.S4]
 	VFMUL V4.S4, V2.S4, V6.S4
 	VFMUL V5.S4, V2.S4, V7.S4
 	VFMLS V5.S4, V3.S4, V6.S4
@@ -43,6 +46,8 @@ TEXT ·imageThree32(SB), NOSPLIT, $0-44
 	VDUP V21.S[0], V21.S4
 	ADD R3<<3, R1, R5
 	ADD R3<<3, R5, R6
+	// A single group spans the axis only in the final stage.
+	SUB R4, R3, R15
 group:
 	MOVD R2, R7
 	ADD R4<<3, R7, R8
@@ -50,15 +55,15 @@ group:
 	ADD R4<<3, R9, R10
 	MOVD R4, R11
 three:
-	VLD2.P 32(R5), [V2.S4, V3.S4]
-	VLD2.P 32(R7), [V6.S4, V7.S4]
-	VLD2.P 32(R6), [V4.S4, V5.S4]
-	VLD2.P 32(R8), [V8.S4, V9.S4]
+	VLD1.P 32(R5), [V2.S4, V3.S4]
+	VLD1.P 32(R7), [V6.S4, V7.S4]
+	VLD1.P 32(R6), [V4.S4, V5.S4]
+	VLD1.P 32(R8), [V8.S4, V9.S4]
 	VFMUL V6.S4, V2.S4, V10.S4
 	VFMUL V6.S4, V3.S4, V11.S4
 	VFMUL V8.S4, V4.S4, V12.S4
 	VFMUL V8.S4, V5.S4, V13.S4
-	VLD2.P 32(R1), [V0.S4, V1.S4]
+	VLD1.P 32(R1), [V0.S4, V1.S4]
 	VFMLS V7.S4, V3.S4, V10.S4
 	VFMLA V7.S4, V2.S4, V11.S4
 	VFMLS V9.S4, V5.S4, V12.S4
@@ -75,13 +80,20 @@ three:
 	VFADD V3.S4, V1.S4, V11.S4
 	VFSUB V6.S4, V0.S4, V6.S4
 	VFSUB V7.S4, V1.S4, V7.S4
-	VST2.P [V10.S4, V11.S4], 32(R0)
 	VFADD V9.S4, V6.S4, V12.S4
 	VFSUB V8.S4, V7.S4, V13.S4
 	VFSUB V9.S4, V6.S4, V14.S4
 	VFADD V8.S4, V7.S4, V15.S4
+	CBZ R15, final
+	VST1.P [V10.S4, V11.S4], 32(R0)
+	VST1.P [V12.S4, V13.S4], 32(R9)
+	VST1.P [V14.S4, V15.S4], 32(R10)
+	B next
+final:
+	VST2.P [V10.S4, V11.S4], 32(R0)
 	VST2.P [V12.S4, V13.S4], 32(R9)
 	VST2.P [V14.S4, V15.S4], 32(R10)
+next:
 	SUBS $4, R11
 	BNE three
 	MOVD R10, R0
@@ -100,6 +112,8 @@ TEXT ·imageFour32(SB), NOSPLIT, $0-40
 	ADD R3<<3, R1, R5
 	ADD R3<<3, R5, R6
 	ADD R3<<3, R6, R7
+	// A single group spans the axis only in the final stage.
+	SUB R4, R3, R15
 group:
 	MOVD R2, R8
 	ADD R4<<3, R8, R9
@@ -109,19 +123,19 @@ group:
 	ADD R4<<3, R12, R13
 	MOVD R4, R14
 pair:
-	VLD2.P 32(R6), [V4.S4, V5.S4]
-	VLD2.P 32(R9), [V10.S4, V11.S4]
-	VLD2.P 32(R5), [V2.S4, V3.S4]
-	VLD2.P 32(R8), [V8.S4, V9.S4]
-	VLD2.P 32(R7), [V6.S4, V7.S4]
-	VLD2.P 32(R10), [V12.S4, V13.S4]
+	VLD1.P 32(R6), [V4.S4, V5.S4]
+	VLD1.P 32(R9), [V10.S4, V11.S4]
+	VLD1.P 32(R5), [V2.S4, V3.S4]
+	VLD1.P 32(R8), [V8.S4, V9.S4]
+	VLD1.P 32(R7), [V6.S4, V7.S4]
+	VLD1.P 32(R10), [V12.S4, V13.S4]
 	VFMUL V10.S4, V4.S4, V16.S4
 	VFMUL V10.S4, V5.S4, V17.S4
 	VFMUL V8.S4, V2.S4, V14.S4
 	VFMUL V8.S4, V3.S4, V15.S4
 	VFMUL V12.S4, V6.S4, V18.S4
 	VFMUL V12.S4, V7.S4, V19.S4
-	VLD2.P 32(R1), [V0.S4, V1.S4]
+	VLD1.P 32(R1), [V0.S4, V1.S4]
 	VFMLS V11.S4, V5.S4, V16.S4
 	VFMLA V11.S4, V4.S4, V17.S4
 	VFMLS V9.S4, V3.S4, V14.S4
@@ -144,10 +158,18 @@ pair:
 	VFSUB V7.S4, V3.S4, V15.S4
 	VFSUB V9.S4, V4.S4, V16.S4
 	VFADD V8.S4, V5.S4, V17.S4
+	CBZ R15, final
+	VST1.P [V10.S4, V11.S4], 32(R0)
+	VST1.P [V12.S4, V13.S4], 32(R11)
+	VST1.P [V14.S4, V15.S4], 32(R12)
+	VST1.P [V16.S4, V17.S4], 32(R13)
+	B next
+final:
 	VST2.P [V10.S4, V11.S4], 32(R0)
 	VST2.P [V12.S4, V13.S4], 32(R11)
 	VST2.P [V14.S4, V15.S4], 32(R12)
 	VST2.P [V16.S4, V17.S4], 32(R13)
+next:
 	SUBS $4, R14
 	BNE pair
 	MOVD R13, R0
@@ -164,6 +186,7 @@ TEXT ·imageFive32(SB), NOSPLIT, $0-48
 	MOVD factors+24(FP), R3
 	MOVD width+32(FP), R4
 	MOVD stride+40(FP), R13
+	SUB R4, R13, R15
 	ADD R13<<3, R1, R5
 	ADD R13<<3, R5, R6
 	ADD R13<<3, R6, R7
@@ -177,14 +200,14 @@ TEXT ·imageFive32(SB), NOSPLIT, $0-48
 	VLD1R.P 4(R3), [V28.S4]
 	VLD1R (R3), [V29.S4]
 pair:
-	VLD2.P 32(R5), [V2.S4, V3.S4]
-	VLD2.P 32(R2), [V10.S4, V11.S4]
-	VLD2.P 32(R2), [V12.S4, V13.S4]
-	VLD2.P 32(R6), [V4.S4, V5.S4]
-	VLD2.P 32(R7), [V6.S4, V7.S4]
-	VLD2.P 32(R2), [V14.S4, V15.S4]
-	VLD2.P 32(R2), [V16.S4, V17.S4]
-	VLD2.P 32(R8), [V8.S4, V9.S4]
+	VLD1.P 32(R5), [V2.S4, V3.S4]
+	VLD1.P 32(R2), [V10.S4, V11.S4]
+	VLD1.P 32(R2), [V12.S4, V13.S4]
+	VLD1.P 32(R6), [V4.S4, V5.S4]
+	VLD1.P 32(R7), [V6.S4, V7.S4]
+	VLD1.P 32(R2), [V14.S4, V15.S4]
+	VLD1.P 32(R2), [V16.S4, V17.S4]
+	VLD1.P 32(R8), [V8.S4, V9.S4]
 	// Round each real twiddle product before applying its imaginary part.
 	VFMUL V10.S4, V2.S4, V18.S4
 	VFMUL V10.S4, V3.S4, V19.S4
@@ -202,7 +225,7 @@ pair:
 	VFMLA V15.S4, V6.S4, V23.S4
 	VFMLS V17.S4, V9.S4, V24.S4
 	VFMLA V17.S4, V8.S4, V25.S4
-	VLD2.P 32(R1), [V0.S4, V1.S4]
+	VLD1.P 32(R1), [V0.S4, V1.S4]
 	// sum1, sum2, diff1, diff2 in consecutive register pairs.
 	VFADD V24.S4, V18.S4, V2.S4
 	VFADD V25.S4, V19.S4, V3.S4
@@ -245,7 +268,6 @@ pair:
 	VFADD V23.S4, V15.S4, V15.S4
 	VFSUB V24.S4, V16.S4, V16.S4
 	VFSUB V25.S4, V17.S4, V17.S4
-	VST2.P [V0.S4, V1.S4], 32(R0)
 	// Apply the quarter turns while combining conjugate branches.
 	VFADD V15.S4, V10.S4, V2.S4
 	VFSUB V14.S4, V11.S4, V3.S4
@@ -255,10 +277,20 @@ pair:
 	VFADD V16.S4, V13.S4, V7.S4
 	VFSUB V15.S4, V10.S4, V8.S4
 	VFADD V14.S4, V11.S4, V9.S4
+	CBZ R15, final
+	VST1.P [V0.S4, V1.S4], 32(R0)
+	VST1.P [V2.S4, V3.S4], 32(R9)
+	VST1.P [V4.S4, V5.S4], 32(R10)
+	VST1.P [V6.S4, V7.S4], 32(R11)
+	VST1.P [V8.S4, V9.S4], 32(R12)
+	B next
+final:
+	VST2.P [V0.S4, V1.S4], 32(R0)
 	VST2.P [V2.S4, V3.S4], 32(R9)
 	VST2.P [V4.S4, V5.S4], 32(R10)
 	VST2.P [V6.S4, V7.S4], 32(R11)
 	VST2.P [V8.S4, V9.S4], 32(R12)
+next:
 	SUBS $4, R4
 	BNE pair
 	RET
@@ -305,8 +337,13 @@ start:
 	VZIP1 V11.D2, V10.D2, V13.D2
 	VZIP2 V9.D2, V8.D2, V14.D2
 	VZIP2 V11.D2, V10.D2, V15.D2
-	VST1.P [V12.S4, V13.S4], (R0)(R5)
-	VST1.P [V14.S4, V15.S4], (R1)(R5)
+	// Pack each radix-four result into real and imaginary vectors.
+	VUZP1 V13.S4, V12.S4, V0.S4
+	VUZP2 V13.S4, V12.S4, V1.S4
+	VUZP1 V15.S4, V14.S4, V2.S4
+	VUZP2 V15.S4, V14.S4, V3.S4
+	VST1.P [V0.S4, V1.S4], (R0)(R5)
+	VST1.P [V2.S4, V3.S4], (R1)(R5)
 	SUBS $1, R6
 	BNE start
 	RET
