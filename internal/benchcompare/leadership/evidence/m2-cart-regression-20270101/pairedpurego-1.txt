@@ -1,0 +1,96 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitRegression/flags/tree         	       8	  18177203 ns/op	 3220402 B/op	     103 allocs/op
+BenchmarkBitRegression/flags/forest       	       2	 109344979 ns/op	 2148944 B/op	      58 allocs/op
+BenchmarkBitRegression/odd/tree           	       9	  16108106 ns/op	 2960816 B/op	     151 allocs/op
+BenchmarkBitRegression/odd/forest         	       2	 123073583 ns/op	 1159336 B/op	      57 allocs/op
+BenchmarkBitRegression/sparse/tree        	       3	  55313833 ns/op	10606768 B/op	     529 allocs/op
+BenchmarkBitRegression/sparse/forest      	       1	 325933208 ns/op	 2431416 B/op	      66 allocs/op
+BenchmarkBitRegression/dense/tree         	       4	  36683042 ns/op	 5621424 B/op	     286 allocs/op
+BenchmarkBitRegression/dense/forest       	       1	 190393666 ns/op	 2125176 B/op	      71 allocs/op
+BenchmarkBitRegression/continuous/tree    	      21	   7461498 ns/op	 1268656 B/op	      23 allocs/op
+BenchmarkBitRegression/continuous/forest  	       4	  40890916 ns/op	  675188 B/op	      49 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitRegression/flags/tree         	      26	   6251005 ns/op	  657960 B/op	      40 allocs/op
+BenchmarkBitRegression/flags/forest       	       4	  38159292 ns/op	 1643118 B/op	      77 allocs/op
+BenchmarkBitRegression/odd/tree           	      50	   3260432 ns/op	  307244 B/op	      25 allocs/op
+BenchmarkBitRegression/odd/forest         	       7	  21263780 ns/op	  669442 B/op	      72 allocs/op
+BenchmarkBitRegression/sparse/tree        	      40	   3953698 ns/op	  247644 B/op	      18 allocs/op
+BenchmarkBitRegression/sparse/forest      	       7	  20361542 ns/op	  425637 B/op	      71 allocs/op
+BenchmarkBitRegression/dense/tree         	      16	   9910625 ns/op	  449597 B/op	      31 allocs/op
+BenchmarkBitRegression/dense/forest       	       3	  59977917 ns/op	 1006637 B/op	      77 allocs/op
+BenchmarkBitRegression/continuous/tree    	      21	   7510907 ns/op	 1268656 B/op	      23 allocs/op
+BenchmarkBitRegression/continuous/forest  	       4	  41952417 ns/op	  675220 B/op	      49 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitRegression/flags/tree         	      25	   6318237 ns/op	  657960 B/op	      40 allocs/op
+BenchmarkBitRegression/flags/forest       	       4	  38065844 ns/op	 1643118 B/op	      77 allocs/op
+BenchmarkBitRegression/odd/tree           	      51	   3230167 ns/op	  307244 B/op	      25 allocs/op
+BenchmarkBitRegression/odd/forest         	       7	  20697238 ns/op	  669442 B/op	      72 allocs/op
+BenchmarkBitRegression/sparse/tree        	      43	   3733265 ns/op	  247644 B/op	      18 allocs/op
+BenchmarkBitRegression/sparse/forest      	       8	  19637781 ns/op	  422675 B/op	      71 allocs/op
+BenchmarkBitRegression/dense/tree         	      16	   9726609 ns/op	  449597 B/op	      31 allocs/op
+BenchmarkBitRegression/dense/forest       	       3	  57659931 ns/op	 1006637 B/op	      77 allocs/op
+BenchmarkBitRegression/continuous/tree    	      22	   7269002 ns/op	 1268656 B/op	      23 allocs/op
+BenchmarkBitRegression/continuous/forest  	       4	  40199552 ns/op	  675220 B/op	      49 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitRegression/flags/tree         	       9	  16392009 ns/op	 3220401 B/op	     103 allocs/op
+BenchmarkBitRegression/flags/forest       	       2	  99591708 ns/op	 2148944 B/op	      58 allocs/op
+BenchmarkBitRegression/odd/tree           	      10	  14797779 ns/op	 2960816 B/op	     151 allocs/op
+BenchmarkBitRegression/odd/forest         	       2	  89843416 ns/op	 1159328 B/op	      57 allocs/op
+BenchmarkBitRegression/sparse/tree        	       3	  51961236 ns/op	10606768 B/op	     529 allocs/op
+BenchmarkBitRegression/sparse/forest      	       1	 306789500 ns/op	 2431416 B/op	      66 allocs/op
+BenchmarkBitRegression/dense/tree         	       5	  33690950 ns/op	 5621424 B/op	     286 allocs/op
+BenchmarkBitRegression/dense/forest       	       1	 184661875 ns/op	 2125176 B/op	      71 allocs/op
+BenchmarkBitRegression/continuous/tree    	      22	   7346884 ns/op	 1268656 B/op	      23 allocs/op
+BenchmarkBitRegression/continuous/forest  	       4	  40129333 ns/op	  675188 B/op	      49 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitRegression/flags/tree         	       9	  16610384 ns/op	 3220401 B/op	     103 allocs/op
+BenchmarkBitRegression/flags/forest       	       2	  99006438 ns/op	 2148944 B/op	      58 allocs/op
+BenchmarkBitRegression/odd/tree           	      10	  14554025 ns/op	 2960816 B/op	     151 allocs/op
+BenchmarkBitRegression/odd/forest         	       2	  88257812 ns/op	 1159328 B/op	      57 allocs/op
+BenchmarkBitRegression/sparse/tree        	       3	  51228806 ns/op	10606768 B/op	     529 allocs/op
+BenchmarkBitRegression/sparse/forest      	       1	 309159792 ns/op	 2431416 B/op	      66 allocs/op
+BenchmarkBitRegression/dense/tree         	       5	  33988433 ns/op	 5621424 B/op	     286 allocs/op
+BenchmarkBitRegression/dense/forest       	       1	 190943708 ns/op	 2125176 B/op	      71 allocs/op
+BenchmarkBitRegression/continuous/tree    	      21	   7493639 ns/op	 1268656 B/op	      23 allocs/op
+BenchmarkBitRegression/continuous/forest  	       4	  40414198 ns/op	  675188 B/op	      49 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitRegression/flags/tree         	      26	   6046264 ns/op	  657960 B/op	      40 allocs/op
+BenchmarkBitRegression/flags/forest       	       4	  37184531 ns/op	 1643122 B/op	      77 allocs/op
+BenchmarkBitRegression/odd/tree           	      51	   3183174 ns/op	  307244 B/op	      25 allocs/op
+BenchmarkBitRegression/odd/forest         	       7	  20771315 ns/op	  669442 B/op	      72 allocs/op
+BenchmarkBitRegression/sparse/tree        	      44	   3720012 ns/op	  247644 B/op	      18 allocs/op
+BenchmarkBitRegression/sparse/forest      	       8	  20011807 ns/op	  422675 B/op	      71 allocs/op
+BenchmarkBitRegression/dense/tree         	      16	   9843953 ns/op	  449596 B/op	      31 allocs/op
+BenchmarkBitRegression/dense/forest       	       3	  57731542 ns/op	 1006637 B/op	      77 allocs/op
+BenchmarkBitRegression/continuous/tree    	      22	   7301953 ns/op	 1268656 B/op	      23 allocs/op
+BenchmarkBitRegression/continuous/forest  	       4	  40415448 ns/op	  675220 B/op	      49 allocs/op
+PASS

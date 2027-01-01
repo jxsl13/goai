@@ -1162,6 +1162,13 @@ versus 26.47 ms and scored 79.69% versus 78.32%. On the wider
 1024-feature forest, scikit-learn led in accuracy by 18.55 points.
 [Binary tree and forest timings, model checks and memory](internal/benchcompare/leadership/evidence/m2-cart-bits-20270101/README.md).
 
+On 2048×512 sparse binary inputs, the regression tree fit fell from
+52.31 to 2.84 ms at one worker and the eight-tree forest from 317.92
+to 19.21 ms. In a separate comparison against prebuilt scikit-learn
+CSC input, GoAI fit the tree 2.55× and the forest 1.15× as fast.
+Forest holdout RMSE was 0.2945 for GoAI and 0.2943 for scikit-learn.
+[Regression fit times, model parity and memory](internal/benchcompare/leadership/evidence/m2-cart-regression-20270101/README.md).
+
 On M2 Pro, the 100-tree random forest classifier fit 3.48× as fast as
 scikit-learn with all cores and scored 91.30% versus 91.13% accuracy.
 Histogram boosting predicted 1.46× as fast as all-core XGBoost on the
