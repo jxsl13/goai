@@ -1,0 +1,156 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestBatch/three/cls         	     414	    416410 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/three/reg         	     484	    360088 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/cls           	     286	    578729 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/reg           	     214	    736311 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/cls        	     384	    378181 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/reg        	     525	    321529 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/cls           	     211	   1014823 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/reg           	     351	    453950 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/cls       	     367	    469043 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/reg       	     298	    557765 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/cls         	     385	    453037 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/reg         	     367	    459045 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/cls          	     120	   1430876 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/reg          	      92	   1786022 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/cls          	     182	    911246 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/reg          	     186	    898522 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/few/cls           	    1728	     98553 ns/op	   12288 B/op	       2 allocs/op
+BenchmarkForestBatch/few/reg           	    1894	     89622 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/cls          	     180	    926501 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/reg          	     188	    883752 ns/op	    8192 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestBatch/three/cls         	     748	    196978 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/three/reg         	    1514	    131566 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/cls           	     312	    539940 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/reg           	     296	    572116 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/cls        	    4117	     41756 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/reg        	    4494	     38454 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/cls           	    1814	     93474 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/reg           	    1867	     91477 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/cls       	     696	    245494 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/reg       	     702	    241300 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/cls         	     379	    440121 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/reg         	     369	    455539 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/cls          	     156	   1153616 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/reg          	      81	   1876515 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/cls          	     176	    947688 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/reg          	     180	    923800 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/few/cls           	    1760	    119343 ns/op	   12288 B/op	       2 allocs/op
+BenchmarkForestBatch/few/reg           	    1785	     97998 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/cls          	     276	    605707 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/reg          	     235	   1042537 ns/op	    8192 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestBatch/three/cls         	     855	    209288 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/three/reg         	    1184	    135347 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/cls           	     296	    570355 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/reg           	     290	    666151 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/cls        	    4060	     43370 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/reg        	    4309	     39338 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/cls           	    1726	     98567 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/reg           	    1816	     93673 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/cls       	     546	    304146 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/reg       	     687	    245391 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/cls         	     289	    514739 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/reg         	     289	    928376 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/cls          	     124	   1278854 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/reg          	     106	   1563571 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/cls          	     176	    951616 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/reg          	     168	    961894 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/few/cls           	    1576	     97935 ns/op	   12288 B/op	       2 allocs/op
+BenchmarkForestBatch/few/reg           	    1813	     93679 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/cls          	     250	    803945 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/reg          	     254	    698080 ns/op	    8192 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestBatch/three/cls         	     423	    396693 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/three/reg         	     494	    337341 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/cls           	     309	    573137 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/reg           	     226	    748225 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/cls        	     470	    351221 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/reg        	     523	    326999 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/cls           	     273	    621284 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/reg           	     387	    479776 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/cls       	     355	    472138 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/reg       	     301	    622290 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/cls         	     199	    724360 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/reg         	     360	    479558 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/cls          	     172	    974534 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/reg          	     110	   1506600 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/cls          	     151	   1052204 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/reg          	     152	   1278040 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/few/cls           	     852	    223471 ns/op	   12288 B/op	       2 allocs/op
+BenchmarkForestBatch/few/reg           	    1054	    241074 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/cls          	      94	   1579154 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/reg          	     178	    921933 ns/op	    8192 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestBatch/three/cls         	     422	    405828 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/three/reg         	     492	    340821 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/cls           	     309	    552181 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/reg           	     218	    722877 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/cls        	     486	    340335 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/reg        	     536	    313234 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/cls           	     280	    602732 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/reg           	     418	    401716 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/cls       	     386	    434223 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/reg       	     314	    540947 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/cls         	     396	    424950 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/reg         	     380	    444967 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/cls          	     175	    946825 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/reg          	     115	   1453380 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/cls          	     187	    891541 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/reg          	     192	    871967 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/few/cls           	    1794	     94430 ns/op	   12288 B/op	       2 allocs/op
+BenchmarkForestBatch/few/reg           	    1894	     89526 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/cls          	     181	    925194 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/reg          	     189	    881178 ns/op	    8192 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestBatch/three/cls         	    1063	    157577 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/three/reg         	    1584	    106498 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/cls           	     320	    523410 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/six/reg           	     303	    561070 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/cls        	    4188	     40493 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/stumps/reg        	    4561	     37178 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/cls           	    1834	     91765 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/two/reg           	    1904	     89012 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/cls       	     703	    238527 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/shallow/reg       	     712	    237037 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/cls         	     394	    418690 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/mixed/reg         	     387	    432864 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/cls          	     181	    925508 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/deep/reg          	     100	   1431404 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/cls          	     189	    888983 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/many/reg          	     193	    862669 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/few/cls           	    1818	     91986 ns/op	   12288 B/op	       2 allocs/op
+BenchmarkForestBatch/few/reg           	    1922	     88093 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/cls          	     288	    582424 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkForestBatch/tail/reg          	     343	    489525 ns/op	    8192 B/op	       1 allocs/op
+PASS

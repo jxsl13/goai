@@ -1,0 +1,13 @@
+=== RUN   TestExportForestBatch
+    forest_batch_workload_test.go:71: three classifier 979 nodes, regressor 967 nodes
+    forest_batch_workload_test.go:71: six classifier 6791 nodes, regressor 9145 nodes
+    forest_batch_workload_test.go:71: stumps classifier 300 nodes, regressor 300 nodes
+    forest_batch_workload_test.go:71: two classifier 694 nodes, regressor 692 nodes
+    forest_batch_workload_test.go:71: shallow classifier 2688 nodes, regressor 2832 nodes
+    forest_batch_workload_test.go:71: mixed classifier 6210 nodes, regressor 11860 nodes
+    forest_batch_workload_test.go:71: deep classifier 22384 nodes, regressor 129368 nodes
+    forest_batch_workload_test.go:71: many classifier 13268 nodes, regressor 17392 nodes
+    forest_batch_workload_test.go:71: few classifier 1704 nodes, regressor 1954 nodes
+    forest_batch_workload_test.go:71: tail classifier 6871 nodes, regressor 6619 nodes
+--- PASS: TestExportForestBatch (0.60s)
+PASS

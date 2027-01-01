@@ -22,3 +22,47 @@ func nativeLeavesRows(t forestTree, root int, rows [][]float64, out *[walkBlock]
 	forestWalk(&t[0], nil, nil, &out[0], min(len(rows), walkBlock), &scratch, &rows[0], root)
 	return true
 }
+
+const maxLevelDepth = 6
+
+//go:noescape
+func forestFour(out *[4]float64, rows *[]float64, nodes *forestNode, count, depth int, votes *[4][64]int)
+
+// Sum regression values or binary votes in tree order. Multiclass
+// trees instead use four independent histograms of 64 class indices.
+func (f *forest) predictLevels(x [][]float64, values []float64, labels, classes []int) {
+	var sum [4]float64
+	var votes [4][64]int
+	var hist *[4][64]int
+	if len(classes) > 2 {
+		hist = &votes
+	}
+	for i := 0; i < len(x); i += 4 {
+		if hist != nil {
+			for j := range votes {
+				clear(votes[j][:len(classes)])
+			}
+		}
+		count := min(4, len(x)-i)
+		rows := &x[i]
+		var tail [4][]float64
+		if count < 4 {
+			// Supply a validated row for each inactive lane.
+			for j := range tail {
+				tail[j] = x[i+min(j, count-1)]
+			}
+			rows = &tail[0]
+		}
+		forestFour(&sum, rows, &f.nodes[0], len(f.roots), f.depth, hist)
+		for j, v := range sum[:count] {
+			switch {
+			case labels == nil:
+				values[i+j] = v / float64(len(f.roots))
+			case hist != nil:
+				labels[i+j] = classes[mostVotes(votes[j][:len(classes)])]
+			default:
+				labels[i+j] = f.binaryLabel(classes, v)
+			}
+		}
+	}
+}

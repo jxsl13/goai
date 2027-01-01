@@ -1,0 +1,252 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestLatency/three/cls1         	  369301	       391.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg1         	  424971	       341.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls3         	  125761	      1185 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg3         	  144296	      1001 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls16        	   23464	      6109 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg16        	   27673	      5277 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls1           	  283917	       503.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg1           	  217470	       667.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls3           	   85363	      1825 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg3           	   71667	      2335 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls16          	   16849	      8542 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg16          	   13370	     10811 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls1        	  944959	       149.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg1        	  415598	       343.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls3        	  292179	       494.1 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg3        	  151436	       956.6 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls16       	   58166	      2518 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg16       	   28623	      5036 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls1           	  712209	       202.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg1           	  364060	       407.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls3           	  214228	       670.8 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg3           	  122580	      1188 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls16          	   42406	      3428 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg16          	   22939	      6310 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls1       	  337568	       426.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg1       	  261640	       545.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls3       	  117787	      1205 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg3       	   89750	      1614 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls16      	   20786	      6903 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg16      	   16929	      8466 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls1          	  147325	       971.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg1          	  165342	       874.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls3          	   52198	      2774 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg3          	   54694	      2654 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls16         	    9721	     14595 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg16         	    8508	     14248 ns/op	     128 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestLatency/three/cls1         	  358431	       389.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg1         	  430401	       347.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls3         	  125120	      1161 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg3         	  145072	      1052 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls16        	   57465	      2494 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg16        	   80163	      1795 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls1           	  284373	       505.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg1           	  213471	       674.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls3           	   87120	      1635 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg3           	   74653	      1951 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls16          	   16735	      8632 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg16          	   16034	      8973 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls1        	  994045	       149.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg1        	  444146	       336.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls3        	  289815	       491.8 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg3        	  154497	       960.2 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls16       	  214413	       671.8 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg16       	  234571	       623.0 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls1           	  728283	       200.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg1           	  354588	       390.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls3           	  224529	       650.2 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg3           	  124226	      1159 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls16          	   99060	      1476 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg16          	   97179	      1473 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls1       	  348028	       412.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg1       	  272953	       539.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls3       	  120026	      1211 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg3       	   91494	      1577 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls16      	   37766	      3858 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg16      	   35468	      3885 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls1          	  149762	       960.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg1          	  161984	       900.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls3          	   51722	      2749 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg3          	   55207	      2622 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls16         	   15920	      9070 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg16         	   18342	      7843 ns/op	     128 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestLatency/three/cls1         	  370294	       386.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg1         	  423300	       336.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls3         	  123802	      1152 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg3         	  147955	       979.0 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls16        	   58609	      2469 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg16        	   83035	      1774 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls1           	  274834	       519.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg1           	  215821	       666.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls3           	   86502	      1663 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg3           	   72520	      2019 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls16          	   16864	      8538 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg16          	   15931	      9246 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls1        	  988840	       148.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg1        	  400872	       354.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls3        	  245098	       514.6 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg3        	  152072	       943.3 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls16       	  218929	       695.7 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg16       	  231124	       635.3 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls1           	  703509	       203.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg1           	  359373	       403.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls3           	  218197	       663.4 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg3           	  121071	      1196 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls16          	   93963	      1588 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg16          	   95401	      1498 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls1       	  346924	       425.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg1       	  261673	       559.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls3       	  115544	      1234 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg3       	   89800	      1600 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls16      	   37740	      3881 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg16      	   37573	      3859 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls1          	  145549	       981.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg1          	  162068	       890.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls3          	   51489	      2804 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg3          	   53924	      2662 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls16         	   15276	      9417 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg16         	   17784	      8149 ns/op	     128 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestLatency/three/cls1         	  334876	       398.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg1         	  420463	       340.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls3         	  122068	      1162 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg3         	  143818	       995.5 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls16        	   23323	      6175 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg16        	   27476	      5269 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls1           	  289321	       547.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg1           	  172812	       867.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls3           	   85618	      1671 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg3           	   72156	      1998 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls16          	   17022	      8454 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg16          	   13336	     10763 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls1        	  969098	       148.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg1        	  441018	       326.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls3        	  289308	       491.9 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg3        	  151688	       955.1 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls16       	   57548	      2507 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg16       	   28719	      4993 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls1           	  704041	       201.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg1           	  355910	       408.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls3           	  213194	       665.9 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg3           	  123505	      1188 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls16          	   42628	      3354 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg16          	   22903	      6240 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls1       	  336519	       423.9 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg1       	  257433	       558.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls3       	  117205	      1224 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg3       	   88056	      1619 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls16      	   20544	      7053 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg16      	   16705	      8562 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls1          	  149806	       975.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg1          	  160206	       898.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls3          	   51357	      2813 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg3          	   53313	      2673 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls16         	    9688	     14629 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg16         	   10000	     14189 ns/op	     128 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestLatency/three/cls1         	  367654	       395.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg1         	  431778	       339.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls3         	  123954	      1713 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg3         	   91981	      1406 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls16        	   23292	      6210 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg16        	   27445	      5235 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls1           	  281671	       507.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg1           	  182054	       700.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls3           	   86720	      1726 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg3           	   69915	      1994 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls16          	   16906	      8599 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg16          	   13010	     10982 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls1        	  962004	       148.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg1        	  436197	       330.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls3        	  293515	       492.4 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg3        	  147471	       951.6 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls16       	   57888	      2607 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg16       	   28904	      5044 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls1           	  719370	       206.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg1           	  349369	       413.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls3           	  214636	       682.4 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg3           	  120973	      1180 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls16          	   42486	      3376 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg16          	   22914	      6316 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls1       	  332854	       423.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg1       	  264352	       553.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls3       	  116536	      1230 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg3       	   87123	      1629 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls16      	   20632	      7023 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg16      	   16728	      8615 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls1          	  144972	       987.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg1          	  160723	       898.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls3          	   52184	      2760 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg3          	   54037	      2684 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls16         	    9687	     14823 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg16         	    9993	     14069 ns/op	     128 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestLatency/three/cls1         	  375226	       388.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg1         	  414969	       342.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls3         	  123430	      1168 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg3         	  143391	      1002 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/three/cls16        	   57081	      2586 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/three/reg16        	   80620	      1786 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls1           	  283892	       500.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg1           	  219333	       666.6 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls3           	   85113	      1695 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg3           	   70599	      2044 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/six/cls16          	   16586	      8675 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/six/reg16          	   15627	      9189 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls1        	  919588	       152.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg1        	  433669	       329.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls3        	  285458	       499.9 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg3        	  150541	       957.9 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/cls16       	  211375	       693.4 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/stumps/reg16       	  223611	       660.3 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls1           	  717294	       203.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg1           	  358038	       410.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls3           	  215070	       674.7 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg3           	  121010	      1195 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/two/cls16          	   94105	      1545 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/two/reg16          	   96988	      1506 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls1       	  335415	       445.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg1       	  264160	       558.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls3       	  114924	      1248 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg3       	   88275	      1642 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/cls16      	   35856	      4017 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/shallow/reg16      	   36042	      4074 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls1          	  144488	      1002 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg1          	  157329	       932.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls3          	   47658	      2972 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg3          	   50829	      2760 ns/op	      24 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/cls16         	   14832	      9739 ns/op	     128 B/op	       1 allocs/op
+BenchmarkForestLatency/tail/reg16         	   17673	      8188 ns/op	     128 B/op	       1 allocs/op
+PASS

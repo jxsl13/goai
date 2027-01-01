@@ -146,6 +146,11 @@ func (cfg forestConfig) fitTrees(x [][]float64, yi []int, yf []float64, classes,
 			trees[t] = b.buildForestTree(n, d)
 		}
 	})
+	if regression || classes >= 2 && classes <= 64 {
+		if f := joinShallow(trees, cfg.tree.maxDepth); f != nil {
+			return f
+		}
+	}
 	return joinTrees(trees)
 }
 
@@ -218,7 +223,7 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 	if serialForest(len(x), len(m.trees.roots)) {
 		m.vote(x, out[:len(x)])
 	} else {
-		forestRows(len(x), func(lo, hi int) { m.vote(x[lo:hi], out[lo:hi]) })
+		forestRows(len(x), m.trees.depth != 0, func(lo, hi int) { m.vote(x[lo:hi], out[lo:hi]) })
 	}
 	return out, nil
 }
@@ -231,10 +236,14 @@ func serialForest(n, trees int) bool {
 
 // forestRows gives work consecutive rows. Workers claim blocks to balance
 // different tree depths and core speeds.
-func forestRows(n int, work func(lo, hi int)) {
+func forestRows(n int, levels bool, work func(lo, hi int)) {
 	workers := min(runtime.GOMAXPROCS(0), n)
 	// Full blocks for large batches, smaller chunks for short requests.
 	grain := max(1, min(walkBlock, n/(4*workers)))
+	// Keep complete groups of four in the same worker.
+	if levels {
+		grain = (grain + 3) &^ 3
+	}
 	var next atomic.Int64
 	parallel.Rows(workers, func(_, _ int) {
 		for {
@@ -249,6 +258,10 @@ func forestRows(n int, work func(lo, hi int)) {
 
 // vote counts indices in the sorted class space shared by every bootstrap tree.
 func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
+	if m.trees.depth != 0 && len(x) >= 4 {
+		m.trees.predictLevels(x, nil, out, m.classes)
+		return
+	}
 	if m.quick {
 		m.voteQuick(x, out)
 		return
@@ -460,12 +473,16 @@ func (m *RandomForestRegressor) Predict(x [][]float64) ([]float64, error) {
 	if serialForest(len(x), len(f.roots)) {
 		f.average(x, out[:len(x)])
 	} else {
-		forestRows(len(x), func(lo, hi int) { f.average(x[lo:hi], out[lo:hi]) })
+		forestRows(len(x), f.depth != 0, func(lo, hi int) { f.average(x[lo:hi], out[lo:hi]) })
 	}
 	return out, nil
 }
 
 func (f *forest) average(x [][]float64, out []float64) {
+	if f.depth != 0 && len(x) >= 4 {
+		f.predictLevels(x, out, nil, nil)
+		return
+	}
 	if f.acrossRows(len(x)) {
 		f.sumRows(x, out)
 	} else {
