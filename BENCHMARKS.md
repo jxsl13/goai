@@ -1197,6 +1197,13 @@ and 88.43% for 100 default rounds. At 100 rounds the optional Newton
 update reached 91.72% in 18.49 ms.
 [Equal-round comparisons, log loss and memory](internal/benchcompare/leadership/evidence/m2-boost-newton-20261231/README.md).
 
+Counting byte-valued features reduced a one-worker 2048×512 sparse
+binary histogram regression fit from 54.06 to 11.08 ms on M2 Pro.
+In a separate twelve-worker comparison the same fit took 5.12 ms
+versus 18.09 ms for XGBoost, both with held-out R² of 0.6508. The
+sparse classifier scored 63.48% versus 65.04% for XGBoost.
+[Discrete boosting fit times, quality and memory](internal/benchcompare/leadership/evidence/m2-discrete-gbm-20270101/README.md).
+
 On five PCA fixtures, GoAI was 2.22–7.50× as fast as scikit-learn's
 full SVD on M2 Pro. The automatic solver was faster than GoAI on both tall
 matrices. GoAI led by 2.20–6.24× on the three wide matrices.
