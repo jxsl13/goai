@@ -8209,3 +8209,85 @@ complete feed-forward layer.
 ```sh
 GOEXPERIMENT=simd go test ./backend/cpuq8k -run '^TestIQ4XSStrict' -count=1
 ```
+
+### IQ4_XS channel tiles
+
+Check a sudden change in the comparison runtime before targeting it.
+The installed llama.cpp CPU build loads a BLAS backend. The upstream
+[ggml BLAS dispatcher](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-blas/ggml-blas.cpp)
+checks a minimum batch of 32 for matrix multiplication. After calling
+`ggml_backend_load_all`, use `ggml_backend_reg_by_name("BLAS")`
+and `ggml_backend_unload` before model initialization in the control.
+Check that a second lookup returns null. Keep eight CPU threads,
+disable GPU offload and clear the context before each timing.
+
+Use the same 9B IQ4_XS file and prompt IDs as in the
+[previous screen](#iq4_xs-strict-prompt-batches). Sweep 16, 20, 24,
+28, 30, 31, 32, 33, 36, 40, 48 and 64 inputs. Monitor for other
+CPU benchmarks, builds and tests. Discard overlapping trials.
+Mean milliseconds from two processes per configuration follow.
+
+| Input | llama.cpp default CPU | llama.cpp without BLAS |
+| --- | --- | --- |
+| 16 | 501.5 | 472.5 |
+| 31 | 884 | 847.5 |
+| 32 | 2335.5 | 869.5 |
+| 33 | 2506 | 899.5 |
+| 64 | 2771.5 | 1725.5 |
+
+The 32-token jump disappeared. Use the faster CPU configuration
+when judging the remaining gap. Both produced identical greedy
+choices across this sweep.
+
+For GoAI, four widened input rows at width 12288 occupy 384 KiB.
+Instead of streaming all four rows again for every channel, keep
+one 8 KiB slice of 256 inputs per row in use for up to 32 channels.
+Store the four double sums per channel locally. Preserve the order
+of blocks within each output. Give faster cores additional channel
+tiles as they finish. In an exploratory 32-token pair, dynamic
+scheduling alone took 2391.5 ms, adding input reuse took 2128.5 ms
+and the parent took 2981.5 ms.
+
+Compare the final fixed tiles to `e363313b7` with Go 1.27.5, cgo,
+SIMD, CPUQ8K and 12 logical CPUs on M2 Pro. Run revision, parent,
+parent and revision at 4, 8, 16 and 32 tokens, with an experimental
+variable-width scheduler between each adjacent revision and parent.
+Repeat in reverse order without the experimental scheduler, adding
+the other lengths in the table. Use the [CPU timing protocol](#cpu-timing-protocol)
+and report medians across the resulting two or four processes.
+
+| Input | Parent ms | Revision ms | Speedup |
+| --- | --- | --- | --- |
+| 3 | 646.5 | 658 | 0.98× |
+| 4 | 436.5 | 318 | 1.37× |
+| 5 | 719.5 | 542.5 | 1.33× |
+| 8 | 832 | 568 | 1.46× |
+| 15 | 1446.5 | 1115 | 1.30× |
+| 16 | 1439.5 | 1136 | 1.27× |
+| 31 | 2711 | 2189 | 1.24× |
+| 32 | 2795.5 | 2181.5 | 1.28× |
+| 33 | 3024 | 2484 | 1.22× |
+
+Three inputs bypass this kernel. All greedy choices and all 36
+full score vectors from the previous screen matched the parent.
+At 32 inputs GoAI edged past the default llama.cpp CPU mean but
+still took 2.51× as long as the BLAS-disabled control.
+
+For the isolated projection benchmark use the same test file on
+both revisions. Run parent, revision, revision, parent with two
+samples per process. Median speedups on 32-row projections follow.
+
+| Worker limit | 4096 inputs to 12288 | 12288 inputs to 4096 |
+| --- | --- | --- |
+| 1 | 0.97× | 1.23× |
+| 4 | 0.98× | 1.98× |
+| 8 | 0.98× | 1.38× |
+| 12 | 1.29× | 1.61× |
+
+The smaller input already fits more readily in cache. It slowed
+slightly below twelve workers. The wider input benefited at every
+tested limit.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/cpuq8k -run '^TestIQ4XS' -bench BenchmarkIQ4XSChannelTiles -benchtime=5x -count=2
+```
