@@ -1,0 +1,99 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseRegTree/narrow                  8          15006583 ns/op         2788290 B/op         82 allocs/op
+BenchmarkSparseRegTree/topics                  2          65754167 ns/op        10704576 B/op        276 allocs/op
+BenchmarkSparseRegTree/wide                    1         141300250 ns/op        21147840 B/op       1042 allocs/op
+BenchmarkSparseRegTree/quantized               2          65667770 ns/op        10686144 B/op        275 allocs/op
+BenchmarkSparseRegTree/noisy                   5          26893942 ns/op         4016064 B/op        208 allocs/op
+BenchmarkSparseRegTree/offset                 21           6517964 ns/op         1365184 B/op        144 allocs/op
+BenchmarkSparseRegTree/control                48           3032316 ns/op          614976 B/op         18 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegTree/narrow                    48           2921056 ns/op          836096 B/op         21 allocs/op
+BenchmarkCSRRegTree/topics                    32           4485452 ns/op         1157312 B/op         23 allocs/op
+BenchmarkCSRRegTree/wide                      73           1970231 ns/op          533696 B/op         21 allocs/op
+BenchmarkCSRRegTree/quantized                 31           4603401 ns/op         1260696 B/op       1575 allocs/op
+BenchmarkCSRRegTree/noisy                    100           1367431 ns/op          419520 B/op         19 allocs/op
+BenchmarkCSRRegTree/offset                    32           4284283 ns/op          257472 B/op         21 allocs/op
+BenchmarkCSRRegTree/control                   45           3080129 ns/op          642240 B/op         19 allocs/op
+BenchmarkSparseRegTree/narrow                 39           3387609 ns/op          853237 B/op         23 allocs/op
+BenchmarkSparseRegTree/topics                 26           5189008 ns/op         1187974 B/op         24 allocs/op
+BenchmarkSparseRegTree/wide                   56           2482234 ns/op          540245 B/op         22 allocs/op
+BenchmarkSparseRegTree/quantized              31           4464079 ns/op         1015034 B/op         23 allocs/op
+BenchmarkSparseRegTree/noisy                  84           1661422 ns/op          423533 B/op         20 allocs/op
+BenchmarkSparseRegTree/offset                 22           6210962 ns/op         1365184 B/op        144 allocs/op
+BenchmarkSparseRegTree/control                49           2886425 ns/op          614976 B/op         18 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegTree/narrow                    49           2799138 ns/op          836096 B/op         21 allocs/op
+BenchmarkCSRRegTree/topics                    33           4224736 ns/op         1157312 B/op         23 allocs/op
+BenchmarkCSRRegTree/wide                      76           1892528 ns/op          533696 B/op         21 allocs/op
+BenchmarkCSRRegTree/quantized                 33           4397422 ns/op         1260696 B/op       1575 allocs/op
+BenchmarkCSRRegTree/noisy                    100           1311811 ns/op          419520 B/op         19 allocs/op
+BenchmarkCSRRegTree/offset                    34           4100368 ns/op          257472 B/op         21 allocs/op
+BenchmarkCSRRegTree/control                   48           2959069 ns/op          642240 B/op         19 allocs/op
+BenchmarkSparseRegTree/narrow                 43           3230387 ns/op          851652 B/op         22 allocs/op
+BenchmarkSparseRegTree/topics                 27           4984358 ns/op         1186841 B/op         24 allocs/op
+BenchmarkSparseRegTree/wide                   56           2487079 ns/op          540245 B/op         22 allocs/op
+BenchmarkSparseRegTree/quantized              32           4449911 ns/op         1014298 B/op         23 allocs/op
+BenchmarkSparseRegTree/noisy                  85           1660443 ns/op          423487 B/op         20 allocs/op
+BenchmarkSparseRegTree/offset                 22           6233193 ns/op         1365184 B/op        144 allocs/op
+BenchmarkSparseRegTree/control                49           2890483 ns/op          614976 B/op         18 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseRegTree/narrow                  9          14396083 ns/op         2788289 B/op         82 allocs/op
+BenchmarkSparseRegTree/topics                  2          62587584 ns/op        10704576 B/op        276 allocs/op
+BenchmarkSparseRegTree/wide                    1         131790750 ns/op        21147840 B/op       1042 allocs/op
+BenchmarkSparseRegTree/quantized               2          61416208 ns/op        10686144 B/op        275 allocs/op
+BenchmarkSparseRegTree/noisy                   5          25627983 ns/op         4016064 B/op        208 allocs/op
+BenchmarkSparseRegTree/offset                 22           6221352 ns/op         1365184 B/op        144 allocs/op
+BenchmarkSparseRegTree/control                49           2879351 ns/op          614976 B/op         18 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseRegTree/narrow                  9          14358366 ns/op         2788289 B/op         82 allocs/op
+BenchmarkSparseRegTree/topics                  2          62550166 ns/op        10704576 B/op        276 allocs/op
+BenchmarkSparseRegTree/wide                    1         132564708 ns/op        21147840 B/op       1042 allocs/op
+BenchmarkSparseRegTree/quantized               2          61626042 ns/op        10686144 B/op        275 allocs/op
+BenchmarkSparseRegTree/noisy                   5          25692592 ns/op         4016064 B/op        208 allocs/op
+BenchmarkSparseRegTree/offset                 22           6655780 ns/op         1365184 B/op        144 allocs/op
+BenchmarkSparseRegTree/control                46           3062331 ns/op          614976 B/op         18 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegTree/narrow                    48           2922511 ns/op          836096 B/op         21 allocs/op
+BenchmarkCSRRegTree/topics                    32           4404154 ns/op         1157312 B/op         23 allocs/op
+BenchmarkCSRRegTree/wide                      73           1970396 ns/op          533696 B/op         21 allocs/op
+BenchmarkCSRRegTree/quantized                 31           4585255 ns/op         1260696 B/op       1575 allocs/op
+BenchmarkCSRRegTree/noisy                    100           1368661 ns/op          419520 B/op         19 allocs/op
+BenchmarkCSRRegTree/offset                    33           4279746 ns/op          257472 B/op         21 allocs/op
+BenchmarkCSRRegTree/control                   46           3085245 ns/op          642240 B/op         19 allocs/op
+BenchmarkSparseRegTree/narrow                 42           3375850 ns/op          852021 B/op         23 allocs/op
+BenchmarkSparseRegTree/topics                 26           5263720 ns/op         1187974 B/op         24 allocs/op
+BenchmarkSparseRegTree/wide                   52           2630224 ns/op          540743 B/op         22 allocs/op
+BenchmarkSparseRegTree/quantized              30           4718718 ns/op         1015818 B/op         23 allocs/op
+BenchmarkSparseRegTree/noisy                  80           1749082 ns/op          419605 B/op         20 allocs/op
+BenchmarkSparseRegTree/offset                 21           6514101 ns/op         1365184 B/op        144 allocs/op
+BenchmarkSparseRegTree/control                46           3029711 ns/op          614976 B/op         18 allocs/op
+PASS
