@@ -7,9 +7,15 @@ import "math"
 // list per node therefore suffices for all left sums. The total and
 // Newton leaf update still require first-feature order.
 type pairGrower struct {
+	*orderedGrower
+	first []uint8
+}
+
+// orderedGrower shares stable sample selection and histogram storage
+// between the exact two-value and ordinal paths.
+type orderedGrower struct {
 	*histBuilder
 	ordered, right []int
-	first          []uint8
 	selected       []bool
 }
 
@@ -68,18 +74,25 @@ func newPairGrower(c gbmConfig, x [][]float64, n, d int) *pairGrower {
 		}
 		first[i] = uint8(row[0])
 	}
-	return &pairGrower{
+	return &pairGrower{first: first, orderedGrower: newOrderedGrower(c, n, d, codes, edges, 2, 1)}
+}
+
+func newOrderedGrower(c gbmConfig, n, d int, codes []uint16, edges [][]float64, levels, depth int) *orderedGrower {
+	hist := make([][]histBin, depth)
+	for i := range hist {
+		hist[i] = make([]histBin, d*levels)
+	}
+	return &orderedGrower{
 		histBuilder: &histBuilder{
 			n: n, d: d, maxDepth: c.maxDepth, minLeaf: c.minSamplesLeaf, newton: c.newton,
-			edges: edges, binned: codes, flat: true, nbins: 2,
-			hist:   [][]histBin{make([]histBin, d*2)},
+			edges: edges, binned: codes, flat: true, nbins: levels, hist: hist,
 			idxbuf: make([]int, n), contrib: make([]float64, n),
 		},
-		first: first, ordered: make([]int, n), right: make([]int, n), selected: make([]bool, n),
+		ordered: make([]int, n), right: make([]int, n), selected: make([]bool, n),
 	}
 }
 
-func (b *pairGrower) grow(y []float64, idx []int) *gbmTree {
+func (b *orderedGrower) samples(y []float64, idx []int) []int {
 	b.y = y
 	b.wantContrib = len(idx) == b.n
 	ids := b.idxbuf[:0]
@@ -98,7 +111,11 @@ func (b *pairGrower) grow(y []float64, idx []int) *gbmTree {
 			}
 		}
 	}
-	return &gbmTree{root: b.node(ids, 0)}
+	return ids
+}
+
+func (b *pairGrower) grow(y []float64, idx []int) *gbmTree {
+	return &gbmTree{root: b.node(b.samples(y, idx), 0)}
 }
 
 func (b *pairGrower) node(ids []int, depth int) *gbmNode {

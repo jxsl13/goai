@@ -20,6 +20,10 @@ var discreteGBMCases = []discreteGBMCase{
 	{"sparse", 2048, 512, 2, 32},
 	{"dense", 2048, 256, 2, 2},
 	{"ordinal", 4096, 64, 8, 0},
+	{"ternary", 8192, 32, 3, 0},
+	{"ratings", 8193, 127, 5, 0},
+	{"levels", 4096, 96, 32, 0},
+	{"palette", 2048, 128, 64, 0},
 	{"bytes", 4096, 64, 256, 0},
 	{"continuous", 4096, 64, 0, 0},
 }
