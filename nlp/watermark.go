@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 )
 
 // wmScratch holds the reusable per-call scratch of BiasLogits: the identity
@@ -51,6 +52,7 @@ type Watermark struct {
 	Gamma     float64 // green-list fraction γ ∈ (0,1)
 	Delta     float64 // logit bias δ added to green tokens (soft watermark)
 	Key       uint64  // secret key seeding the green-list PRF
+	Hashed    bool    // decide each token by its own hash, see WithWatermarkHashedLists
 }
 
 // WatermarkOption configures a Watermark via the functional-options idiom (§C12).
@@ -94,6 +96,22 @@ func WithWatermarkDelta(d float64) WatermarkOption { return func(w *Watermark) {
 // on the key being secret (Kirchenbauer et al. 2023, §R219).
 func WithWatermarkKey(k uint64) WatermarkOption { return func(w *Watermark) { w.Key = k } }
 
+// WithWatermarkHashedLists decides whether a token is green from a keyed hash of
+// the previous token and the token itself, instead of shuffling the vocabulary.
+//
+// In plain terms: a detector can test one token without first rebuilding the whole
+// green list, so checking a text takes nanoseconds per token at any vocabulary size.
+// Each token is green with probability γ, so the z-statistic keeps its meaning, but a
+// list holds about γ·|V| tokens instead of exactly ⌊γ·|V|⌋. With a vocabulary of a few
+// dozen tokens a list can even be empty; keep the default there.
+//
+// Generation and detection must agree on this setting. It selects different green
+// lists, so text marked without it is not detected with it, and the reverse. Like the
+// default generator, the hash is not a cryptographic one.
+//
+// Default false: lists stay compatible with text that is already marked.
+func WithWatermarkHashedLists(on bool) WatermarkOption { return func(w *Watermark) { w.Hashed = on } }
+
 // NewWatermark builds a watermark over a vocabulary of vocabSize with the defaults γ=0.25,
 // δ=2.0 and key 0 (γ=0.25 is the official lm-watermarking repo's recommended default; the
 // paper's headline analysis uses γ=0.5 — set it with WithWatermarkGamma).
@@ -113,6 +131,30 @@ func NewWatermark(vocabSize int, opts ...WatermarkOption) (*Watermark, error) {
 
 // greenSize is ⌊γ·|V|⌋, the number of green tokens per step.
 func (w *Watermark) greenSize() int { return int(w.Gamma * float64(w.VocabSize)) }
+
+// splitMix is the output function of SplitMix64 (Steele, Lea & Flood 2014). It is a
+// bijection, so no key or token can collapse the values that follow from it.
+func splitMix(x uint64) uint64 {
+	x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+	x = (x ^ x>>27) * 0x94d049bb133111eb
+	return x ^ x>>31
+}
+
+const splitMixStep = 0x9e3779b97f4a7c15
+
+// hashedList returns the seed of the hashed green list that follows prevToken.
+func (w *Watermark) hashedList(prevToken int) uint64 {
+	return splitMix(splitMix(w.Key+splitMixStep) + uint64(prevToken)*splitMixStep)
+}
+
+// hashedGreen reports whether token belongs to the list: output number token of the
+// SplitMix64 stream seeded by list, read as a fraction of 2^64, lies below gamma.
+func hashedGreen(list, limit uint64, token int) bool {
+	return splitMix(list+(uint64(token)+1)*splitMixStep) < limit
+}
+
+// hashedLimit is gamma as a fraction of 2^64.
+func (w *Watermark) hashedLimit() uint64 { return uint64(math.Ldexp(w.Gamma, 64)) }
 
 // seedGreen runs the (Key, prevToken)-seeded partial Fisher–Yates over perm so
 // that perm[0:g] hold the green-list ids (g = greenSize), recording each swap's
@@ -150,7 +192,16 @@ func restoreIdentity(perm, swaps []int, g int) {
 // GreenMask returns a length-VocabSize boolean mask of the green list seeded by prevToken: a
 // partial Fisher–Yates shuffle picks the first ⌊γ·|V|⌋ ids of a (Key, prevToken)-seeded
 // permutation as green. Deterministic — generation and detection call it identically.
+// With WithWatermarkHashedLists every id is tested by its own hash instead.
 func (w *Watermark) GreenMask(prevToken int) []bool {
+	if w.Hashed {
+		mask := make([]bool, w.VocabSize)
+		list, limit := w.hashedList(prevToken), w.hashedLimit()
+		for i := range mask {
+			mask[i] = hashedGreen(list, limit, i)
+		}
+		return mask
+	}
 	perm := make([]int, w.VocabSize)
 	for i := range perm {
 		perm[i] = i
@@ -177,6 +228,19 @@ func (w *Watermark) BiasLogits(logits []float64, prevToken int) ([]float64, erro
 		return nil, fmt.Errorf("nlp: Watermark.BiasLogits logits length %d != vocab %d", len(logits), w.VocabSize)
 	}
 	out := make([]float64, len(logits))
+	if w.Hashed {
+		// Adding −0 keeps every red logit's exact bits and avoids an unpredictable branch.
+		add := [2]float64{math.Copysign(0, -1), w.Delta}
+		list, limit := w.hashedList(prevToken), w.hashedLimit()
+		for i, v := range logits {
+			green := 0
+			if hashedGreen(list, limit, i) {
+				green = 1
+			}
+			out[i] = v + add[green]
+		}
+		return out, nil
+	}
 	copy(out, logits)
 	// Add δ to the green tokens directly (the first g ids of the seeded partial
 	// Fisher–Yates) — O(g) writes to distinct indices, no VocabSize bool mask.
@@ -238,70 +302,58 @@ func (w *Watermark) Detect(tokens []int) (z float64, green, scored int) {
 	if scored <= 0 {
 		return 0, 0, 0
 	}
-	// One reusable identity permutation restored in O(g) after each token,
-	// instead of GreenMask minting a fresh VocabSize perm+mask per token just to
-	// read one entry (that O(T·|V|) allocation is GC-bound, not compute-bound).
-	// The green set per token is identical, so green — and thus z — is unchanged.
-	// TOKENS ARE INDEPENDENT. Each step reseeds the generator from (Key, previous token) alone
-	// and restores perm to the identity before the next one, so nothing carries across the
-	// loop but the green COUNT — and that is integer addition, which does not care about
-	// order. Banding the token loop is therefore bit-identical, and the detector scaled at
-	// 0.99x on twelve cores before it.
-	//
-	// Every worker needs its OWN perm, swaps and generator: perm is mutated in place and the
-	// generator is reseeded per token. They are allocated once per DISPATCH, not per token.
-	gsz0 := w.greenSize()
-	// Fuse seedGreen's partial Fisher-Yates with the membership test: perm[k] is
-	// finalized at step k (later steps only touch indices > k), so as soon as the
-	// finalized green member equals tok we know tok is green and can stop — no
-	// separate O(g) scan, and the remaining Fisher-Yates draws are skipped. Each
-	// token reseeds pcg, so consuming fewer draws never perturbs a later token;
-	// restoreIdentity reverses exactly the swaps performed. Green count (hence z)
-	// is bit-identical to seedGreen + full scan.
-	gsz := gsz0
-	counts := make([]int, 0)
-	parallelChunks(len(tokens)-1, (len(tokens)-1)*gsz, func(lo, hi int) {
-		//perfscan:ignore PS6008 already-fused partial Fisher-Yates, offline detection path
-		perm := make([]int, w.VocabSize)
-		for i := range perm {
-			perm[i] = i
-		}
-		//perfscan:ignore PS6008 already-fused partial Fisher-Yates, offline detection path
-		swaps := make([]int, gsz)
-		pcg := rand.NewPCG(0, 0)
-		rng := rand.New(pcg)
-		local := 0
-		for i := lo + 1; i <= hi; i++ {
-			pcg.Seed(w.Key, uint64(tokens[i-1]))
-			tok := tokens[i]
-			done := gsz
-			for k := 0; k < gsz; k++ {
-				j := k + rng.IntN(w.VocabSize-k)
-				perm[k], perm[j] = perm[j], perm[k]
-				swaps[k] = j
-				if perm[k] == tok {
-					local++
-					done = k + 1
-					break
-				}
+	if w.Hashed {
+		limit := w.hashedLimit()
+		for i, tok := range tokens[1:] {
+			if uint(tok) < uint(w.VocabSize) && hashedGreen(w.hashedList(tokens[i]), limit, tok) {
+				green++
 			}
-			restoreIdentity(perm, swaps, done)
 		}
-		greenMu.Lock()
-		counts = append(counts, local)
-		greenMu.Unlock()
-	})
-	for _, c := range counts {
-		green += c
+	} else {
+		green = w.countShuffled(tokens)
 	}
 	T := float64(scored)
 	z = (float64(green) - w.Gamma*T) / math.Sqrt(T*w.Gamma*(1-w.Gamma))
 	return z, green, scored
 }
 
-// greenMu guards the per-worker count hand-off. The counts are summed after the fan-out, so
-// the order they arrive in cannot matter — integer addition is associative and commutative.
-var greenMu sync.Mutex
+// countShuffled counts the tokens in the shuffled green list of their predecessor.
+//
+// GreenMask's shuffle swaps position k with a random j ≥ k, and position k is final
+// afterwards. Following the one position that holds the scored token is enough to know
+// whether it ends up among the first g, so no permutation is stored. The draws are the
+// ones GreenMask makes, so the count is identical.
+//
+// Every step reseeds the generator, which makes the tokens independent and the integer
+// count safe to split across workers.
+func (w *Watermark) countShuffled(tokens []int) int {
+	g := w.greenSize()
+	var green atomic.Int64
+	parallelChunks(len(tokens)-1, (len(tokens)-1)*g, func(lo, hi int) {
+		pcg := rand.NewPCG(0, 0)
+		rng := rand.New(pcg)
+		count := 0
+		for i := lo; i < hi; i++ {
+			at := tokens[i+1]
+			if uint(at) >= uint(w.VocabSize) {
+				continue
+			}
+			pcg.Seed(w.Key, uint64(tokens[i]))
+			for k := range g {
+				j := k + rng.IntN(w.VocabSize-k)
+				if j == at { // the token moves to k and stays there
+					count++
+					break
+				}
+				if k == at { // the token leaves k for j
+					at = j
+				}
+			}
+		}
+		green.Add(int64(count))
+	})
+	return int(green.Load())
+}
 
 // IsWatermarked reports whether Detect's z-score exceeds WatermarkZThreshold.
 func (w *Watermark) IsWatermarked(tokens []int) bool {
