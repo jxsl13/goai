@@ -62,3 +62,6 @@ func lloydRankFour(out *lloydRanks, scores, norms []float64, width int) {
 
 //go:noescape
 func lloydBitDots(dst *float64, indices *uint16, packed *float64, count, width int)
+
+//go:noescape
+func lloydSparseDots(dst *float64, indices *int, packed *float64, count, width int, values *float64)

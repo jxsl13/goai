@@ -50,8 +50,35 @@ var lineLloydCases = []lloydCase{
 	{"orderedTail", 8192, 1, 32, 100, 1},
 }
 
+var sparseLloydCases = []lloydCase{
+	{"narrow", 4096, 64, 7, 100, -.6},
+	{"medium", 4096, 128, 16, 100, -.7},
+	{"odd", 4093, 257, 9, 100, -.6},
+	{"wide", 4096, 512, 16, 100, -.7},
+	{"vocabulary", 2048, 2048, 32, 100, -.7},
+	{"many", 2048, 256, 101, 100, -.6},
+	{"partial", 4096, 384, 13, 3, -.6},
+	{"separated", 4096, 256, 16, 100, -4},
+	{"flags", 4096, 128, 16, 30, 0},
+	{"control", 2048, 128, 8, 12, .3},
+}
+
 func (tc lloydCase) data() ([][]float64, [][]float64) {
 	rng := rand.New(rand.NewPCG(1234, 17))
+	if tc.gap < 0 {
+		x := gmmRows(tc.n, tc.d)
+		for i, row := range x {
+			row[i%tc.k] = -tc.gap
+			if i >= tc.k {
+				row[i%tc.k] += .4 * rng.NormFloat64()
+				row[rng.IntN(tc.k)] += .6 * rng.NormFloat64()
+				for range 6 {
+					row[tc.k+rng.IntN(tc.d-tc.k)] = rng.NormFloat64()
+				}
+			}
+		}
+		return x, x[:tc.k]
+	}
 	if tc.gap == 0 {
 		x := gmmRows(tc.n, tc.d)
 		for i, row := range x {
@@ -96,6 +123,8 @@ func (tc lloydCase) data() ([][]float64, [][]float64) {
 	}
 	return x, x[:tc.k]
 }
+func BenchmarkLloydSparse(b *testing.B)   { benchmarkLloydCases(b, sparseLloydCases) }
+func TestExportLloydSparse(t *testing.T)  { exportLloydCases(t, sparseLloydCases, KMeans) }
 func BenchmarkLloydWorkload(b *testing.B) { benchmarkLloydCases(b, lloydCases) }
 func BenchmarkLloydLine(b *testing.B)     { benchmarkLloydCases(b, lineLloydCases) }
 func benchmarkLloydCases(b *testing.B, cases []lloydCase) {
@@ -111,16 +140,16 @@ func benchmarkLloydCases(b *testing.B, cases []lloydCase) {
 	}
 }
 
-func TestExportLloyd(t *testing.T)     { exportLloydCases(t, lloydCases) }
-func TestExportLloydLine(t *testing.T) { exportLloydCases(t, lineLloydCases) }
-func exportLloydCases(t *testing.T, cases []lloydCase) {
+func TestExportLloyd(t *testing.T)     { exportLloydCases(t, lloydCases, KMeans) }
+func TestExportLloydLine(t *testing.T) { exportLloydCases(t, lineLloydCases, KMeans) }
+func exportLloydCases(t *testing.T, cases []lloydCase, fit func([][]float64, [][]float64, int) ([][]float64, []int, error)) {
 	dir := os.Getenv("GOAI_LLOYD_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_LLOYD_DIR to export")
 	}
 	for _, tc := range cases {
 		x, init := tc.data()
-		centers, labels, err := KMeans(x, init, tc.steps)
+		centers, labels, err := fit(x, init, tc.steps)
 		if err != nil {
 			t.Fatal(err)
 		}

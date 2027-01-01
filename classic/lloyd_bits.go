@@ -6,16 +6,18 @@ import (
 	"slices"
 )
 
-// Each row is represented by the indices of its ones, in feature order.
+// Binary rows use indices alone. Real-valued rows use CSR storage.
 // Identical dense rows can share an assignment with integer multiplicity.
-type binaryLloyd struct {
-	changed       [lloydLimit]bool
+type indexedLloyd struct {
+	changed       []bool
+	csr           *CSR
+	extra         []float64
 	rows          [][]uint16
 	prior         []int
 	owner, weight []int
 }
 
-func newBinaryLloyd(x, centers [][]float64) *binaryLloyd {
+func newBinaryLloyd(x, centers [][]float64) *indexedLloyd {
 	n, d := len(x), len(x[0])
 	if n < 256 || d < 64 || d > binaryMaxFeatures || len(centers) > lloydLimit || uint64(n) > 1<<53 {
 		return nil
@@ -40,7 +42,7 @@ func newBinaryLloyd(x, centers [][]float64) *binaryLloyd {
 	for _, v := range codes {
 		active += bits.OnesCount64(v)
 	}
-	p := new(binaryLloyd)
+	p := &indexedLloyd{changed: make([]bool, len(centers))}
 	if active > n*d/8 {
 		// Dense rows only pay off if many are repeated. Compact the private
 		// codes in place, keeping the first occurrence of each distinct row.
@@ -113,7 +115,11 @@ func lloydCompressionCandidate(x [][]float64) bool {
 	return active <= sample*12 || used <= sample*3/4
 }
 
-func (p *binaryLloyd) score(dst, packed []float64, i int) {
+func (p *indexedLloyd) score(dst, packed []float64, i int) {
+	if p.csr != nil {
+		p.csr.scoreCenters(dst, packed, i)
+		return
+	}
 	indices := p.rows[i]
 	if len(indices) == 0 {
 		clear(dst)
@@ -140,10 +146,14 @@ func (p *binaryLloyd) score(dst, packed []float64, i int) {
 	}
 }
 
-// All counts and sums remain integers in [0,len(x)]. Moving a row
+// For binary data all sums remain integers in [0,len(x)]. Moving a row
 // between clusters therefore produces the same sums as a full rescan.
-func (p *binaryLloyd) update(labels, counts []int, sums []float64, d int) {
-	clear(p.changed[:])
+func (p *indexedLloyd) update(labels, counts []int, sums []float64, d int) {
+	clear(p.changed)
+	if p.csr != nil {
+		p.updateSparse(labels, counts, sums)
+		return
+	}
 	for i, c := range labels {
 		old := p.prior[i]
 		if old == c {
@@ -173,11 +183,15 @@ func (p *binaryLloyd) update(labels, counts []int, sums []float64, d int) {
 
 // Process active features separately to keep the dense four-row kernel
 // free of representation checks. The movement bound is the same.
-func (p *binaryLloyd) assign(lo, hi int, changes []bool, packed, cnorm, norms, gaps, movement []float64, labels []int, maxMove, slack float64) {
-	var scores [4 * lloydLimit]float64
+func (p *indexedLloyd) assign(lo, hi int, changes []bool, packed, cnorm, norms, gaps, movement []float64, labels []int, maxMove, slack float64) {
+	var local [4 * lloydLimit]float64
+	scores := local[:]
 	var ids [4]int
 	width := (len(cnorm) + 7) &^ 7
 	n, workers := len(labels), len(changes)
+	if p.extra != nil {
+		scores = p.extra[lo*4*width:][:4*width]
+	}
 	for b := lo; b < hi; b++ {
 		changed := false
 		used := 0
@@ -191,6 +205,13 @@ func (p *binaryLloyd) assign(lo, hi int, changes []bool, packed, cnorm, norms, g
 			ids[used] = i
 			p.score(scores[used*width:][:width], packed, i)
 			used++
+			if math.IsInf(slack, 1) {
+				if lloydChoose(scores[:len(cnorm)], cnorm, norms, gaps, labels, i, slack) {
+					changed = true
+				}
+				used = 0
+				continue
+			}
 			if used == 4 {
 				var rank lloydRanks
 				lloydRankFour(&rank, scores[:], cnorm, width)

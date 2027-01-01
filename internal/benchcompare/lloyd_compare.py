@@ -31,6 +31,8 @@ def measure(x, init, steps, algorithm, rounds, weights=None, inverse=None):
 def compare(args, directory):
     suite = "LloydLine" if args.line else "LloydWorkload"
     export = "LloydLine" if args.line else "Lloyd"
+    if args.csr:
+        suite = export = "LloydCSR"
     env = dict(os.environ, GOAI_LLOYD_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, f"-test.run=^TestExport{export}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
@@ -45,7 +47,9 @@ def compare(args, directory):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "n", "d", "k", "limit", "workers", "go_ns", "lloyd_ns", "elkan_ns",
                      "iterations", "max_center_error", "label_differences", "relative_inertia_error",
-                     "csr_lloyd_ns", "csr_elkan_ns", "weighted_lloyd_ns", "weighted_elkan_ns"])
+                     "csr_lloyd_ns", "csr_elkan_ns", "weighted_lloyd_ns", "weighted_elkan_ns"]
+                    + (["initial_ties", "dense_max_center_error", "dense_label_differences",
+                        "dense_relative_inertia_error"] if args.csr else []))
     for path in sorted(directory.glob("*.bin")):
         name = path.stem
         samples = times[name]
@@ -62,24 +66,36 @@ def compare(args, directory):
         inertia = np.sum((x - centers[labels]) ** 2)
         algorithms = ("lloyd", "elkan")
         runs = [measure(x, x[:k], limit, algo, args.rounds) for algo in algorithms]
-        if name == "flags" or name.endswith("Bits"):
+        if args.csr or name == "flags" or name.endswith("Bits"):
             # Time already converted sparse inputs. GoAI includes its
-            # binary detection, packing and grouping inside the fit.
+            # packing in dense mode. Both CSR inputs are preconverted.
             sparse = csr_matrix(x)
             runs.extend(measure(sparse, x[:k], limit, algo, args.rounds) for algo in algorithms)
             if name == "repeatBits":
                 rows, reverse, counts = np.unique(x, axis=0, return_inverse=True, return_counts=True)
                 runs.extend(measure(rows, x[:k], limit, algo, args.rounds,
                                     counts, reverse.reshape(-1)) for algo in algorithms)
-        for model, _ in runs:
+        # CSR preserves the original coordinates. Dense sklearn centers
+        # features internally, which can resolve exact ties differently.
+        # Report dense discrepancies separately for the CSR experiment.
+        checked = runs[2:] if args.csr else runs
+        diagnostics = []
+        if args.csr:
+            initial = (x[:k] ** 2).sum(axis=1) - 2 * (x @ x[:k].T)
+            ties = (initial == initial.min(axis=1, keepdims=True)).sum(axis=1) > 1
+            diagnostics = [int(ties.sum()),
+                           max(np.max(np.abs(centers - m.cluster_centers_)) for m, _ in runs[:2]),
+                           max(np.count_nonzero(labels != m.labels_) for m, _ in runs[:2]),
+                           max(abs(inertia / m.inertia_ - 1) for m, _ in runs[:2])]
+        for model, _ in checked:
             np.testing.assert_allclose(centers, model.cluster_centers_, atol=1e-10, rtol=1e-10)
             if model.n_iter_ < limit:
                 np.testing.assert_array_equal(labels, model.labels_)
         writer.writerow([name, n, d, k, limit, args.workers, median(samples), runs[0][1], runs[1][1],
-                         runs[0][0].n_iter_, max(np.max(np.abs(centers - m.cluster_centers_)) for m, _ in runs),
-                         max(np.count_nonzero(labels != m.labels_) for m, _ in runs),
-                         max(abs(inertia / m.inertia_ - 1) for m, _ in runs),
-                         *[ns for _, ns in runs[2:]], *([""] * (6 - len(runs)))])
+                         checked[0][0].n_iter_, max(np.max(np.abs(centers - m.cluster_centers_)) for m, _ in checked),
+                         max(np.count_nonzero(labels != m.labels_) for m, _ in checked),
+                         max(abs(inertia / m.inertia_ - 1) for m, _ in checked),
+                         *[ns for _, ns in runs[2:]], *([""] * (6 - len(runs))), *diagnostics])
 
 
 if __name__ == "__main__":
@@ -87,7 +103,9 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--line", action="store_true", help="compare single-feature fits")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--csr", action="store_true", help="compare compressed sparse inputs")
+    mode.add_argument("--line", action="store_true", help="compare single-feature fits")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))

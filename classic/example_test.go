@@ -168,3 +168,16 @@ func ExampleSoftmaxRegression_FitCSR() {
 	fmt.Printf("%.2f %.2f\n", pr[0][0], pr[0][1])
 	// Output: 0.50 0.50
 }
+
+// An empty row is an observation at the origin.
+func ExampleKMeansCSR() {
+	x := classic.CSR{
+		Cols: 2, RowPtr: []int{0, 0, 1, 2, 3}, ColInd: []int{0, 1, 1}, Values: []float64{1, 8, 10},
+	}
+	centers, labels, err := classic.KMeansCSR(x, [][]float64{{0, 0}, {0, 10}}, 20)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels, centers)
+	// Output: [0 0 1 1] [[0.5 0] [0 9]]
+}
