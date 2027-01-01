@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -57,10 +58,7 @@ type CautiousAdamW struct {
 	m, v [][]float64
 	t    int
 
-	// Per-Step scratch (adaptive step u, gradient copy gg), reused across steps and
-	// across params within a step — both are fully overwritten before use, so reuse is
-	// bit-identical and drops Step from 8 allocs/3.16 MB per call to zero.
-	uScr, ggScr []float64
+	uScr []float64 // masked direction, reused across parameters and steps
 }
 
 // CautiousAdamWOption configures a CautiousAdamW optimizer (functional-options idiom, §C12).
@@ -129,43 +127,14 @@ func (a *CautiousAdamW) Step(grad GradFn) error {
 		u := growF64(a.uScr, n) // the adaptive step lr·m̂/(√v̂+ε)
 		a.uScr = u
 		m, v := a.m[pi], a.v[pi]
-		// Build u AND fold the cautious sign test (was CautiousMask pass 1) in one
-		// pass, using the gradient the build already holds — no separate gg copy:
-		// zero anti-descent coords and count the kept ones. The rescale is fused
-		// into the apply step below. This drops the gg scratch (a full n-element
-		// write+read) and collapses 4 passes to 2. Bit-identical to
-		// buildStep + CautiousMask(u,gg) + apply.
-		buildStep := func(gv float64, i int) { // pure per-index (m/v/u at i) → parStep bit-identical to serial
-			m[i] = a.Beta1*m[i] + (1-a.Beta1)*gv
-			v[i] = a.Beta2*v[i] + (1-a.Beta2)*gv*gv
-			mh := m[i] * ic1
-			vh := v[i] * ic2
-			ui := a.LR * mh / (math.Sqrt(vh) + a.Eps)
-			if ui*gv <= 0 { // cautious mask: zero anti-descent coords (ui·g>0 keeps ⇒ ui!=0)
-				ui = 0
-			}
-			u[i] = ui
-		}
-		if gf := flatF64(g); gf != nil {
-			parStep(n, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					buildStep(gf[i], i)
-				}
-			})
-		} else if gf := flatF32(g); gf != nil {
-			parStep(n, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					buildStep(float64(gf[i]), i)
-				}
-			})
+		// A worker counts retained updates while building its disjoint
+		// direction range. Integer counts sum exactly across workers.
+		var kept float64
+		if g.Dtype() == tensor.F64 {
+			kept = cautiousBuild[float64](a, g, m, v, u, ic1, ic2)
 		} else {
-			for i := range n {
-				buildStep(g.AtF64(tensor.Unravel(i, g.Shape())...), i)
-			}
+			kept = cautiousBuild[float32](a, g, m, v, u, ic1, ic2)
 		}
-		// kept = #coords that passed the cautious sign test = #{u[i]!=0} (exact integer count, so the
-		// scale — and thus the whole step — stays BIT-IDENTICAL serial-vs-parallel, unlike LAMB's norm).
-		kept := parCountNonzeroF64(u[:n])
 		//perfscan:ignore PS3082 false-positive: single math.Max per step, not per-element loop
 		scale := float64(n) / math.Max(kept, 1e-3*float64(n)) // = CautiousMask's 1/mean(mask)
 		// Apply decoupled weight decay (outside the mask) then the masked+rescaled step.
@@ -181,6 +150,18 @@ func (a *CautiousAdamW) Step(grad GradFn) error {
 					pf[i] = float32(float64(pf[i])*decay - u[i]*scale)
 				}
 			})
+		} else if p.IsContiguous() && p.Dtype().IsFloat16() {
+			parStep(n, func(lo, hi int) {
+				var buf [stepTile]float32
+				for start := lo; start < hi; start += stepTile {
+					end := min(start+stepTile, hi)
+					weights := loadStepTile(p, start, end, buf[:end-start])
+					for j, val := range weights {
+						weights[j] = float32(float64(val)*decay - u[start+j]*scale)
+					}
+					storeStepTile(p, start, end, weights)
+				}
+			})
 		} else {
 			for i := range n {
 				idx := tensor.Unravel(i, p.Shape())
@@ -189,4 +170,57 @@ func (a *CautiousAdamW) Step(grad GradFn) error {
 		}
 	}
 	return nil
+}
+
+// Complete all gradient reads before applying weight decay or writing p.
+// In particular, a gradient can be a view into the parameter storage.
+func cautiousBuild[T float32 | float64](a *CautiousAdamW, g *tensor.Tensor, m, v, u []float64, ic1, ic2 float64) float64 {
+	dense := g.IsContiguous()
+	beta1, beta2, lr, eps := a.Beta1, a.Beta2, a.LR, a.Eps
+	build := func(lo, hi int) float64 {
+		var buf [stepTile]T
+		kept := 0
+		for start := lo; start < hi; {
+			end := min(start+stepTile, hi)
+			var grad []T
+			switch {
+			case dense:
+				grad = loadStepTile(g, start, end, buf[:end-start])
+			case g.Ndim() == 2:
+				cols := g.Shape()[1]
+				col := start % cols
+				end = min(end, start+(cols-col))
+				grad = buf[:end-start]
+				loadStepRow(grad, g, start/cols, col)
+			default:
+				grad = buf[:end-start]
+				for j := range grad {
+					grad[j] = T(g.AtF64(tensor.Unravel(start+j, g.Shape())...))
+				}
+			}
+			first, second, updates := m[start:end], v[start:end], u[start:end]
+			for j, val := range grad {
+				gv := float64(val)
+				mi := beta1*first[j] + float64((1-beta1)*gv)
+				vi := beta2*second[j] + float64((1-beta2)*gv*gv)
+				first[j], second[j] = mi, vi
+				ui := lr * (mi * ic1) / (math.Sqrt(vi*ic2) + eps)
+				if ui*gv <= 0 {
+					ui = 0
+				}
+				// Count the stored value exactly as the old nonzero pass did.
+				if ui != 0 {
+					kept++
+				}
+				updates[j] = ui
+			}
+			start = end
+		}
+		return float64(kept)
+	}
+	// Even a rank-16 adapter amortizes the divide and square root work.
+	if len(u) < 1<<15 || parallel.Workers() == 1 {
+		return build(0, len(u))
+	}
+	return parallel.SumF64(len(u), build)
 }
