@@ -1,0 +1,54 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/capture-12         	    1472	     95861 ns/op	  262251 B/op	       4 allocs/op
+BenchmarkDecodeWAV/studio-12          	     246	    743308 ns/op	  262228 B/op	       4 allocs/op
+BenchmarkDecodeWAV/music-12           	      92	   1782091 ns/op	  251466 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/capture-12         	     468	    574308 ns/op	   66276 B/op	       3 allocs/op
+BenchmarkDecodeWAV/studio-12          	     222	    745344 ns/op	   66884 B/op	       3 allocs/op
+BenchmarkDecodeWAV/music-12           	     199	    682485 ns/op	   69597 B/op	       3 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/capture-12         	     404	    501032 ns/op	   66411 B/op	       3 allocs/op
+BenchmarkDecodeWAV/studio-12          	     240	    733381 ns/op	   66780 B/op	       3 allocs/op
+BenchmarkDecodeWAV/music-12           	     247	    539342 ns/op	   68823 B/op	       3 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/capture-12         	     290	    650317 ns/op	  262378 B/op	       4 allocs/op
+BenchmarkDecodeWAV/studio-12          	      97	   1523029 ns/op	  262241 B/op	       4 allocs/op
+BenchmarkDecodeWAV/music-12           	      63	   1971216 ns/op	  254052 B/op	       4 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/capture-12         	     348	    547402 ns/op	  262333 B/op	       4 allocs/op
+BenchmarkDecodeWAV/studio-12          	     124	   1161873 ns/op	  262228 B/op	       4 allocs/op
+BenchmarkDecodeWAV/music-12           	     140	   1227846 ns/op	  249543 B/op	       4 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/capture-12         	     384	    346430 ns/op	   66426 B/op	       3 allocs/op
+BenchmarkDecodeWAV/studio-12          	     100	   1232621 ns/op	   68294 B/op	       3 allocs/op
+BenchmarkDecodeWAV/music-12           	     176	   1137703 ns/op	   70085 B/op	       3 allocs/op
+PASS

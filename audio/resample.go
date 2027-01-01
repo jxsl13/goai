@@ -33,6 +33,12 @@ func Resample(samples []float32, rate int) ([]float32, error) {
 	if err := checkSamples(samples); err != nil {
 		return nil, err
 	}
+	return resampleFinite(nil, samples, rate)
+}
+
+// The caller has validated the sample rate and nonempty finite input.
+// Integer PCM conversion guarantees finiteness by construction.
+func resampleFinite(dst, samples []float32, rate int) ([]float32, error) {
 	if rate == SampleRate {
 		return samples, nil
 	}
@@ -40,13 +46,20 @@ func Resample(samples []float32, rate int) ([]float32, error) {
 	if n < 1 || n > int64(math.MaxInt/4) {
 		return nil, errors.New("audio: invalid resampled length")
 	}
-	out := make([]float32, n)
+	out := sampleBuffer(dst, int(n))
 	bank := resampleBank(rate, len(out))
 	bank.apply(out, samples)
 	if err := checkSamples(out); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func sampleBuffer(dst []float32, n int) []float32 {
+	if cap(dst) >= n {
+		return dst[:n]
+	}
+	return make([]float32, n)
 }
 
 // Each rate has a fixed sinc bank, except for clips shorter than the

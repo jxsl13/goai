@@ -1,0 +1,100 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   81529	      5054 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   73699	      5640 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	    2023	    204460 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	     166	   2519823 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   81584	      5137 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   81462	      5161 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	   25994	     16165 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	    2546	    166163 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   80276	      5107 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   81967	      5096 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	   26227	     16013 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	    2590	    164696 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   81894	      5053 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   74868	      5600 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	    2037	    204713 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	     147	   2730892 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   83833	      4976 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   74254	      5612 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	    2049	    204086 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	     165	   2522342 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   81025	      5076 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   83976	      5054 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	   26283	     16137 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	    2534	    164618 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   81980	      4992 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   83652	      5027 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	   26408	     15922 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	    2524	    163896 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   82608	      4990 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   76324	      5551 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	    2030	    204603 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	     165	   2520975 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   83947	      5001 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   75439	      5606 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	    2060	    203911 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	     165	   2517714 ns/op	 1925120 B/op	       1 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/audio
+cpu: Apple M2 Pro
+BenchmarkDecodeWAV/s16mono         	   83265	      5075 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/s16stereo       	   81670	      5060 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/surround        	   26244	     15967 ns/op	   65536 B/op	       1 allocs/op
+BenchmarkDecodeWAV/long            	    2546	    163739 ns/op	 1925120 B/op	       1 allocs/op
+PASS

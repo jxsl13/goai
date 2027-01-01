@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 )
 
 var little = binary.LittleEndian
@@ -13,6 +14,14 @@ var little = binary.LittleEndian
 // accepts unsigned 8-bit and signed 16/24/32-bit PCM, and IEEE float32.
 // Channels are averaged before resampling.
 func DecodeWAV(data []byte) ([]float32, error) {
+	return DecodeWAVInto(nil, data)
+}
+
+// DecodeWAVInto decodes a WAV recording as [DecodeWAV] does. It reuses
+// dst from the beginning when capacity permits, allocating otherwise.
+// Use the returned slice for the decoded length. The input must not
+// overlap dst. An error can leave the destination partially written.
+func DecodeWAVInto(dst []float32, data []byte) ([]float32, error) {
 	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
 		return nil, errors.New("audio: expected RIFF/WAVE")
 	}
@@ -65,64 +74,191 @@ func DecodeWAV(data []byte) ([]float32, error) {
 	if !(kind == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32) || kind == 3 && bits == 32) {
 		return nil, fmt.Errorf("audio: unsupported WAV format %d with %d bits", kind, bits)
 	}
-	return decodePCM(pcm, kind, bits, channels, rate, stride)
+	return decodePCM(dst, pcm, kind, bits, channels, rate, stride)
 }
 
 // DecodePCM16 decodes interleaved little-endian signed 16-bit PCM into
 // mono 16 kHz samples. The input has no WAV header.
 func DecodePCM16(data []byte, rate, channels int) ([]float32, error) {
+	return DecodePCM16Into(nil, data, rate, channels)
+}
+
+// DecodePCM16Into decodes raw samples as [DecodePCM16] does. It reuses
+// dst from the beginning when capacity permits, allocating otherwise.
+// Use the returned slice for the decoded length. The input must not
+// overlap dst. An error can leave the destination partially written.
+func DecodePCM16Into(dst []float32, data []byte, rate, channels int) ([]float32, error) {
 	if channels < 1 || channels > math.MaxUint16/2 {
 		return nil, errors.New("audio: invalid PCM channel count")
 	}
-	return decodePCM(data, 1, 16, channels, rate, 2*channels)
+	return decodePCM(dst, data, 1, 16, channels, rate, 2*channels)
 }
 
-func decodePCM(pcm []byte, kind uint16, bits, channels, rate, stride int) ([]float32, error) {
+func decodePCM(dst []float32, pcm []byte, kind uint16, bits, channels, rate, stride int) ([]float32, error) {
 	width := bits / 8
 	if channels < 1 || stride != width*channels || len(pcm)%stride != 0 || !validRate(rate) {
 		return nil, errors.New("audio: invalid PCM frame layout or sample rate")
 	}
-	mono := make([]float32, len(pcm)/stride)
-	// PCM16 channels are exact multiples of 2^-15. A mono sample
-	// or a pairwise sum fits exactly in float32 and needs no finite scan.
-	if kind == 1 && bits == 16 && channels <= 2 {
-		n := pcm16Blocks(mono, pcm, channels)
-		tail := mono[n:]
-		pcm = pcm[n*stride:]
-		if channels == 1 {
-			for i := range tail {
-				tail[i] = float32(int16(little.Uint16(pcm[2*i:]))) * (1.0 / 32768)
-			}
-		} else {
-			for i := range tail {
-				a, b := int16(little.Uint16(pcm[4*i:])), int16(little.Uint16(pcm[4*i+2:]))
-				tail[i] = float32(int32(a)+int32(b)) * (1.0 / 65536)
-			}
-		}
-		if rate == SampleRate && len(mono) > 0 {
-			return mono, nil
-		}
-		return Resample(mono, rate)
+	n := len(pcm) / stride
+	if n == 0 {
+		return nil, errors.New("audio: invalid sample rate or empty input")
 	}
-	for i := range mono {
+	var mono []float32
+	// Only borrow storage when resampling creates a separate result.
+	if rate == SampleRate {
+		mono = sampleBuffer(dst, n)
+	} else if n >= 4096 && n <= 65536 {
+		p, _ := pcmPool.Get().(*[65536]float32)
+		if p == nil {
+			p = new([65536]float32)
+		}
+		defer releasePCM(p, n)
+		mono = p[:n]
+	} else {
+		mono = make([]float32, n)
+	}
+	if channels <= 2 {
+		decodePair(mono, pcm, kind, bits, channels)
+	} else {
+		decodeChannels(mono, pcm, kind, bits, stride)
+	}
+	if kind == 3 {
+		if err := checkSamples(mono); err != nil {
+			return nil, err
+		}
+	}
+	return resampleFinite(dst, mono, rate)
+}
+
+var pcmPool sync.Pool
+
+func releasePCM(p *[65536]float32, n int) {
+	clear(p[:n])
+	pcmPool.Put(p)
+}
+
+// Sign-extend a packed three-byte sample and align its sign bit
+// with that of an int32. The low eight bits are zero.
+func pcm24(p []byte) int32 {
+	return int32(p[0])<<8 | int32(p[1])<<16 | int32(p[2])<<24
+}
+
+func pcmFloat(p []byte) float64 { return float64(math.Float32frombits(little.Uint32(p))) }
+
+func decodePair(out []float32, src []byte, kind uint16, bits, channels int) {
+	var n int
+	if bits == 16 {
+		n = pcm16Blocks(out, src, channels)
+	} else {
+		n = pcmBlocks(out, src, kind, bits, channels)
+	}
+	out, src = out[n:], src[n*(bits/8)*channels:]
+	if channels == 1 {
+		switch {
+		case kind == 3:
+			for i := range out {
+				out[i] = float32(0 + pcmFloat(src[4*i:]))
+			}
+		case bits == 8:
+			for i := range out {
+				out[i] = float32(int(src[i])-128) * (1.0 / 128)
+			}
+		case bits == 16:
+			for i := range out {
+				out[i] = float32(int16(little.Uint16(src[2*i:]))) * (1.0 / 32768)
+			}
+		case bits == 24:
+			for i := range out {
+				out[i] = float32(pcm24(src[3*i:])) * 0x1p-31
+			}
+		case bits == 32:
+			for i := range out {
+				out[i] = float32(int32(little.Uint32(src[4*i:]))) * 0x1p-31
+			}
+		}
+		return
+	}
+	switch {
+	case kind == 3:
+		for i := range out {
+			out[i] = float32((0 + pcmFloat(src[8*i:]) + pcmFloat(src[8*i+4:])) * .5)
+		}
+	case bits == 8:
+		for i := range out {
+			out[i] = float32(int(src[2*i])+int(src[2*i+1])-256) * (1.0 / 256)
+		}
+	case bits == 16:
+		for i := range out {
+			a, b := int16(little.Uint16(src[4*i:])), int16(little.Uint16(src[4*i+2:]))
+			out[i] = float32(int32(a)+int32(b)) * (1.0 / 65536)
+		}
+	case bits == 24:
+		for i := range out {
+			a, b := pcm24(src[6*i:]), pcm24(src[6*i+3:])
+			out[i] = float32((a>>1)+(b>>1)) * 0x1p-31
+		}
+	case bits == 32:
+		for i := range out {
+			a, b := int32(little.Uint32(src[8*i:])), int32(little.Uint32(src[8*i+4:]))
+			out[i] = float32(int64(a)+int64(b)) * 0x1p-32
+		}
+	}
+}
+
+// The largest allowed integer frame fits exactly in 48 signed bits.
+// Keep float channels in their original float64 summation order.
+func decodeChannels(out []float32, pcm []byte, kind uint16, bits, stride int) {
+	// Six-channel 24-bit PCM can accumulate the sign-extended samples
+	// in int32 before the original float64 division.
+	if bits == 24 && stride == 18 {
+		n := pcmSixBlocks(out, pcm)
+		out, pcm = out[n:], pcm[n*18:]
+		for i := range out {
+			p := pcm[:18]
+			a := (pcm24(p) >> 8) + (pcm24(p[3:]) >> 8)
+			b := (pcm24(p[6:]) >> 8) + (pcm24(p[9:]) >> 8)
+			c := (pcm24(p[12:]) >> 8) + (pcm24(p[15:]) >> 8)
+			out[i] = float32(float64(a+b+c) / (6 << 23))
+			pcm = pcm[18:]
+		}
+		return
+	}
+	channels := float64(stride / (bits / 8))
+	for i := range out {
+		frame := pcm[:stride]
+		pcm = pcm[stride:]
 		var sum float64
-		for range channels {
-			switch {
-			case kind == 3:
-				sum += float64(math.Float32frombits(little.Uint32(pcm)))
-			case bits == 8:
-				sum += float64(int(pcm[0])-128) / 128
-			case bits == 16:
-				sum += float64(int16(little.Uint16(pcm))) / (1 << 15)
-			case bits == 24:
-				v := int32(pcm[0])<<8 | int32(pcm[1])<<16 | int32(pcm[2])<<24
-				sum += float64(v) / (1 << 31)
-			case bits == 32:
-				sum += float64(int32(little.Uint32(pcm))) / (1 << 31)
+		switch {
+		case kind == 3:
+			for len(frame) > 0 {
+				sum += pcmFloat(frame)
+				frame = frame[4:]
 			}
-			pcm = pcm[width:]
+		case bits == 8:
+			for _, v := range frame {
+				sum += float64(int(v) - 128)
+			}
+			sum *= 0x1p-7
+		case bits == 16:
+			for len(frame) > 0 {
+				sum += float64(int16(little.Uint16(frame)))
+				frame = frame[2:]
+			}
+			sum *= 0x1p-15
+		case bits == 24:
+			var acc int64
+			for len(frame) > 0 {
+				acc += int64(pcm24(frame))
+				frame = frame[3:]
+			}
+			sum = float64(acc) * 0x1p-31
+		case bits == 32:
+			for len(frame) > 0 {
+				sum += float64(int32(little.Uint32(frame)))
+				frame = frame[4:]
+			}
+			sum *= 0x1p-31
 		}
-		mono[i] = float32(sum / float64(channels))
+		out[i] = float32(sum / channels)
 	}
-	return Resample(mono, rate)
 }

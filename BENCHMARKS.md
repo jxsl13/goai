@@ -1916,6 +1916,14 @@ leads its matched torch-mps cell:
   checkpoint sync, stale-host isolation, and lifetime tests pass. Evidence:
   `internal/benchcompare/leadership/evidence/m2-metal-vit-adamw-session-20260824/`.
 
+### WAV preprocessing on M2 Pro
+
+Decoding 30 seconds of stereo 24-bit PCM at 16 kHz fell from 2521 to
+165 µs on one worker in a longer repeat. In a separate comparison
+GoAI took 165 µs, or 78 µs with a reused destination, versus 7514 µs
+for SciPy and NumPy. The equivalent SciPy pipeline matched all samples.
+[WAV formats, downmixing, resampling and allocation costs](internal/benchcompare/leadership/evidence/m2-wav-20270101/README.md).
+
 ### CPU image preprocessing on M2 Pro
 
 Converting a 1280×720 opaque RGBA image to three float32 planes took
