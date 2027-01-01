@@ -9,7 +9,7 @@ import (
 
 // Compute the full float64 adjacency independently of packing and
 // candidate selection. Seed order fixes shared border ownership.
-func checkBinaryDensity(t *testing.T, x [][]float64, eps float64, metric DBSCANMetric, minimum int) {
+func checkDensityGraph(t *testing.T, x [][]float64, eps float64, metric DBSCANMetric, minimum int) {
 	t.Helper()
 	m := NewDBSCAN(WithDBSCANEps(eps), WithDBSCANMetric(metric), WithDBSCANMinSamples(minimum))
 	got, err := m.Fit(x)
@@ -65,7 +65,7 @@ func TestBinaryDensityBoundaries(t *testing.T) {
 				r = math.Sqrt(2)
 			}
 			for _, eps := range []float64{math.SmallestNonzeroFloat64, math.Nextafter(r, 0), r, math.Nextafter(r, 3), 5.5} {
-				checkBinaryDensity(t, x, eps, metric, 5)
+				checkDensityGraph(t, x, eps, metric, 5)
 			}
 		}
 	}
@@ -86,10 +86,10 @@ func TestBinaryDensitySharedBorder(t *testing.T) {
 			}
 		}
 		for _, minimum := range []int{1, 4, 256, n} {
-			checkBinaryDensity(t, x, 1, DBSCANManhattan, minimum)
+			checkDensityGraph(t, x, 1, DBSCANManhattan, minimum)
 		}
 		x[37][32] = .25
-		checkBinaryDensity(t, x, 1, DBSCANEuclidean, 4)
+		checkDensityGraph(t, x, 1, DBSCANEuclidean, 4)
 	}
 }
 
@@ -126,7 +126,7 @@ func TestBinaryDensityDisjointBlocks(t *testing.T) {
 		if !slices.Equal(got, []uint16{0, 1, 2, 3, 4}) {
 			t.Fatalf("matches %v", got)
 		}
-		checkBinaryDensity(t, x, 3, DBSCANManhattan, 4)
+		checkDensityGraph(t, x, 3, DBSCANManhattan, 4)
 	}
 }
 
@@ -144,6 +144,6 @@ func TestBinaryDensityScanCache(t *testing.T) {
 		x[i] = x[77]
 	}
 	for _, minSamples := range []int{1, 7, 32, 33} {
-		checkBinaryDensity(t, x, 8, DBSCANManhattan, minSamples)
+		checkDensityGraph(t, x, 8, DBSCANManhattan, minSamples)
 	}
 }
