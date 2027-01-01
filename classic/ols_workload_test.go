@@ -32,6 +32,19 @@ var olsCases = []olsCase{
 	{"rare", 4096, 256, 1024, true},
 }
 
+var olsSparseCases = []olsCase{
+	{"diagonal", 4096, 256, 256, true},
+	{"local", 4096, 384, 256, true},
+	{"window", 3072, 512, 256, true},
+	{"blocks", 4096, 768, 256, true},
+	{"long", 4608, 1536, 256, true},
+	{"edges", 2049, 257, 129, true},
+	{"scattered", 2048, 384, 256, true},
+	{"random", 3072, 512, 256, true},
+	{"rare", 4096, 256, 1024, true},
+	{"dense", 1024, 256, 256, false},
+}
+
 func (tc olsCase) data() ([][]float64, []float64, [][]float64) {
 	binary := strings.HasSuffix(tc.name, "flags")
 	rate := 2
@@ -41,18 +54,42 @@ func (tc olsCase) data() ([][]float64, []float64, [][]float64) {
 	rng := rand.New(rand.NewPCG(73, 5))
 	rows := make([][]float64, tc.n+tc.q)
 	y := make([]float64, tc.n)
+	width := 0
+	switch tc.name {
+	case "diagonal":
+		width = 1
+	case "local", "long":
+		width = 5
+	case "window":
+		width = 16
+	case "blocks":
+		width = 8
+	case "edges":
+		width = 3
+	}
 	for i := range rows {
 		x := make([]float64, tc.d)
 		var v float64
-		for j := range x {
-			if binary {
-				if rng.IntN(rate) == 0 {
-					x[j] = 1
-					v += float64(j%7 - 3)
-				}
-			} else if !tc.sparse || i%tc.d == j || rng.IntN(tc.d) < 4 {
+		if width != 0 {
+			start := i % tc.d
+			if tc.name == "blocks" {
+				start -= start % width
+			}
+			for j := start; j < min(start+width, tc.d); j++ {
 				x[j] = rng.NormFloat64()
 				v += x[j] * float64(j%7-3)
+			}
+		} else {
+			for j := range x {
+				if binary {
+					if rng.IntN(rate) == 0 {
+						x[j] = 1
+						v += float64(j%7 - 3)
+					}
+				} else if !tc.sparse || i%tc.d == j || rng.IntN(tc.d) < 4 {
+					x[j] = rng.NormFloat64()
+					v += x[j] * float64(j%7-3)
+				}
 			}
 		}
 		rows[i] = x
@@ -62,8 +99,10 @@ func (tc olsCase) data() ([][]float64, []float64, [][]float64) {
 	}
 	return rows[:tc.n], y, rows[tc.n:]
 }
-func BenchmarkOLSWorkload(b *testing.B) {
-	for _, tc := range olsCases {
+func BenchmarkOLSWorkload(b *testing.B) { benchmarkOLS(b, olsCases) }
+func BenchmarkOLSSparse(b *testing.B)   { benchmarkOLS(b, olsSparseCases) }
+func benchmarkOLS(b *testing.B, cases []olsCase) {
+	for _, tc := range cases {
 		x, y, q := tc.data()
 		var m LinearRegression
 		if err := m.Fit(x, y); err != nil {
@@ -86,12 +125,14 @@ func BenchmarkOLSWorkload(b *testing.B) {
 	}
 }
 
-func TestExportOLS(t *testing.T) {
+func TestExportOLS(t *testing.T)       { exportOLS(t, olsCases) }
+func TestExportOLSSparse(t *testing.T) { exportOLS(t, olsSparseCases) }
+func exportOLS(t *testing.T, cases []olsCase) {
 	dir := os.Getenv("GOAI_OLS_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_OLS_DIR to export")
 	}
-	for _, tc := range olsCases {
+	for _, tc := range cases {
 		x, y, q := tc.data()
 		var m LinearRegression
 		if err := m.Fit(x, y); err != nil {

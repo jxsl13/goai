@@ -108,3 +108,59 @@ common:
 	CBNZ R2, block
 	MOVD R3, ret+24(FP)
 	RET
+
+// Skip 16 zero features at once. Ignore signs of zeros and test
+// magnitude bits directly to preserve subnormals and reject NaNs.
+TEXT ·olsNonzero(SB), NOSPLIT, $0-32
+	MOVD x+0(FP), R0
+	MOVD indices+8(FP), R1
+	MOVD n+16(FP), R2
+	MOVD ZR, R3
+	MOVD ZR, R4
+	MOVD $0xffe0000000000000, R9
+scan:
+	SUB R3, R2, R5
+	CMP $16, R5
+	BLT tail
+	VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	ADD $64, R0, R6
+	VLD1 (R6), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VORR V1.B16, V0.B16, V0.B16
+	VORR V3.B16, V2.B16, V2.B16
+	VORR V5.B16, V4.B16, V4.B16
+	VORR V7.B16, V6.B16, V6.B16
+	VORR V2.B16, V0.B16, V0.B16
+	VORR V6.B16, V4.B16, V4.B16
+	VORR V4.B16, V0.B16, V0.B16
+	VMOV V0.D[0], R6
+	VMOV V0.D[1], R7
+	ORR R7, R6, R6
+	LSL $1, R6
+	CBNZ R6, active
+	ADD $128, R0
+	ADD $16, R3
+	B scan
+active:
+	MOVD $16, R5
+tail:
+	CBZ R5, done
+scalar:
+	MOVD.P 8(R0), R6
+	LSL $1, R6
+	CBZ R6, skip
+	CMP R9, R6
+	BHS reject
+	CMP $32, R4
+	BEQ reject
+	MOVH.P R3, 2(R1)
+	ADD $1, R4
+skip:
+	ADD $1, R3
+	SUBS $1, R5
+	BNE scalar
+	B scan
+reject:
+	MOVD $-1, R4
+done:
+	MOVD R4, ret+24(FP)
+	RET

@@ -13,3 +13,5 @@ func olsIntersection(a, b []uint64) int {
 	}
 	return count
 }
+
+func nativeOLSScan(_ *olsRow, _ []float64) bool { return false }
