@@ -38,7 +38,13 @@ func (m *LinearRegression) Fit(x [][]float64, y []float64) error {
 	if !ok {
 		return fmt.Errorf("classic: cpu backend unavailable")
 	}
-	sparse := d <= olsGramLimit && olsLowDensity(x, d)
+	sparse := d <= binaryMaxFeatures && olsLowDensity(x, d)
+	if sparse && d >= 128 && n >= 256 {
+		if ok, err := m.fitSparseRows(x, y, d); ok {
+			return err
+		}
+	}
+	sparse = sparse && d <= olsGramLimit
 	// On portable builds a single worker can accumulate sparse outer
 	// products faster than packing and counting intersections.
 	if d >= 64 && d <= binaryMaxFeatures && n >= 512 && (!sparse || nativeGram4 || runtime.GOMAXPROCS(0) > 1) {
