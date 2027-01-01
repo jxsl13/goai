@@ -168,11 +168,11 @@ func image32(g Geometry, input, output []float32, par bool) bool {
 	// those two values into the first complex slot of a width-w row.
 	if g.Inverse {
 		stride = w
-		if !cols.columns(g, input, output, 1, par) {
-			return false
-		}
 	}
-	run(par, g.Planes*h, w, func(lo, hi int) {
+	row := fftPass{g.Planes * h, w, 0, func(lo, hi int) {
+		if bad.Load() {
+			return
+		}
 		if !g.Inverse && !imageSafe32(&input[lo*w], (hi-lo)*w) {
 			bad.Store(true)
 			return
@@ -191,17 +191,16 @@ func image32(g Geometry, input, output []float32, par bool) bool {
 				rows.split(spectrum, v, false)
 			}
 		}
-	})
-	if !g.Inverse {
-		if bad.Load() {
-			return false
-		}
-		cols.columns(g, output, output, scale, par)
+	}}
+	if g.Inverse {
+		runPasses(par, cols.columns(g, input, output, 1, &bad), row)
+	} else {
+		runPasses(par, row, cols.columns(g, output, output, scale, &bad))
 	}
-	return true
+	return !bad.Load()
 }
 
-func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32, par bool) bool {
+func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32, bad *atomic.Bool) fftPass {
 	h, stride := p.n, g.Width+2
 	groups := g.Width/8 + 1
 	var sign uint64
@@ -209,8 +208,10 @@ func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32
 		sign = 1 << 63
 		groups--
 	}
-	var bad atomic.Bool
-	run(par, g.Planes*groups, 4*h, func(lo, hi int) {
+	return fftPass{g.Planes * groups, 4 * h, 0, func(lo, hi int) {
+		if bad.Load() {
+			return
+		}
 		if g.Inverse {
 			// Check all packed scalars once in contiguous spans, including
 			// the extra pair per row in the last group of each plane.
@@ -253,8 +254,7 @@ func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32
 				imageColumns32(&output[off], &block, stride, h, scale)
 			}
 		}
-	})
-	return !bad.Load()
+	}}
 }
 
 // Transform the last half-spectrum column, outside the four-column blocks.
