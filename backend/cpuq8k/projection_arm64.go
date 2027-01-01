@@ -30,6 +30,8 @@ func (p provider) projectExact(x *tensor.Tensor, weight []byte, qt uint32, n, k 
 		return nil, backend.ErrQuantUnsupported
 	}
 	switch gguf.QuantType(qt) {
+	case gguf.IQ4_XS:
+		return iqBatch(x, weight, n, k)
 	case gguf.Q5_K:
 		return p.q5Project(x, weight, n, k)
 	case gguf.Q8_0:

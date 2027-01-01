@@ -204,6 +204,19 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 			return outs, false, nil
 		}
 	}
+	// IQ4_XS stays in GGUF storage. Each strict projection can still
+	// share unpacking across the prompt, with a private output per weight.
+	if name == backend.CPUQ8K && work != nil && work.strictBatch && len(weights) == 2 &&
+		weights[0] != nil && weights[1] != nil && weights[0].QT == gguf.IQ4_XS && weights[1].QT == gguf.IQ4_XS {
+		for i, w := range weights {
+			y, err := w.forwardOn(b, x, NewStrictBatchProjectionWorkspace())
+			if err != nil {
+				return [3]*tensor.Tensor{}, false, err
+			}
+			outs[i] = y
+		}
+		return outs, true, nil
+	}
 	for _, weight := range weights {
 		if weight == nil || weight.In != x.Shape()[1] {
 			return outs, false, nil
