@@ -1,0 +1,198 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxLocal/binaryLocal/fit-12         	      19	   6006864 ns/op	 2474449 B/op	      41 allocs/op
+BenchmarkSoftmaxLocal/binaryLocal/proba-12       	    2440	     48361 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/fit-12           	       4	  30606573 ns/op	 5700672 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/proba-12         	    1736	     68701 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/fit-12          	      19	   6143952 ns/op	 2054860 B/op	      53 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/proba-12        	    2924	     40704 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/fit-12           	       7	  15094804 ns/op	 2799936 B/op	      57 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/proba-12         	    2227	     51621 ns/op	   68385 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/blocks/fit-12              	       8	  13256594 ns/op	 2561374 B/op	      45 allocs/op
+BenchmarkSoftmaxLocal/blocks/proba-12            	    3351	     36156 ns/op	   30112 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse2/fit-12             	      38	   3059602 ns/op	 1479496 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/sparse2/proba-12           	    3306	     37029 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse3/fit-12             	      38	   3165891 ns/op	 1049853 B/op	      45 allocs/op
+BenchmarkSoftmaxLocal/sparse3/proba-12           	    3062	     38596 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/mixed/fit-12               	      51	   2321497 ns/op	  621101 B/op	      49 allocs/op
+BenchmarkSoftmaxLocal/mixed/proba-12             	    3226	     36529 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wide/fit-12                	      38	   3027928 ns/op	 1396824 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/wide/proba-12              	    2144	     55055 ns/op	   98465 B/op	       4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxLocal/binaryLocal/fit-12         	      60	   1959720 ns/op	 1767754 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/binaryLocal/proba-12       	    2317	     47896 ns/op	   43810 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/fit-12           	      37	   3136857 ns/op	 2752462 B/op	      37 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/proba-12         	    1795	     67320 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/fit-12          	      50	   2317728 ns/op	 1539610 B/op	      51 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/proba-12        	    2925	     40876 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/fit-12           	      31	   3836845 ns/op	 1531553 B/op	      55 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/proba-12         	    2331	     50171 ns/op	   68384 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/blocks/fit-12              	      61	   1997898 ns/op	 1211903 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/blocks/proba-12            	    3459	     36466 ns/op	   30112 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse2/fit-12             	      42	   2796093 ns/op	 1757014 B/op	      37 allocs/op
+BenchmarkSoftmaxLocal/sparse2/proba-12           	    3201	     37538 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse3/fit-12             	      39	   3046739 ns/op	 1213348 B/op	      44 allocs/op
+BenchmarkSoftmaxLocal/sparse3/proba-12           	    3168	     38280 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/mixed/fit-12               	      49	   2267151 ns/op	  621100 B/op	      49 allocs/op
+BenchmarkSoftmaxLocal/mixed/proba-12             	    3507	     35806 ns/op	   52001 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wide/fit-12                	      39	   3040684 ns/op	 1396824 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/wide/proba-12              	    2185	     54625 ns/op	   98465 B/op	       4 allocs/op
+BenchmarkSoftmaxCSR/binaryLocal/fit-12           	      66	   1964835 ns/op	 1629766 B/op	      36 allocs/op
+BenchmarkSoftmaxCSR/binaryLocal/proba-12         	    2865	     40831 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/wideLocal/fit-12             	      43	   2699068 ns/op	 2489205 B/op	      34 allocs/op
+BenchmarkSoftmaxCSR/wideLocal/proba-12           	    2809	     40808 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/threeLocal/fit-12            	      51	   2344855 ns/op	 1309162 B/op	      48 allocs/op
+BenchmarkSoftmaxCSR/threeLocal/proba-12          	    2341	     50551 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/fiveLocal/fit-12             	      31	   3832898 ns/op	 1316986 B/op	      52 allocs/op
+BenchmarkSoftmaxCSR/fiveLocal/proba-12           	    1435	     81914 ns/op	   68224 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/blocks/fit-12                	      61	   2015568 ns/op	 1037384 B/op	      40 allocs/op
+BenchmarkSoftmaxCSR/blocks/proba-12              	    3550	     33788 ns/op	   29952 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/sparse2/fit-12               	      45	   2664242 ns/op	 1405564 B/op	      34 allocs/op
+BenchmarkSoftmaxCSR/sparse2/proba-12             	    3405	     33798 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/sparse3/fit-12               	      39	   3057052 ns/op	 1008686 B/op	      40 allocs/op
+BenchmarkSoftmaxCSR/sparse3/proba-12             	    2845	     40858 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/mixed/fit-12                 	      54	   2191006 ns/op	  602460 B/op	      44 allocs/op
+BenchmarkSoftmaxCSR/mixed/proba-12               	    2424	     48157 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/wide/fit-12                  	      36	   3134584 ns/op	 1445979 B/op	      44 allocs/op
+BenchmarkSoftmaxCSR/wide/proba-12                	     618	    193806 ns/op	  147617 B/op	       5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxLocal/binaryLocal/fit-12         	      58	   1926656 ns/op	 1853949 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/binaryLocal/proba-12       	    2472	     46984 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/fit-12           	      38	   3140294 ns/op	 2861942 B/op	      37 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/proba-12         	    1796	     67134 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/fit-12          	      50	   2324596 ns/op	 1566158 B/op	      51 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/proba-12        	    3013	     40397 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/fit-12           	      31	   3852560 ns/op	 1567224 B/op	      56 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/proba-12         	    2359	     50328 ns/op	   68384 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/blocks/fit-12              	      60	   1992646 ns/op	 1170540 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/blocks/proba-12            	    3322	     36252 ns/op	   30112 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse2/fit-12             	      42	   2788272 ns/op	 1757029 B/op	      37 allocs/op
+BenchmarkSoftmaxLocal/sparse2/proba-12           	    3223	     37293 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse3/fit-12             	      38	   3052002 ns/op	 1211024 B/op	      44 allocs/op
+BenchmarkSoftmaxLocal/sparse3/proba-12           	    3015	     38662 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/mixed/fit-12               	      52	   2278814 ns/op	  621098 B/op	      49 allocs/op
+BenchmarkSoftmaxLocal/mixed/proba-12             	    3363	     35862 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wide/fit-12                	      39	   3037205 ns/op	 1396828 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/wide/proba-12              	    2173	     54939 ns/op	   98464 B/op	       4 allocs/op
+BenchmarkSoftmaxCSR/binaryLocal/fit-12           	      60	   1897908 ns/op	 1629763 B/op	      36 allocs/op
+BenchmarkSoftmaxCSR/binaryLocal/proba-12         	    2856	     40951 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/wideLocal/fit-12             	      43	   2689498 ns/op	 2489205 B/op	      34 allocs/op
+BenchmarkSoftmaxCSR/wideLocal/proba-12           	    2833	     40895 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/threeLocal/fit-12            	      45	   2373544 ns/op	 1309162 B/op	      48 allocs/op
+BenchmarkSoftmaxCSR/threeLocal/proba-12          	    2344	     50751 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/fiveLocal/fit-12             	      31	   3850458 ns/op	 1316976 B/op	      52 allocs/op
+BenchmarkSoftmaxCSR/fiveLocal/proba-12           	    1424	     81405 ns/op	   68224 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/blocks/fit-12                	      61	   2008444 ns/op	 1037396 B/op	      40 allocs/op
+BenchmarkSoftmaxCSR/blocks/proba-12              	    3565	     34019 ns/op	   29952 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/sparse2/fit-12               	      45	   2689583 ns/op	 1405554 B/op	      34 allocs/op
+BenchmarkSoftmaxCSR/sparse2/proba-12             	    3414	     34196 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/sparse3/fit-12               	      39	   3058326 ns/op	 1008691 B/op	      40 allocs/op
+BenchmarkSoftmaxCSR/sparse3/proba-12             	    2840	     40531 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/mixed/fit-12                 	      55	   2186732 ns/op	  602458 B/op	      44 allocs/op
+BenchmarkSoftmaxCSR/mixed/proba-12               	    2440	     48382 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/wide/fit-12                  	      34	   3138582 ns/op	 1445976 B/op	      44 allocs/op
+BenchmarkSoftmaxCSR/wide/proba-12                	     614	    194887 ns/op	  147616 B/op	       5 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxLocal/binaryLocal/fit-12         	      19	   5985465 ns/op	 2474473 B/op	      42 allocs/op
+BenchmarkSoftmaxLocal/binaryLocal/proba-12       	    2352	     48238 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/fit-12           	       4	  31190844 ns/op	 5700672 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/proba-12         	    1740	     68436 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/fit-12          	      19	   6117083 ns/op	 2054855 B/op	      53 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/proba-12        	    3002	     40373 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/fit-12           	       7	  15311756 ns/op	 2799970 B/op	      57 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/proba-12         	    2266	     50947 ns/op	   68385 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/blocks/fit-12              	       8	  13476219 ns/op	 2561320 B/op	      45 allocs/op
+BenchmarkSoftmaxLocal/blocks/proba-12            	    3292	     36071 ns/op	   30112 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse2/fit-12             	      39	   3029880 ns/op	 1479488 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/sparse2/proba-12           	    3258	     37293 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse3/fit-12             	      37	   3163084 ns/op	 1049848 B/op	      45 allocs/op
+BenchmarkSoftmaxLocal/sparse3/proba-12           	    2998	     38414 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/mixed/fit-12               	      48	   2332692 ns/op	  621103 B/op	      49 allocs/op
+BenchmarkSoftmaxLocal/mixed/proba-12             	    3238	     36670 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wide/fit-12                	      40	   3038484 ns/op	 1396824 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/wide/proba-12              	    2170	     54841 ns/op	   98464 B/op	       4 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxLocal/binaryLocal/fit-12         	      19	   6017397 ns/op	 2474467 B/op	      41 allocs/op
+BenchmarkSoftmaxLocal/binaryLocal/proba-12       	    2364	     48294 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/fit-12           	       4	  31229458 ns/op	 5700700 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/proba-12         	    1713	     68653 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/fit-12          	      19	   6140805 ns/op	 2054859 B/op	      53 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/proba-12        	    2946	     40501 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/fit-12           	       7	  15305780 ns/op	 2799940 B/op	      57 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/proba-12         	    2286	     50377 ns/op	   68384 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/blocks/fit-12              	       8	  13417583 ns/op	 2561322 B/op	      45 allocs/op
+BenchmarkSoftmaxLocal/blocks/proba-12            	    3312	     35944 ns/op	   30112 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse2/fit-12             	      38	   3035241 ns/op	 1479490 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/sparse2/proba-12           	    3163	     37610 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse3/fit-12             	      37	   3170093 ns/op	 1049857 B/op	      45 allocs/op
+BenchmarkSoftmaxLocal/sparse3/proba-12           	    3038	     38589 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/mixed/fit-12               	      45	   2320502 ns/op	  621101 B/op	      49 allocs/op
+BenchmarkSoftmaxLocal/mixed/proba-12             	    3194	     36557 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wide/fit-12                	      39	   3052470 ns/op	 1396825 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/wide/proba-12              	    2152	     54898 ns/op	   98464 B/op	       4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSoftmaxLocal/binaryLocal/fit-12         	      60	   1938418 ns/op	 1797437 B/op	      39 allocs/op
+BenchmarkSoftmaxLocal/binaryLocal/proba-12       	    2493	     47430 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/fit-12           	      38	   3115350 ns/op	 2792102 B/op	      37 allocs/op
+BenchmarkSoftmaxLocal/wideLocal/proba-12         	    1771	     67584 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/fit-12          	      50	   2332898 ns/op	 1548460 B/op	      51 allocs/op
+BenchmarkSoftmaxLocal/threeLocal/proba-12        	    2976	     40563 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/fit-12           	      30	   3850558 ns/op	 1538695 B/op	      55 allocs/op
+BenchmarkSoftmaxLocal/fiveLocal/proba-12         	    2271	     50372 ns/op	   68384 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/blocks/fit-12              	      58	   2013458 ns/op	 1185310 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/blocks/proba-12            	    3279	     36397 ns/op	   30112 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse2/fit-12             	      42	   2793076 ns/op	 1728934 B/op	      37 allocs/op
+BenchmarkSoftmaxLocal/sparse2/proba-12           	    3225	     37195 ns/op	   43808 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/sparse3/fit-12             	      37	   3063322 ns/op	 1184548 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/sparse3/proba-12           	    3038	     38585 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/mixed/fit-12               	      51	   2266425 ns/op	  621098 B/op	      49 allocs/op
+BenchmarkSoftmaxLocal/mixed/proba-12             	    3294	     35729 ns/op	   52000 B/op	       4 allocs/op
+BenchmarkSoftmaxLocal/wide/fit-12                	      40	   3026253 ns/op	 1396824 B/op	      43 allocs/op
+BenchmarkSoftmaxLocal/wide/proba-12              	    2144	     54640 ns/op	   98465 B/op	       4 allocs/op
+BenchmarkSoftmaxCSR/binaryLocal/fit-12           	      61	   1907893 ns/op	 1629767 B/op	      36 allocs/op
+BenchmarkSoftmaxCSR/binaryLocal/proba-12         	    2856	     40962 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/wideLocal/fit-12             	      43	   2698552 ns/op	 2489210 B/op	      34 allocs/op
+BenchmarkSoftmaxCSR/wideLocal/proba-12           	    2802	     40953 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/threeLocal/fit-12            	      51	   2365596 ns/op	 1309175 B/op	      48 allocs/op
+BenchmarkSoftmaxCSR/threeLocal/proba-12          	    2356	     50906 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/fiveLocal/fit-12             	      31	   3841405 ns/op	 1316986 B/op	      52 allocs/op
+BenchmarkSoftmaxCSR/fiveLocal/proba-12           	    1449	     81434 ns/op	   68224 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/blocks/fit-12                	      57	   2032060 ns/op	 1037409 B/op	      40 allocs/op
+BenchmarkSoftmaxCSR/blocks/proba-12              	    3574	     33879 ns/op	   29952 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/sparse2/fit-12               	      45	   2643306 ns/op	 1405559 B/op	      34 allocs/op
+BenchmarkSoftmaxCSR/sparse2/proba-12             	    3358	     34071 ns/op	   43648 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/sparse3/fit-12               	      39	   3057421 ns/op	 1008707 B/op	      40 allocs/op
+BenchmarkSoftmaxCSR/sparse3/proba-12             	    2930	     40471 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/mixed/fit-12                 	      51	   2193043 ns/op	  602462 B/op	      44 allocs/op
+BenchmarkSoftmaxCSR/mixed/proba-12               	    2467	     47957 ns/op	   51840 B/op	       2 allocs/op
+BenchmarkSoftmaxCSR/wide/fit-12                  	      37	   3145890 ns/op	 1445979 B/op	      44 allocs/op
+BenchmarkSoftmaxCSR/wide/proba-12                	     621	    193950 ns/op	  147617 B/op	       5 allocs/op
+PASS

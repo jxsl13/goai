@@ -22,6 +22,12 @@ SPARSE = {"sparse2": (8192, 128, 2, 1024), "sparse3": (4096, 96, 3, 1024),
           "sparse5": (4096, 64, 5, 1024), "mixed": (2048, 65, 3, 1024)}
 
 
+LOCAL = {"binaryLocal": (8192, 256, 2, 1024), "wideLocal": (12288, 512, 2, 1024),
+         "threeLocal": (6144, 128, 3, 1024), "fiveLocal": (5120, 96, 5, 1024),
+         "blocks": (4096, 128, 4, 512), "sparse2": SPARSE["sparse2"],
+         "sparse3": SPARSE["sparse3"], "mixed": SPARSE["mixed"], "wide": SHAPES["wide"]}
+
+
 def measure(run, rounds):
     result = run()
     samples = []
@@ -42,14 +48,15 @@ def probabilities(x, w, b):
 
 
 def compare(args, directory):
+    suite = "SoftmaxCSR" if args.csr else "SoftmaxWorkload"
     env = dict(os.environ, GOAI_SOFTMAX_DIR=str(directory), GOMAXPROCS=str(args.workers))
-    subprocess.run([args.binary, "-test.run=^TestExportSoftmaxWorkload$"],
+    subprocess.run([args.binary, f"-test.run=^TestExport{suite}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkSoftmaxWorkload$",
+        [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{suite}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
     times = {}
-    pattern = r"^BenchmarkSoftmaxWorkload/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = rf"^Benchmark{suite}/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
 
@@ -57,7 +64,7 @@ def compare(args, directory):
     writer.writerow(["case", "operation", "workers", "go_ns", "lbfgs_ns", "newton_cholesky_ns",
                      "numpy_ns", "max_sklearn_error", "max_numpy_error", "max_gradient",
                      "csr_lbfgs_ns", "csr_newton_cholesky_ns"])
-    for name, (n, d, k, q) in (SHAPES | SPARSE).items():
+    for name, (n, d, k, q) in (LOCAL if args.csr else SHAPES | SPARSE).items():
         data = np.fromfile(directory / (name + ".bin"), "<f8")
         x, query, w, b, pred = np.split(data, np.cumsum([n*d, q*d, d*k, k]))
         x, query, w, pred = x.reshape(n, d), query.reshape(q, d), w.reshape(d, k), pred.reshape(q, k)
@@ -72,9 +79,9 @@ def compare(args, directory):
         np.testing.assert_allclose(pred.sum(axis=1), 1, atol=1e-12, rtol=0)
         fit_times, pred_times, errors = [], [], []
         # Include prepacked CSR as a separate reference. Its conversion
-        # cost is excluded, while GoAI packs its dense input inside Fit.
+        # cost is excluded on both sides when --csr is selected.
         inputs = [(x, query)]
-        if name in SPARSE:
+        if args.csr or name in SPARSE:
             inputs.append((csr_matrix(x), csr_matrix(query)))
         for train, test in inputs:
             for solver in ("lbfgs", "newton-cholesky"):
@@ -100,6 +107,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--csr", action="store_true", help="use compressed sparse rows and local fixtures")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
         compare(args, Path(tmp))
