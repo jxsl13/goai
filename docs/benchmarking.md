@@ -15,6 +15,46 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## ARM64 Cautious AdamW on Apple M2 Pro, 2027-01-01
+
+The direction and mask pass accounted for 85% of samples on one worker
+with FP32 parameters and BF16 gradients. The new NEON kernel computes
+four FP64 directions at a time and counts the lanes whose direction
+times gradient is positive. Testing the product preserves the original
+mask even when it underflows. After combining counts, a second kernel
+updates eight weights at a time, keeping decay outside the mask. Groups
+with NaNs return to the scalar loop before any output is written.
+
+Median milliseconds per warmed step. Each GoAI column shows previous →
+new. T indicates a transposed gradient. Torch gives the faster median
+of two eager PyTorch 2.12.1 controls using FP64 or reduced precision
+optimizer state. GoAI retains FP64 state.
+
+| Parameter | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.198 → 0.079 | 0.166 | 0.111 → 0.061 | 0.578 |
+| F32 | F16 | 1024 × 1024 | 3.277 → 1.374 | 2.419 | 0.531 → 0.381 | 1.076 |
+| F32 | BF16 | 1024 × 1024 | 3.257 → 1.303 | 2.421 | 0.522 → 0.352 | 1.094 |
+| F16 | F16 | 1024 × 1024 | 3.395 → 1.553 | 2.694 | 0.540 → 0.351 | 1.232 |
+| BF16 | BF16 | 1024 × 1024 | 3.382 → 1.527 | 2.797 | 0.539 → 0.347 | 1.245 |
+| BF16 | F32 | 1024 × 1024 | 3.313 → 1.442 | 2.664 | 0.532 → 0.355 | 1.190 |
+| F64 | BF16 | 1024 × 1024 | 3.211 → 1.306 | 4.135 | 0.553 → 0.364 | 1.701 |
+| F32 | F32 | 1024 × 1024 | 3.189 → 1.224 | 2.286 | 0.517 → 0.368 | 1.015 |
+| F32 | F32 | 512 × 512 T | 0.931 → 0.460 | 1.101 | 0.251 → 0.181 | 0.781 |
+| F32 | BF16 | 512 × 512 T | 0.931 → 0.466 | 0.735 | 0.244 → 0.173 | 0.772 |
+
+GoAI led the faster control in all 20 cases by 1.57–9.55×. The
+eight-worker adapter reached 11.65× over the FP64 control. No dedicated
+fused Cautious AdamW implementation was measured. Relative to the
+previous GoAI build, throughput improved 2.00–2.61× on one worker
+and 1.33–1.83× on eight.
+
+All ten parameter tensors matched baseline bitwise after seven updates.
+Direct tests check both input widths, offset buffers, partial groups,
+underflow and NaN replay. Repeat the [mixed Cautious AdamW procedure](#mixed-cautious-adamw-on-apple-m2-pro-2027-01-01)
+with complete baseline `41bdc5f57` and this revision.
+[Raw timings and allocations for both controls](../internal/benchcompare/leadership/evidence/m2-cautious-neon-20270101/timings.csv)
+
 ## Mixed Cautious AdamW on Apple M2 Pro, 2027-01-01
 
 Scalar tensor reads and writes accounted for 54% of sampled time in the

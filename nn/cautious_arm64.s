@@ -1,0 +1,82 @@
+#include "textflag.h"
+
+#define INPUT32 VLD1.P 16(R0), [V14.S4]; VFCVTL V14.S2, V0.D2; VFCVTL2 V14.S4, V1.D2
+#define INPUT64 VLD1.P 32(R0), [V0.D2, V1.D2]
+#define CHECK_SELF(D, S) WORD $(0x4e60e400 | (S)<<16 | (S)<<5 | (D))
+
+// V16..V23 hold beta1, beta2, their complements, lr, eps, ic1, ic2.
+// Preserve the original moment contractions and both bias corrections.
+// Test the actual FP64 product, including products that underflow to zero.
+// A NaN product sends the entire group to scalar replay before any store.
+// A true comparison is all ones, so subtracting the mask counts survivors.
+#define CAUTIOUS(INPUT) \
+	MOVD grad+0(FP), R0; MOVD m+8(FP), R1; MOVD v+16(FP), R2; MOVD u+24(FP), R3; \
+	MOVD rates+32(FP), R4; MOVD n+40(FP), R5; MOVD ZR, R6; \
+	VLD1R.P 8(R4), [V16.D2]; VLD1R.P 8(R4), [V17.D2]; \
+	VLD1R.P 8(R4), [V18.D2]; VLD1R.P 8(R4), [V19.D2]; \
+	VLD1R.P 8(R4), [V20.D2]; VLD1R.P 8(R4), [V21.D2]; \
+	VLD1R.P 8(R4), [V22.D2]; VLD1R (R4), [V23.D2]; \
+	VEOR V24.B16, V24.B16, V24.B16; VEOR V25.B16, V25.B16, V25.B16; \
+	loop: \
+	INPUT; VLD1 (R1), [V2.D2, V3.D2]; VLD1 (R2), [V4.D2, V5.D2]; \
+	VFMUL V19.D2, V0.D2, V8.D2; VFMUL V19.D2, V1.D2, V9.D2; \
+	VFMUL V18.D2, V0.D2, V6.D2; VFMUL V18.D2, V1.D2, V7.D2; \
+	VFMUL V0.D2, V8.D2, V8.D2; VFMUL V1.D2, V9.D2, V9.D2; \
+	VFMLA V4.D2, V17.D2, V8.D2; VFMLA V5.D2, V17.D2, V9.D2; \
+	VFMLA V2.D2, V16.D2, V6.D2; VFMLA V3.D2, V16.D2, V7.D2; \
+	VFMUL V23.D2, V8.D2, V4.D2; VFMUL V23.D2, V9.D2, V5.D2; \
+	WORD $0x6ee1f884; WORD $0x6ee1f8a5; /* FSQRT V4.2D and V5.2D */ \
+	VFMUL V22.D2, V6.D2, V2.D2; VFMUL V22.D2, V7.D2, V3.D2; \
+	VFMUL V20.D2, V2.D2, V2.D2; VFMUL V20.D2, V3.D2, V3.D2; \
+	VFADD V21.D2, V4.D2, V4.D2; VFADD V21.D2, V5.D2, V5.D2; \
+	VFDIV V4.D2, V2.D2, V2.D2; VFDIV V5.D2, V3.D2, V3.D2; \
+	VFMUL V0.D2, V2.D2, V10.D2; VFMUL V1.D2, V3.D2, V11.D2; \
+	CHECK_SELF(12, 10); CHECK_SELF(13, 11); VAND V13.B16, V12.B16, V12.B16; \
+	WORD $0x6e31a98c; /* UMINV B12, V12.16B */ \
+	VMOV V12.B[0], R7; CBZ R7, done; \
+	VFCMGT V24.D2, V10.D2, V10.D2; VFCMGT V24.D2, V11.D2, V11.D2; \
+	VAND V10.B16, V2.B16, V2.B16; VAND V11.B16, V3.B16, V3.B16; \
+	VSUB V10.D2, V25.D2, V25.D2; VSUB V11.D2, V25.D2, V25.D2; \
+	VST1.P [V6.D2, V7.D2], 32(R1); VST1.P [V8.D2, V9.D2], 32(R2); VST1.P [V2.D2, V3.D2], 32(R3); \
+	ADD $4, R6, R6; CMP R5, R6; BLT loop; \
+	done: VMOV V25.D[0], R7; VMOV V25.D[1], R8; ADD R8, R7, R7; \
+	MOVD R6, done+48(FP); MOVD R7, kept+56(FP); RET
+
+#define WEIGHTS32 \
+	VLD1 (R0), [V8.S4, V9.S4]; \
+	VFCVTL V8.S2, V0.D2; VFCVTL2 V8.S4, V1.D2; \
+	VFCVTL V9.S2, V2.D2; VFCVTL2 V9.S4, V3.D2
+#define WEIGHTS64 VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+#define STORE32 \
+	VFCVTN V0.D2, V8.S2; VFCVTN2 V1.D2, V8.S4; \
+	VFCVTN V2.D2, V9.S2; VFCVTN2 V3.D2, V9.S4; \
+	VST1.P [V8.S4, V9.S4], 32(R0)
+#define STORE64 VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+
+#define APPLY(LOAD, STORE) \
+	MOVD p+0(FP), R0; MOVD u+8(FP), R1; MOVD n+32(FP), R2; MOVD ZR, R3; \
+	FMOVD decay+16(FP), F16; VDUP V16.D[0], V16.D2; \
+	FMOVD scale+24(FP), F17; VDUP V17.D[0], V17.D2; \
+	loop: LOAD; VLD1.P 64(R1), [V4.D2, V5.D2, V6.D2, V7.D2]; \
+	VFMUL V16.D2, V0.D2, V0.D2; VFMUL V16.D2, V1.D2, V1.D2; \
+	VFMUL V16.D2, V2.D2, V2.D2; VFMUL V16.D2, V3.D2, V3.D2; \
+	VFMLS V4.D2, V17.D2, V0.D2; VFMLS V5.D2, V17.D2, V1.D2; \
+	VFMLS V6.D2, V17.D2, V2.D2; VFMLS V7.D2, V17.D2, V3.D2; \
+	CHECK_SELF(12, 0); CHECK_SELF(13, 1); CHECK_SELF(14, 2); CHECK_SELF(15, 3); \
+	VAND V13.B16, V12.B16, V12.B16; VAND V15.B16, V14.B16, V14.B16; \
+	VAND V14.B16, V12.B16, V12.B16; WORD $0x6e31a98c; \
+	VMOV V12.B[0], R7; CBZ R7, done; STORE; \
+	ADD $8, R3, R3; CMP R2, R3; BLT loop; \
+	done: MOVD R3, done+40(FP); RET
+
+TEXT ·cautious32NEON(SB), NOSPLIT, $0-64
+	CAUTIOUS(INPUT32)
+
+TEXT ·cautious64NEON(SB), NOSPLIT, $0-64
+	CAUTIOUS(INPUT64)
+
+TEXT ·cautiousApply32NEON(SB), NOSPLIT, $0-48
+	APPLY(WEIGHTS32, STORE32)
+
+TEXT ·cautiousApply64NEON(SB), NOSPLIT, $0-48
+	APPLY(WEIGHTS64, STORE64)
