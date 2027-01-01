@@ -45,14 +45,22 @@ func (tc sparseBoostCase) input() ([][]float64, []float64, []int, [][]float64, [
 	}
 	return x, y, labels(x, y), q, z, labels(q, z)
 }
-func (tc sparseBoostCase) opts() []GBMOption {
-	return []GBMOption{WithGBMNEstimators(tc.rounds), WithGBMMaxDepth(tc.depth), WithGBMSubsample(tc.fraction), WithGBMSeed(17), WithGBMNewtonLeaves()}
+
+func (tc sparseBoostCase) opts(histogram bool) []GBMOption {
+	opts := []GBMOption{WithGBMNEstimators(tc.rounds), WithGBMMaxDepth(tc.depth), WithGBMSubsample(tc.fraction), WithGBMSeed(17), WithGBMNewtonLeaves()}
+	if histogram {
+		opts = append(opts, WithGBMHistogram(255))
+	}
+	return opts
 }
 
-func BenchmarkSparseBoost(b *testing.B) {
+func BenchmarkSparseBoost(b *testing.B)     { benchmarkSparseBoost(b, false) }
+func BenchmarkSparseHistogram(b *testing.B) { benchmarkSparseBoost(b, true) }
+
+func benchmarkSparseBoost(b *testing.B, histogram bool) {
 	for _, tc := range sparseBoostCases {
 		x, y, l, _, _, _ := tc.input()
-		opts := tc.opts()
+		opts := tc.opts(histogram)
 		b.Run(tc.name+"/reg", func(b *testing.B) {
 			for b.Loop() {
 				if err := NewGradientBoostingRegressor(opts...).Fit(x, y); err != nil {
@@ -70,15 +78,18 @@ func BenchmarkSparseBoost(b *testing.B) {
 	}
 }
 
-func TestExportSparseBoost(t *testing.T) {
+func TestExportSparseBoost(t *testing.T)     { exportSparseBoost(t, false) }
+func TestExportSparseHistogram(t *testing.T) { exportSparseBoost(t, true) }
+
+func exportSparseBoost(t *testing.T, histogram bool) {
 	dir := os.Getenv("GOAI_BOOST_SPARSE")
 	if dir == "" {
 		t.Skip("set GOAI_BOOST_SPARSE to export")
 	}
 	for _, tc := range sparseBoostCases {
 		x, y, l, q, z, truth := tc.input()
-		reg := NewGradientBoostingRegressor(tc.opts()...)
-		cls := NewGradientBoostingClassifier(tc.opts()...)
+		reg := NewGradientBoostingRegressor(tc.opts(histogram)...)
+		cls := NewGradientBoostingClassifier(tc.opts(histogram)...)
 		if err := reg.Fit(x, y); err != nil {
 			t.Fatal(err)
 		}
