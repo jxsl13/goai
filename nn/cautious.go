@@ -140,13 +140,13 @@ func (a *CautiousAdamW) Step(grad GradFn) error {
 		// Apply decoupled weight decay (outside the mask) then the masked+rescaled step.
 		if pf := flatF64(p); pf != nil {
 			parStep(n, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
+				for i := lo + cautiousApply(pf[lo:hi], u[lo:hi], decay, scale); i < hi; i++ {
 					pf[i] = pf[i]*decay - u[i]*scale
 				}
 			})
 		} else if pf := flatF32(p); pf != nil {
 			parStep(n, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
+				for i := lo + cautiousApply(pf[lo:hi], u[lo:hi], decay, scale); i < hi; i++ {
 					pf[i] = float32(float64(pf[i])*decay - u[i]*scale)
 				}
 			})
@@ -156,7 +156,8 @@ func (a *CautiousAdamW) Step(grad GradFn) error {
 				for start := lo; start < hi; start += stepTile {
 					end := min(start+stepTile, hi)
 					weights := loadStepTile(p, start, end, buf[:end-start])
-					for j, val := range weights {
+					for j := cautiousApply(weights, u[start:end], decay, scale); j < len(weights); j++ {
+						val := weights[j]
 						weights[j] = float32(float64(val)*decay - u[start+j]*scale)
 					}
 					storeStepTile(p, start, end, weights)
@@ -199,7 +200,10 @@ func cautiousBuild[T float32 | float64](a *CautiousAdamW, g *tensor.Tensor, m, v
 				}
 			}
 			first, second, updates := m[start:end], v[start:end], u[start:end]
-			for j, val := range grad {
+			done, count := cautiousPrefix(grad, first, second, updates, beta1, beta2, lr, eps, ic1, ic2)
+			kept += count
+			for j := done; j < len(grad); j++ {
+				val := grad[j]
 				gv := float64(val)
 				mi := beta1*first[j] + float64((1-beta1)*gv)
 				vi := beta2*second[j] + float64((1-beta2)*gv*gv)

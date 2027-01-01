@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Vectorized the Cautious AdamW mask and weight updates on ARM64. A 1024 × 1024 FP32 step on one M2 Pro worker fell from 3.19 to 1.22 ms. [Cautious AdamW vector measurements](docs/benchmarking.md#arm64-cautious-adamw-on-apple-m2-pro-2027-01-01)
+
 - Accelerated Cautious AdamW with mixed precision and transposed gradients. A 1024 × 1024 BF16 step fell from 15.94 to 0.74 ms on eight M2 Pro workers. [Cautious AdamW measurements](docs/benchmarking.md#mixed-cautious-adamw-on-apple-m2-pro-2027-01-01)
 
 - Vectorized corrected MARS updates on ARM64. A clipped 1024 × 1024 FP32 step on one M2 Pro worker fell from 4.16 to 2.78 ms. [MARS vector measurements](docs/benchmarking.md#arm64-mars-updates-on-apple-m2-pro-2027-01-01)
