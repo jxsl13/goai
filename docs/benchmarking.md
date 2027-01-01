@@ -15,6 +15,82 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Synaptic Intelligence on Apple M2 Pro, 2027-01-02
+
+Synaptic Intelligence (SI) tracks how much each weight contributes to
+loss reduction during continual fine-tuning. The previous task's anchor
+is also the current task's starting point. Sharing that snapshot cuts
+persistent FP64 state from 40 to 32 bytes per weight. For 524,288
+weights, initialization allocations fell from 20 to 16 MiB plus metadata.
+
+The step reads contiguous or strided matrix gradients in bounded tiles,
+widens half inputs and updates independent slices of the FP64 state.
+ARM64 uses the same fused multiply-subtract as the scalar compiler.
+Narrow transposed FP32 gradients use the four-row gather from clipping.
+Two-task tests compare the state bits to the original scalar walk.
+
+On one and eight workers, the SI step improved 2.13–41.91× over
+`bdedaf437`. It beat the faster tested PyTorch 2.12.1 CPU variant in
+12 of 14 step cases, by up to 4.41×. Native PyTorch won single-worker
+FP16 and narrowly won single-worker FP32 at 1,024 × 512. PyTorch also
+won every initialization case. Both rank-16 steps kept zero Go heap
+allocations. Large updates now allocate about 96 bytes for dispatch.
+
+Median microseconds per operation from eight alternating rounds of 16
+calls. Each step switches between two precomputed weight tensors,
+excluding the underlying optimizer. Consolidation measures the task
+boundary with zero initial path integral. The tile pilot precedes the
+ARM64 kernel and narrow transpose gather. PyTorch uses a reusable
+displacement tensor with `sub`, `addcmul_` and `copy_` for updates,
+and `addcdiv_` for consolidation. Native state uses weight precision
+and can round differently. The FP64 variant retains double state.
+
+| Workers | Weight / grad | Shape | Phase | Before | Tile | After | Torch FP64 | Native |
+|---:|---|---|---|---:|---:|---:|---:|---:|
+| 1 | F16 / F16 | 1024 × 512 | Step | 3616.0 | 446.4 | 249.1 | 532.3 | 124.7 |
+| 1 | F16 / F16 | 1024 × 512 | Init | 7454.4 | 610.6 | 607.5 | 288.5 | 79.4 |
+| 1 | F16 / F16 | 1024 × 512 | Consolidate | 2977.6 | 610.6 | 613.0 | 770.2 | 3553.0 |
+| 1 | BF16 / BF16 | 1024 × 512 | Step | 3770.6 | 423.1 | 229.6 | 533.4 | 320.2 |
+| 1 | BF16 / BF16 | 1024 × 512 | Init | 7399.4 | 581.5 | 575.8 | 289.8 | 79.3 |
+| 1 | BF16 / BF16 | 1024 × 512 | Consolidate | 3020.7 | 613.2 | 613.8 | 770.1 | 573.6 |
+| 1 | F32 / F32 | 1024 × 512 | Step | 493.2 | 390.0 | 199.5 | 519.2 | 199.4 |
+| 1 | F32 / F32 | 1024 × 512 | Init | 802.7 | 558.4 | 560.0 | 280.0 | 150.9 |
+| 1 | F32 / F32 | 1024 × 512 | Consolidate | 704.4 | 590.5 | 588.6 | 788.9 | 346.5 |
+| 1 | F64 / F64 | 1024 × 512 | Step | 568.5 | 394.6 | 246.1 | 445.5 | 443.7 |
+| 1 | F64 / F64 | 1024 × 512 | Init | 544.1 | 454.4 | 456.9 | 302.1 | 302.2 |
+| 1 | F64 / F64 | 1024 × 512 | Consolidate | 784.9 | 591.3 | 592.2 | 738.5 | 742.2 |
+| 1 | F32 / BF16 (transposed grad) | 1024 × 512 | Step | 3567.5 | 689.8 | 533.8 | 1095.5 | 754.3 |
+| 1 | BF16 / F32 (transposed grad) | 4096 × 16 | Step | 446.0 | 124.7 | 43.8 | 100.0 | 105.8 |
+| 1 | F32 / F32 | 4096 × 16 | Step | 51.9 | 45.0 | 24.4 | 64.4 | 26.2 |
+| 8 | F16 / F16 | 1024 × 512 | Step | 3608.3 | 128.8 | 104.3 | 312.1 | 128.2 |
+| 8 | F16 / F16 | 1024 × 512 | Init | 7408.3 | 620.1 | 666.0 | 249.0 | 154.7 |
+| 8 | F16 / F16 | 1024 × 512 | Consolidate | 2981.2 | 152.5 | 152.3 | 444.1 | 730.9 |
+| 8 | BF16 / BF16 | 1024 × 512 | Step | 3766.9 | 117.7 | 89.9 | 303.5 | 161.2 |
+| 8 | BF16 / BF16 | 1024 × 512 | Init | 7339.6 | 585.8 | 591.7 | 243.6 | 155.4 |
+| 8 | BF16 / BF16 | 1024 × 512 | Consolidate | 3028.8 | 152.5 | 151.6 | 442.4 | 360.0 |
+| 8 | F32 / F32 | 1024 × 512 | Step | 480.2 | 111.3 | 85.7 | 252.1 | 135.5 |
+| 8 | F32 / F32 | 1024 × 512 | Init | 859.9 | 518.0 | 528.0 | 231.4 | 181.0 |
+| 8 | F32 / F32 | 1024 × 512 | Consolidate | 699.2 | 149.6 | 149.8 | 420.9 | 314.1 |
+| 8 | F64 / F64 | 1024 × 512 | Step | 421.8 | 120.1 | 118.1 | 183.4 | 180.0 |
+| 8 | F64 / F64 | 1024 × 512 | Init | 572.3 | 500.0 | 498.6 | 245.6 | 248.0 |
+| 8 | F64 / F64 | 1024 × 512 | Consolidate | 783.6 | 152.3 | 152.5 | 398.6 | 390.7 |
+| 8 | F32 / BF16 (transposed grad) | 1024 × 512 | Step | 3563.8 | 168.8 | 144.0 | 414.2 | 294.0 |
+| 8 | BF16 / F32 (transposed grad) | 4096 × 16 | Step | 444.4 | 125.5 | 44.3 | 195.6 | 217.1 |
+| 8 | F32 / F32 | 4096 × 16 | Step | 56.7 | 44.7 | 23.7 | 171.3 | 94.4 |
+
+With Go 1.27.5, build the binary below and repeat at the baseline
+with only `nn/si_training_bench_test.go` copied in, writing to
+`/tmp/before`. To reproduce the optional pilot, start the loop in
+`siUpdate` at zero, gather strided gradients using only `loadStepRow`
+and pass that binary as the third argument.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/si_compare.py /tmp/before /tmp/after
+```
+
+[SI timings and allocations](../internal/benchcompare/leadership/evidence/m2-si-20270102/timings.csv)
+
 ## Gradient clipping on Apple M2 Pro, 2027-01-01
 
 `ClipGradNorm` now widens contiguous half gradients in tiles and gathers

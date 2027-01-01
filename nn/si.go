@@ -37,24 +37,25 @@ const SIDefaultDamping = 0.1
 // weights each consolidation. Pure float64 master state (§V10); the estimator is not itself
 // differentiable — the differentiability lives in EWCPenalty.
 type SI struct {
-	Params    []*tensor.Tensor // the live training parameters (read on Accumulate/Consolidate)
-	prev      [][]float64      // θ at the previous Accumulate — for the per-step Δθ
-	taskStart [][]float64      // θ at the start of the current task — for the total displacement
-	omega     [][]float64      // running path integral ω for the current task
-	bigOmega  [][]float64      // consolidated importance Ω (accumulated across tasks)
-	ref       [][]float64      // anchor θ* (parameters at the last consolidation)
+	Params   []*tensor.Tensor // the live training parameters (read on Accumulate/Consolidate)
+	prev     [][]float64      // θ at the previous Accumulate — for the per-step Δθ
+	omega    [][]float64      // running path integral ω for the current task
+	bigOmega [][]float64      // consolidated importance Ω (accumulated across tasks)
+	ref      [][]float64      // anchor θ* is also the starting point for the current task
 }
 
 // NewSI builds an importance accumulator over params, snapshotting them as both the current
 // task's start and the initial anchor, with zero importance.
 func NewSI(params []*tensor.Tensor) *SI {
 	s := &SI{
-		Params:    params,
-		prev:      snapshot(params),
-		taskStart: snapshot(params),
-		omega:     zeroLike(params),
-		bigOmega:  zeroLike(params),
-		ref:       snapshot(params),
+		Params:   params,
+		prev:     zeroLike(params),
+		omega:    zeroLike(params),
+		bigOmega: zeroLike(params),
+		ref:      snapshot(params),
+	}
+	for i := range params {
+		copy(s.prev[i], s.ref[i])
 	}
 	return s
 }
@@ -77,36 +78,17 @@ func (s *SI) Accumulate(grads []*tensor.Tensor) error {
 	return nil
 }
 
-// siAccumulate folds one step's contribution into the running path integral for a
-// single parameter: omega[i] += −grad[i]·(p[i] − prev[i]) and prev[i] ← p[i]. It
-// runs over EVERY parameter each optimizer step, so for contiguous, offset-0
-// F64/F32 p and grad it reads the typed backing slices directly instead of the
-// per-element AtF64(Unravel) dispatch on two tensors. Bit-identical to the general
-// path (see the slowSIAccumulate oracle): the arithmetic and the read-prev-then-
-// write-prev order are unchanged; F16/BF16 (or mixed dtypes) fall through.
+// Accumulate independent entries in parallel, keeping the FP64 state
+// update and read-before-write order of the scalar path.
 func siAccumulate(p, grad *tensor.Tensor, omega, prev []float64) {
 	n := p.Numel()
-	if p.IsContiguous() && p.Offset() == 0 && grad.IsContiguous() && grad.Offset() == 0 {
-		if p.Dtype() == tensor.F64 && grad.Dtype() == tensor.F64 {
-			pd, gd := p.Storage().F64(), grad.Storage().F64()
-			for i := range n {
-				cur := pd[i]
-				//perfscan:ignore PS3025 SI path-integral update, bandwidth-bound streaming fastpath
-				omega[i] += -gd[i] * (cur - prev[i])
-				prev[i] = cur
-			}
-			return
+	if p.IsContiguous() && (grad.IsContiguous() || grad.Ndim() == 2) {
+		if p.Dtype() == tensor.F64 || grad.Dtype() == tensor.F64 {
+			siStepTiles[float64](p, grad, omega, prev)
+		} else {
+			siStepTiles[float32](p, grad, omega, prev)
 		}
-		if p.Dtype() == tensor.F32 && grad.Dtype() == tensor.F32 {
-			pd, gd := p.Storage().F32(), grad.Storage().F32()
-			for i := range n {
-				cur := float64(pd[i])
-				//perfscan:ignore PS3025 F32 fastpath update, memory-bound streaming
-				omega[i] += -float64(gd[i]) * (cur - prev[i])
-				prev[i] = cur
-			}
-			return
-		}
+		return
 	}
 	for i := range n {
 		c := tensor.Unravel(i, p.Shape())
@@ -124,46 +106,37 @@ func (s *SI) Consolidate(xi float64) {
 	if xi <= 0 {
 		xi = SIDefaultDamping
 	}
-	// Each parameter's consolidation touches only its OWN master slices
-	// (taskStart/bigOmega/omega/prev/ref at index pi are disjoint per parameter),
-	// so the parameters are independent and consolidate concurrently — the same
-	// atomic work-steal fan-out EWCFisher/MASImportance use. Per-parameter
-	// arithmetic and write order are unchanged, so the result is bit-identical to
-	// the serial walk.
+	// The last anchor stays fixed throughout the task. Read it before
+	// replacing it with the next task's starting weights.
 	do := func(pi int) {
 		p := s.Params[pi]
-		// The importance math already runs on the flat []float64 masters; the only
-		// per-element tensor dispatch is reading cur from p. For contiguous F64/F32 p
-		// read the typed backing slice directly (cur is float64 either way, so the
-		// arithmetic and write order are unchanged — bit-identical to the generic
-		// walk). Same fast-path idiom as siAccumulate above.
-		ts, bo, om, pr, rf := s.taskStart[pi], s.bigOmega[pi], s.omega[pi], s.prev[pi], s.ref[pi]
-		if pf := flatF64(p); pf != nil {
-			for i := range pf {
-				cur := pf[i]
-				dTask := cur - ts[i]
-				bo[i] += om[i] / (dTask*dTask + xi)
-				om[i] = 0
-				ts[i], pr[i], rf[i] = cur, cur, cur
+		bo, om, pr, ref := s.bigOmega[pi], s.omega[pi], s.prev[pi], s.ref[pi]
+		if p.IsContiguous() {
+			body := func(lo, hi int) {
+				if pf := flatF64(p); pf != nil {
+					siFinish(pf[lo:hi], bo[lo:hi], om[lo:hi], pr[lo:hi], ref[lo:hi], xi)
+					return
+				}
+				var buf [stepTile]float32
+				for i := lo; i < hi; i += stepTile {
+					end := min(i+stepTile, hi)
+					cur := loadStepTile(p, i, end, buf[:end-i])
+					siFinish(cur, bo[i:end], om[i:end], pr[i:end], ref[i:end], xi)
+				}
 			}
-			return
-		}
-		if pf := flatF32(p); pf != nil {
-			for i := range pf {
-				cur := float64(pf[i])
-				dTask := cur - ts[i]
-				bo[i] += om[i] / (dTask*dTask + xi)
-				om[i] = 0
-				ts[i], pr[i], rf[i] = cur, cur, cur
+			if len(s.Params) == 1 {
+				parStep(p.Numel(), body)
+			} else {
+				body(0, p.Numel())
 			}
 			return
 		}
 		for i := range p.Numel() {
 			cur := p.AtF64(tensor.Unravel(i, p.Shape())...)
-			dTask := cur - ts[i]
-			bo[i] += om[i] / (dTask*dTask + xi)
+			d := cur - ref[i]
+			bo[i] += om[i] / (d*d + xi)
 			om[i] = 0
-			ts[i], pr[i], rf[i] = cur, cur, cur
+			pr[i], ref[i] = cur, cur
 		}
 	}
 	nP := len(s.Params)
@@ -215,6 +188,16 @@ func snapshot(params []*tensor.Tensor) [][]float64 {
 		if pf := flatF32(p); pf != nil {
 			for i := range o {
 				o[i] = float64(pf[i])
+			}
+			continue
+		}
+		if p.IsContiguous() {
+			var buf [stepTile]float32
+			for i := 0; i < n; i += stepTile {
+				end := min(i+stepTile, n)
+				for j, x := range loadStepTile(p, i, end, buf[:end-i]) {
+					o[i+j] = float64(x)
+				}
 			}
 			continue
 		}
