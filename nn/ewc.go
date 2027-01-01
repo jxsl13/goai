@@ -2,9 +2,6 @@ package nn
 
 import (
 	"fmt"
-	"runtime"
-	"sync"
-	"sync/atomic"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
@@ -87,117 +84,8 @@ func EWCPenalty(ctx *backend.Context, params, refParams, fisher []*tensor.Tensor
 // of squared per-sample log-likelihood gradients (arXiv:1612.00796 §Methods): F_i =
 // mean_s (∂ log p(x_s|θ)/∂θ_i)². gradSamples[s] is the parameter-gradient list for sample s
 // (all samples share the parameter layout); the returned Fisher matches that layout.
-// Larger F_i marks parameter i as more important to protect. A pure-f64 statistic (not
-// differentiable), computed once at a task's optimum.
+// Larger F_i marks parameter i as more important to protect. Each addition uses FP64 arithmetic and rounds
+// to the first sample's dtype. This statistic is not differentiable.
 func EWCFisher(gradSamples [][]*tensor.Tensor) ([]*tensor.Tensor, error) {
-	if len(gradSamples) == 0 || len(gradSamples[0]) == 0 {
-		return nil, fmt.Errorf("nn: EWCFisher needs at least one sample with at least one parameter")
-	}
-	nS, nP := len(gradSamples), len(gradSamples[0])
-	fisher := make([]*tensor.Tensor, nP)
-	// Validate shapes up front (cheap, serial) so the parallel compute below has no
-	// error path and each parameter's Fisher tensor is fully independent.
-	for i := range nP {
-		shape := gradSamples[0][i].Shape()
-		for s := range nS {
-			//perfscan:ignore PS3016 cold up-front shape-validation loop, runs once
-			if !gradSamples[s][i].Shape().Equal(shape) {
-				return nil, fmt.Errorf("nn: EWCFisher sample %d param %d shape %v != %v", s, i, gradSamples[s][i].Shape(), shape)
-			}
-		}
-	}
-	// Each fisher[i] depends only on gradSamples[·][i], so fan the per-parameter work
-	// across cores (memory-bound ∑g² accumulation; a bandwidth-limited speedup).
-	do := func(i int) {
-		shape := gradSamples[0][i].Shape()
-		acc := tensor.New(gradSamples[0][i].Dtype(), shape)
-		// Typed contiguous fast path: acc is freshly allocated (contiguous); when
-		// every gradient sample is contiguous too, accumulate ∑ g² by walking the
-		// backing []T directly — no per-element Unravel/AtF64/SetF64 dispatch. The
-		// sum stays in sample order and normalization divides (not reciprocal-
-		// multiplies), so the result is bit-identical to the generic walk (§base-perf).
-		if af := flatF64(acc); af != nil {
-			allFlat := true
-			for s := range nS {
-				if flatF64(gradSamples[s][i]) == nil {
-					allFlat = false
-					break
-				}
-			}
-			if allFlat {
-				//perfscan:ignore PS1007,PS3044 one-time Fisher estimate at task optimum; memory-bound accumulation | map=flatF64 trivial vs fold; nothing to
-				for s := range nS {
-					gf := flatF64(gradSamples[s][i])
-					for e := range af {
-						//perfscan:ignore PS3075 one-time memory-bound Fisher sum-of-squares; bandwidth-limited
-						af[e] += gf[e] * gf[e]
-					}
-				}
-				for e := range af {
-					af[e] = af[e] / float64(nS)
-				}
-				fisher[i] = acc
-				return
-			}
-		}
-		if af := flatF32(acc); af != nil {
-			allFlat := true
-			for s := range nS {
-				if flatF32(gradSamples[s][i]) == nil {
-					allFlat = false
-					break
-				}
-			}
-			if allFlat {
-				for s := range nS {
-					gf := flatF32(gradSamples[s][i])
-					for e := range af {
-						af[e] = float32(float64(af[e]) + float64(gf[e])*float64(gf[e]))
-					}
-				}
-				for e := range af {
-					af[e] = float32(float64(af[e]) / float64(nS))
-				}
-				fisher[i] = acc
-				return
-			}
-		}
-		// Generic fallback (non-contiguous or mixed-dtype gradients). Shapes were
-		// validated above, so accumulate directly.
-		for s := range nS {
-			g := gradSamples[s][i]
-			for e := range g.Numel() {
-				c := tensor.Unravel(e, shape)
-				v := g.AtF64(c...)
-				acc.SetF64(acc.AtF64(c...)+v*v, c...)
-			}
-		}
-		for e := range acc.Numel() {
-			c := tensor.Unravel(e, shape)
-			acc.SetF64(acc.AtF64(c...)/float64(nS), c...)
-		}
-		fisher[i] = acc
-	}
-	workers := min(runtime.GOMAXPROCS(0), nP)
-	if workers > 1 {
-		var next atomic.Int64
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Go(func() {
-				for {
-					i := int(next.Add(1)) - 1
-					if i >= nP {
-						return
-					}
-					do(i)
-				}
-			})
-		}
-		wg.Wait()
-	} else {
-		for i := range nP {
-			do(i)
-		}
-	}
-	return fisher, nil
+	return gradientImportance(gradSamples, "EWCFisher", true)
 }

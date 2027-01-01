@@ -1,0 +1,42 @@
+#include "textflag.h"
+
+// Eight independent weights. Widen before the contribution and round
+// each updated sum back to its storage precision before the next sample.
+#define LOAD32 \
+ VLD1 (R0), [V8.S4,V9.S4]; VLD1.P 32(R1), [V10.S4,V11.S4]; \
+ VFCVTL V8.S2,V0.D2; VFCVTL2 V8.S4,V1.D2; \
+ VFCVTL V9.S2,V2.D2; VFCVTL2 V9.S4,V3.D2; \
+ VFCVTL V10.S2,V4.D2; VFCVTL2 V10.S4,V5.D2; \
+ VFCVTL V11.S2,V6.D2; VFCVTL2 V11.S4,V7.D2
+#define STORE32 \
+ VFCVTN V0.D2,V8.S2; VFCVTN2 V1.D2,V8.S4; \
+ VFCVTN V2.D2,V9.S2; VFCVTN2 V3.D2,V9.S4; \
+ VST1.P [V8.S4,V9.S4],32(R0)
+#define LOAD64 \
+ VLD1 (R0),[V0.D2,V1.D2,V2.D2,V3.D2]; \
+ VLD1.P 64(R1),[V4.D2,V5.D2,V6.D2,V7.D2]
+#define STORE64 VST1.P [V0.D2,V1.D2,V2.D2,V3.D2],64(R0)
+
+#define IMPORTANCE(LOAD,STORE) \
+ MOVD dst+0(FP),R0; MOVD src+8(FP),R1; MOVD n+16(FP),R2; MOVBU square+24(FP),R3; \
+ CBZ R3,absolute; \
+ fisher: \
+ LOAD; \
+ VFMLA V4.D2,V4.D2,V0.D2; VFMLA V5.D2,V5.D2,V1.D2; \
+ VFMLA V6.D2,V6.D2,V2.D2; VFMLA V7.D2,V7.D2,V3.D2; \
+ STORE; SUBS $8,R2,R2; BNE fisher; RET; \
+ absolute: \
+ MOVD $0x7fffffffffffffff,R4; VDUP R4,V12.D2; \
+ mas: \
+ LOAD; \
+ VAND V12.B16,V4.B16,V4.B16; VAND V12.B16,V5.B16,V5.B16; \
+ VAND V12.B16,V6.B16,V6.B16; VAND V12.B16,V7.B16,V7.B16; \
+ VFADD V4.D2,V0.D2,V0.D2; VFADD V5.D2,V1.D2,V1.D2; \
+ VFADD V6.D2,V2.D2,V2.D2; VFADD V7.D2,V3.D2,V3.D2; \
+ STORE; SUBS $8,R2,R2; BNE mas; RET
+
+TEXT ·importanceF32NEON(SB),NOSPLIT,$0-25
+ IMPORTANCE(LOAD32,STORE32)
+
+TEXT ·importanceF64NEON(SB),NOSPLIT,$0-25
+ IMPORTANCE(LOAD64,STORE64)

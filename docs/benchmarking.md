@@ -15,6 +15,82 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Fisher and MAS importance on Apple M2 Pro, 2027-01-02
+
+Elastic Weight Consolidation estimates diagonal Fisher information from
+mean squared gradients. Memory Aware Synapses (MAS) averages absolute
+gradients. Both now divide large projections among workers by weight
+and process each weight's samples in order. This preserves the rounding
+to the first sample's dtype after every addition. Workers use bounded
+conversion tiles and ARM64 vector instructions. Long lists of small
+parameters can allocate outputs independently.
+
+Median times improved 1.16–153.23× over `0aa85bd53`. GoAI beat the
+fastest tested PyTorch 2.12.1 CPU variant in 23 of 28 cases, including
+all 14 eight-worker cases. The largest lead was 9.11× for mixed MAS on
+a rank-16 adapter. PyTorch won single-worker dense FP16 and FP32 for
+both metrics and BF16 Fisher. These timings cover estimation after
+gradients are available. They exclude training and gradient generation.
+
+Median microseconds per estimate over eight samples. Shapes show the
+number of tensors followed by rows and columns. Mixed cases alternate
+FP32 and BF16, starting with FP32. The tile pilot used scalar updates
+and serial output allocation. PyTorch FP64 converts for each update
+and writes back after each sample. Native and foreach operate directly
+on the gradient lists and can round differently. Each call creates
+fresh output tensors.
+
+| Workers | Statistic | Type | Shape | Layout | Before | Tile | After | Torch FP64 | Native | Foreach |
+|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Fisher | F16 | 1 × 1024 × 512 | dense | 47900.3 | 2885.7 | 1657.1 | 3140.2 | 621.1 | 619.0 |
+| 1 | MAS | F16 | 1 × 1024 × 512 | dense | 47881.2 | 3029.9 | 1804.8 | 3633.6 | 499.1 | 506.3 |
+| 1 | Fisher | BF16 | 1 × 1024 × 512 | dense | 46146.7 | 2726.1 | 1512.0 | 4608.7 | 1071.2 | 1073.0 |
+| 1 | MAS | BF16 | 1 × 1024 × 512 | dense | 46160.4 | 2888.7 | 1668.7 | 5116.7 | 2226.4 | 2232.1 |
+| 1 | Fisher | F32 | 1 × 1024 × 512 | dense | 2393.1 | 2256.7 | 928.4 | 3060.6 | 705.8 | 708.0 |
+| 1 | MAS | F32 | 1 × 1024 × 512 | dense | 2362.5 | 2357.1 | 1013.4 | 3555.9 | 951.9 | 958.3 |
+| 1 | Fisher | F64 | 1 × 1024 × 512 | dense | 2353.8 | 2155.9 | 1409.0 | 1427.5 | 1428.9 | 1430.9 |
+| 1 | MAS | F64 | 1 × 1024 × 512 | dense | 2191.1 | 1915.6 | 1178.7 | 1923.5 | 1926.5 | 1931.7 |
+| 1 | Fisher | F32 | 1 × 4096 × 16 | mixed | 4693.1 | 285.1 | 127.8 | 405.8 | 179.2 | 180.4 |
+| 1 | MAS | F32 | 1 × 4096 × 16 | mixed | 4701.4 | 300.8 | 144.2 | 469.1 | 188.5 | 194.9 |
+| 1 | Fisher | BF16 | 1 × 512 × 512 | transpose | 23120.6 | 2611.4 | 1994.8 | 3897.6 | 2474.9 | 2475.1 |
+| 1 | MAS | BF16 | 1 × 512 × 512 | transpose | 23243.2 | 2678.0 | 2067.6 | 4377.2 | 3299.2 | 3303.1 |
+| 1 | Fisher | F64 | 32 × 128 × 128 | dense | 2092.8 | 2201.7 | 1457.4 | 1870.9 | 1759.9 | 1623.1 |
+| 1 | MAS | F64 | 32 × 128 × 128 | dense | 1989.7 | 2121.1 | 1352.4 | 2547.7 | 2426.6 | 2287.2 |
+| 8 | Fisher | F16 | 1 × 1024 × 512 | dense | 47874.0 | 481.1 | 325.4 | 2037.1 | 498.0 | 516.3 |
+| 8 | MAS | F16 | 1 × 1024 × 512 | dense | 47841.4 | 491.3 | 329.6 | 2269.4 | 749.0 | 762.6 |
+| 8 | Fisher | BF16 | 1 × 1024 × 512 | dense | 46089.3 | 455.2 | 300.8 | 2120.9 | 564.3 | 579.1 |
+| 8 | MAS | BF16 | 1 × 1024 × 512 | dense | 46059.4 | 467.7 | 314.8 | 2498.2 | 995.8 | 1012.2 |
+| 8 | Fisher | F32 | 1 × 1024 × 512 | dense | 2311.2 | 400.3 | 260.0 | 1864.2 | 477.8 | 480.3 |
+| 8 | MAS | F32 | 1 × 1024 × 512 | dense | 2318.9 | 395.5 | 235.0 | 2223.4 | 802.8 | 824.8 |
+| 8 | Fisher | F64 | 1 × 1024 × 512 | dense | 2269.0 | 557.2 | 501.9 | 664.9 | 657.7 | 656.6 |
+| 8 | MAS | F64 | 1 × 1024 × 512 | dense | 2143.6 | 441.1 | 401.3 | 1097.0 | 1095.4 | 1109.7 |
+| 8 | Fisher | F32 | 1 × 4096 × 16 | mixed | 4656.7 | 106.4 | 78.8 | 1225.1 | 582.0 | 590.0 |
+| 8 | MAS | F32 | 1 × 4096 × 16 | mixed | 4672.4 | 106.4 | 77.4 | 1466.6 | 705.1 | 717.5 |
+| 8 | Fisher | BF16 | 1 × 512 × 512 | transpose | 23087.8 | 432.1 | 358.4 | 2193.6 | 740.8 | 736.7 |
+| 8 | MAS | BF16 | 1 × 512 × 512 | transpose | 23069.3 | 434.8 | 366.7 | 2702.1 | 1125.3 | 1133.8 |
+| 8 | Fisher | F64 | 32 × 128 × 128 | dense | 762.8 | 619.3 | 404.1 | 1877.9 | 1765.7 | 1633.8 |
+| 8 | MAS | F64 | 32 × 128 × 128 | dense | 431.2 | 476.3 | 371.9 | 2541.4 | 2426.1 | 2295.6 |
+
+A separate 8,192-weight blocking experiment slowed all seven
+single-worker Fisher cases. Limiting the mixed adapter to two or four
+workers also lost to eight, so the final kernel streams each sample
+and uses the shared worker pool.
+
+With Go 1.27.5, build the test binary below and repeat at the baseline
+with only `nn/importance_bench_test.go` copied in, writing to
+`/tmp/before`. For the optional tile pilot, set `done` to zero in
+`importanceAdd`, skip the independent output allocation branch in
+`gradientImportance` and pass the binary as a third argument. Run the
+comparison twice and pool the 16 rounds. Each round alternates the
+order of implementations and measures four calls per case.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/importance_compare.py /tmp/before /tmp/after
+```
+
+[First run](../internal/benchcompare/leadership/evidence/m2-importance-20270102/timings.csv) · [Repeat](../internal/benchcompare/leadership/evidence/m2-importance-20270102/repeat.csv)
+
 ## Synaptic Intelligence on Apple M2 Pro, 2027-01-02
 
 Synaptic Intelligence (SI) tracks how much each weight contributes to
