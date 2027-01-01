@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/linalg"
@@ -147,20 +148,24 @@ func (m *GaussianNB) LeaveOneOut(x [][]float64, y []int) ([]int, error) {
 	}
 	s := newNBSums(x, y, d, m.cfg.varSmoothing)
 	nc := len(s.classes)
+	if p := s.prepareBounds(d); p != nil {
+		defer p.release()
+	}
 	out := make([]int, len(x))
-	constant := make([]bool, len(x))
+	// Keep the first error in input order even if workers finish out of order.
+	var constant atomic.Int64
+	constant.Store(int64(len(x)))
 	band := func(lo, hi int) {
 		scores, spread := make([]float64, nc), make([]float64, d)
 		for i := lo; i < hi; i++ {
-			if !s.scoreWithout(i, scores, spread) {
-				constant[i] = true
-				return
-			}
-			best, bestScore := 0, math.Inf(-1)
-			for c, v := range scores {
-				if v > bestScore {
-					best, bestScore = c, v
+			best, ok := s.foldLabel(i, scores, spread)
+			if !ok {
+				for old := constant.Load(); int64(i) < old; old = constant.Load() {
+					if constant.CompareAndSwap(old, int64(i)) {
+						break
+					}
 				}
+				return
 			}
 			out[i] = s.classes[best]
 		}
@@ -170,10 +175,8 @@ func (m *GaussianNB) LeaveOneOut(x [][]float64, y []int) ([]int, error) {
 	} else {
 		parallel.Rows(len(x), band)
 	}
-	for i, bad := range constant {
-		if bad {
-			return nil, fmt.Errorf("classic: GaussianNB.LeaveOneOut every feature has zero variance without row %d", i)
-		}
+	if i := constant.Load(); i < int64(len(x)) {
+		return nil, fmt.Errorf("classic: GaussianNB.LeaveOneOut every feature has zero variance without row %d", i)
 	}
 	return out, nil
 }
@@ -181,12 +184,16 @@ func (m *GaussianNB) LeaveOneOut(x [][]float64, y []int) ([]int, error) {
 // nbSums holds what every fold shares: the mean and the sum of squared deviations
 // of each feature, per class and over all rows (the last group).
 type nbSums struct {
-	x         [][]float64
-	classes   []int
-	label     []int
-	count     []float64
-	mean, dev [][]float64
-	smoothing float64
+	x                 [][]float64
+	classes           []int
+	label             []int
+	count             []float64
+	mean, dev         [][]float64
+	smoothing         float64
+	logCount, logLess []float64
+	bounds            []nbFoldBound
+	widestIndex       int
+	otherBound        float64
 }
 
 func newNBSums(x [][]float64, y []int, d int, smoothing float64) *nbSums {
@@ -194,28 +201,25 @@ func newNBSums(x [][]float64, y []int, d int, smoothing float64) *nbSums {
 	all := len(classes)
 	s := &nbSums{x: x, classes: classes, label: label, count: make([]float64, all+1),
 		mean: nbMatrix(all+1, d), dev: nbMatrix(all+1, d), smoothing: smoothing}
-	for i, row := range x {
-		own, total := s.mean[label[i]][:d], s.mean[all][:d]
-		s.count[label[i]]++
-		s.count[all]++
-		for j, v := range row {
-			own[j] += v
-			total[j] += v
-		}
+	counts := make([]int, all)
+	for _, c := range label {
+		counts[c]++
 	}
-	for g, mean := range s.mean {
-		for j := range mean {
-			mean[j] /= s.count[g]
-		}
+	logs := make([]float64, 2*all)
+	s.logCount, s.logLess = logs[:all], logs[all:]
+	for c, n := range counts {
+		s.count[c] = float64(n)
+		s.logCount[c] = math.Log(float64(n))
+		s.logLess[c] = math.Log(float64(n - 1))
 	}
-	for i, row := range x {
-		own, total := s.mean[label[i]][:d], s.mean[all][:d]
-		ownDev, totalDev := s.dev[label[i]][:d], s.dev[all][:d]
-		for j, v := range row {
-			a, b := v-own[j], v-total[j]
-			ownDev[j] += a * a
-			totalDev[j] += b * b
-		}
+	s.count[all] = float64(len(x))
+	band := func(lo, hi int) {
+		nbFitBand(x, label, counts, s.mean[:all], s.dev[:all], s.mean[all], s.dev[all], lo, hi)
+	}
+	if d >= 192 && len(x)*d >= 1<<18 {
+		parallel.Rows((d+63)/64, func(lo, hi int) { band(64*lo, min(d, 64*hi)) })
+	} else {
+		band(0, d)
 	}
 	return s
 }
@@ -224,15 +228,26 @@ func newNBSums(x [][]float64, y []int, d int, smoothing float64) *nbSums {
 // behind when it is subtracted. Below this share the rest is added up again.
 const nbRecompute = 1e-6
 
-// devWithout returns group g's sum of squared deviations of feature j without row i.
-func (s *nbSums) devWithout(g, j, i int) float64 {
-	dev, n := s.dev[g][j], s.count[g]
-	delta := s.x[i][j] - s.mean[g][j]
-	rest := dev - delta*delta*n/(n-1)
-	if rest > nbRecompute*dev || dev == 0 {
-		return rest
+// Accumulate the largest remaining global spread or fill the
+// held-out class's feature spreads. The recount handles cancellation.
+func (s *nbSums) without(g, i int, spread []float64) float64 {
+	row := s.x[i]
+	n := s.count[g]
+	dev, mean := s.dev[g][:len(row)], s.mean[g][:len(row)]
+	var widest float64
+	for j, v := range row {
+		delta := v - mean[j]
+		rest := dev[j] - delta*delta*n/(n-1)
+		if !(rest > nbRecompute*dev[j] || dev[j] == 0) {
+			rest = s.recount(g, j, i)
+		}
+		if spread == nil {
+			widest = max(widest, rest)
+		} else {
+			spread[j] = rest
+		}
 	}
-	return s.recount(g, j, i)
+	return widest
 }
 
 func (s *nbSums) recount(g, j, i int) float64 {
@@ -254,44 +269,45 @@ func (s *nbSums) recount(g, j, i int) float64 {
 // of the other rows, up to a constant shared by all classes. It reports false when
 // those rows are all alike. A class without other members scores −Inf.
 func (s *nbSums) scoreWithout(i int, scores, spread []float64) bool {
-	row, all, own := s.x[i], len(s.classes), s.label[i]
-	widest := 0.0
-	for j := range row {
-		widest = max(widest, s.devWithout(all, j, i))
-	}
+	all := len(s.classes)
+	widest := s.without(all, i, nil)
 	if widest == 0 {
 		return false
 	}
 	epsilon := s.smoothing * (widest / (s.count[all] - 1))
 	for c := range scores {
-		n, dev, shift := s.count[c], s.dev[c], 1.0
-		if c == own {
-			if n--; n == 0 {
-				scores[c] = math.Inf(-1)
-				continue
-			}
-			for j := range row {
-				spread[j] = s.devWithout(c, j, i)
-			}
-			// Without the row its class mean is n+1 over n times as far away.
-			dev, shift = spread, (n+1)/n
-		}
-		mean, inv := s.mean[c][:len(row)], 1/n
-		dev = dev[:len(row)]
-		// The logarithm of the product replaces one logarithm per feature.
-		product, logs, distance := 1.0, 0.0, 0.0
-		for j, v := range row {
-			variance := dev[j]*inv + epsilon
-			delta := (v - mean[j]) * shift
-			distance += delta * delta / variance
-			if next := product * variance; next > 1e-100 && next < 1e100 {
-				product = next
-			} else {
-				logs += math.Log(product) + math.Log(variance)
-				product = 1
-			}
-		}
-		scores[c] = math.Log(n) - 0.5*(logs+math.Log(product)+distance)
+		scores[c] = s.foldScore(i, c, epsilon, spread)
 	}
 	return true
+}
+
+func (s *nbSums) foldScore(i, c int, epsilon float64, spread []float64) float64 {
+	row, own := s.x[i], s.label[i]
+	prior := s.logCount[c]
+	n, dev, shift := s.count[c], s.dev[c], 1.0
+	if c == own {
+		if n--; n == 0 {
+			return math.Inf(-1)
+		}
+		s.without(c, i, spread)
+		prior = s.logLess[c]
+		// Without the row its class mean is n+1 over n times as far away.
+		dev, shift = spread, (n+1)/n
+	}
+	mean, inv := s.mean[c][:len(row)], 1/n
+	dev = dev[:len(row)]
+	// The logarithm of the product replaces one logarithm per feature.
+	product, logs, distance := 1.0, 0.0, 0.0
+	for j, v := range row {
+		variance := dev[j]*inv + epsilon
+		delta := (v - mean[j]) * shift
+		distance += delta * delta / variance
+		if next := product * variance; next > 1e-100 && next < 1e100 {
+			product = next
+		} else {
+			logs += math.Log(product) + math.Log(variance)
+			product = 1
+		}
+	}
+	return prior - 0.5*(logs+math.Log(product)+distance)
 }

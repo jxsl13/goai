@@ -1123,6 +1123,13 @@ with a positive penalty. Ill-conditioned or high-leverage inputs retain
 QR and can pay for both methods.
 [Prediction errors, fallback costs and reproducible comparisons](internal/benchcompare/leadership/evidence/m2-press-20270101/README.md).
 
+Gaussian naive Bayes leave-one-out validation on 1024 rows with
+100 features fell from 1.40 to 0.44 ms at one worker. In a separate
+twelve-worker comparison, GoAI took 0.152 ms versus 1.623 ms for a
+vectorized NumPy implementation and 215.41 ms for scikit-learn refits.
+All three returned identical labels.
+[Fold comparisons, allocation costs and interval checks](internal/benchcompare/leadership/evidence/m2-nb-loo-20270101/README.md).
+
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded
 1,000× against scikit-learn's SVC.predict. On 8,192 noisy training rows,
 2,048 predictions took 6.76 µs with GoAI and 85.90 ms with SVC.predict.

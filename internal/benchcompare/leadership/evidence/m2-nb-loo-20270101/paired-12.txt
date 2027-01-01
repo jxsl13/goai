@@ -1,0 +1,160 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   50587	      3322 ns/op	    1328 B/op	      13 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    3895	     42909 ns/op	    5424 B/op	      14 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    1502	    110980 ns/op	   20943 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     460	    365815 ns/op	   73180 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     438	    386455 ns/op	   34177 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     441	    373610 ns/op	   47610 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     265	    633661 ns/op	   51930 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     100	   1484446 ns/op	  123532 B/op	      50 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	      37	   4162184 ns/op	  245360 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     162	   1033141 ns/op	   58634 B/op	      26 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   55610	      2989 ns/op	    1512 B/op	      16 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    6769	     24621 ns/op	    5608 B/op	      19 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    2536	     62295 ns/op	   20541 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     912	    184059 ns/op	   69695 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	    1010	    166245 ns/op	   33598 B/op	      30 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     858	    197791 ns/op	   46055 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     573	    293473 ns/op	   52911 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     352	    472341 ns/op	  135377 B/op	      54 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	     176	    958334 ns/op	  278154 B/op	      45 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     364	    460106 ns/op	   57327 B/op	      30 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   56175	      2970 ns/op	    1512 B/op	      16 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    6690	     24565 ns/op	    5608 B/op	      19 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    2493	     64406 ns/op	   20542 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     848	    196393 ns/op	   69697 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     967	    171690 ns/op	   33614 B/op	      30 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     831	    200306 ns/op	   46141 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     574	    295580 ns/op	   52854 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     356	    471179 ns/op	  132699 B/op	      54 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	     177	    947165 ns/op	  266847 B/op	      44 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     367	    459420 ns/op	   57279 B/op	      30 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   49701	      3353 ns/op	    1328 B/op	      13 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    3898	     43136 ns/op	    5424 B/op	      14 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    1494	    110359 ns/op	   20936 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     454	    368635 ns/op	   73180 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     433	    391917 ns/op	   34177 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     434	    385361 ns/op	   47610 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     266	    634226 ns/op	   51949 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     100	   1550750 ns/op	  123532 B/op	      50 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	      36	   4276287 ns/op	  245353 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     159	   1048790 ns/op	   58635 B/op	      26 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   49608	      3359 ns/op	    1328 B/op	      13 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    3924	     43075 ns/op	    5425 B/op	      14 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    1492	    107993 ns/op	   20939 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     460	    370094 ns/op	   73169 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     435	    386941 ns/op	   34178 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     442	    381514 ns/op	   47610 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     270	    628056 ns/op	   51931 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     100	   1478135 ns/op	  123534 B/op	      50 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	      40	   4158168 ns/op	  245354 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     163	   1025055 ns/op	   58633 B/op	      26 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   56032	      2970 ns/op	    1512 B/op	      16 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    7012	     24520 ns/op	    5608 B/op	      19 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    2701	     62531 ns/op	   20542 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     908	    190933 ns/op	   69702 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     973	    172611 ns/op	   33578 B/op	      30 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     805	    203871 ns/op	   46064 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     566	    295608 ns/op	   52771 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     354	    471894 ns/op	  132731 B/op	      54 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	     174	    957087 ns/op	  278524 B/op	      45 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     368	    457944 ns/op	   57325 B/op	      30 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   55803	      2987 ns/op	    1512 B/op	      16 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    6739	     24598 ns/op	    5608 B/op	      19 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    2487	     62503 ns/op	   20543 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     900	    187842 ns/op	   69695 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	    1000	    168043 ns/op	   33649 B/op	      30 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     849	    199789 ns/op	   46038 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     574	    313491 ns/op	   52739 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     343	    488055 ns/op	  130601 B/op	      54 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	     174	    974219 ns/op	  272492 B/op	      44 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     363	    459533 ns/op	   57326 B/op	      30 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   49485	      3348 ns/op	    1328 B/op	      13 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    3826	     43025 ns/op	    5424 B/op	      14 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    1472	    114469 ns/op	   20936 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     444	    403501 ns/op	   73183 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     424	    395049 ns/op	   34176 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     428	    395349 ns/op	   47610 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     252	    665057 ns/op	   51930 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	      99	   1664673 ns/op	  123531 B/op	      50 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	      36	   4624644 ns/op	  245356 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     154	   1078693 ns/op	   58635 B/op	      26 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   50468	      3317 ns/op	    1328 B/op	      13 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    3988	     43055 ns/op	    5425 B/op	      14 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    1449	    116174 ns/op	   20933 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     452	    391063 ns/op	   73178 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	     393	    416634 ns/op	   34178 B/op	      26 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     406	    412989 ns/op	   47610 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     231	    686380 ns/op	   51929 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     100	   1673881 ns/op	  123531 B/op	      50 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	      36	   4595696 ns/op	  245353 B/op	      38 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     160	   1036723 ns/op	   58634 B/op	      26 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkNBLeaveOneOut/tiny-12         	   55984	      2952 ns/op	    1512 B/op	      16 allocs/op
+BenchmarkNBLeaveOneOut/small-12        	    6753	     24625 ns/op	    5608 B/op	      19 allocs/op
+BenchmarkNBLeaveOneOut/medium-12       	    2390	     62889 ns/op	   20543 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/tall-12         	     903	    189275 ns/op	   69701 B/op	      31 allocs/op
+BenchmarkNBLeaveOneOut/wide-12         	    1006	    169028 ns/op	   33626 B/op	      30 allocs/op
+BenchmarkNBLeaveOneOut/odd-12          	     822	    201590 ns/op	   46142 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/many-12         	     562	    297498 ns/op	   52771 B/op	      42 allocs/op
+BenchmarkNBLeaveOneOut/large-12        	     355	    475111 ns/op	  132347 B/op	      54 allocs/op
+BenchmarkNBLeaveOneOut/pixels-12       	     175	    942562 ns/op	  272341 B/op	      44 allocs/op
+BenchmarkNBLeaveOneOut/binary-12       	     362	    459559 ns/op	   57283 B/op	      30 allocs/op
+PASS
