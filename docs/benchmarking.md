@@ -15,6 +15,56 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Schedule-Free training on Apple M2 Pro, 2027-01-01
+
+Scalar tensor writes accounted for 38% of samples across BF16 AdamW,
+SGD and mode changes. Schedule-Free reconstructs the training point from
+its two FP64 sequences, so it can write parameter tiles without reading
+their previous values. The shared optimizer code gathers strided gradients
+and converts half storage in bounded tiles. Overlapping inputs and strided
+parameters retain sequential updates. Eval and Train also write the
+requested point directly from FP64 state.
+
+Selected medians in milliseconds per warmed call with eight workers.
+Switch measures an Eval and Train round trip. T denotes a transposed
+gradient. PyTorch 2.12.1 uses eager tensor operations for the same
+recurrence with persistent buffers. The FP64 control matches GoAI's
+state precision. The other control uses FP32 except for F64 parameters.
+Neither uses a dedicated fused Schedule-Free optimizer.
+
+| Operation | Shape | Parameter | Gradient | Before | After | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| AdamW | 4096 × 16 | F32 | BF16 | 0.879 | 0.072 | 12.15× | 0.470 | 0.409 |
+| AdamW | 1024 × 1024 | BF16 | BF16 | 15.694 | 0.405 | 38.74× | 1.157 | 0.759 |
+| AdamW | 1024 × 1024 | F32 | F32 | 0.600 | 0.378 | 1.59× | 1.171 | 0.742 |
+| AdamW | 512 × 512 T | F32 | BF16 | 3.532 | 0.171 | 20.62× | 0.641 | 0.535 |
+| SGD | 4096 × 16 | F32 | BF16 | 0.542 | 0.043 | 12.61× | 0.265 | 0.231 |
+| SGD | 1024 × 1024 | F16 | F16 | 10.783 | 0.236 | 45.68× | 0.656 | 0.422 |
+| SGD | 1024 × 1024 | BF16 | BF16 | 10.357 | 0.235 | 44.07× | 0.681 | 0.441 |
+| Switch | 1024 × 1024 | F16 | — | 15.113 | 0.275 | 54.96× | 0.205 | 0.173 |
+| Switch | 1024 × 1024 | BF16 | — | 13.270 | 0.289 | 45.89× | 0.281 | 0.199 |
+| Switch | 1024 × 1024 | F32 | — | 11.422 | 0.241 | 47.42× | 0.240 | 0.172 |
+| Switch | 1024 × 1024 | F64 | — | 12.046 | 0.248 | 48.50× | 0.300 | 0.305 |
+
+All 40 optimizer step medians led the matching FP64 control. Against the
+faster PyTorch control, GoAI led all 20 steps on eight workers and two on
+one worker. PyTorch led three of four mode switches at both worker counts.
+Dispatch now allocates 160–241 bytes per call across these fixtures.
+
+After seven updates all 20 parameter tensors matched baseline bitwise.
+Maximum absolute differences were below 1.59e-9 against the FP64 control
+and 1.85e-4 against the lower precision control. Tests compare both
+sequences, second moments and visible parameters to the scalar path
+through warmup and repeated mode changes, including offset views.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`24f510e88` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/schedulefree_compare.py /tmp/before /tmp/after`.
+Eight rounds alternate order at one and eight workers. Each sample
+times six steps or round trips after one optimizer warmup step.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-schedulefree-20270101/timings.csv)
+
 ## Paired Adam-mini blocks on Apple M2 Pro, 2027-01-01
 
 The single-worker profile placed 94% of samples in the block update.

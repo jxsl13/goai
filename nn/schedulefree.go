@@ -124,11 +124,17 @@ func newScheduleFree(params []*tensor.Tensor, lr float64, adam bool, opts []Sche
 		if adam {
 			s.v[i] = make([]float64, n)
 		}
-		//perfscan:ignore PS1001 optimizer construction init z=x=theta, one-time
-		for k := range n { // init z = x = θ (so y = θ too)
-			s.z[i][k] = p.AtF64(tensor.Unravel(k, p.Shape())...)
-			s.x[i][k] = s.z[i][k]
+		if weights := flatF64(p); weights != nil {
+			copy(s.z[i], weights)
+		} else if p.IsContiguous() {
+			// Narrower storage widens directly into the persistent FP64 state.
+			loadStepTile(p, 0, n, s.z[i])
+		} else {
+			for k := range n {
+				s.z[i][k] = p.AtF64(tensor.Unravel(k, p.Shape())...)
+			}
 		}
+		copy(s.x[i], s.z[i])
 	}
 	return s
 }
@@ -180,48 +186,9 @@ func (s *ScheduleFree) Step(grad GradFn) error {
 		if s.adam {
 			v = s.v[pi]
 		}
-		// Typed fast paths (contiguous f64/f32): flat loops, arithmetic in float64
-		// exactly as the generic path (§base-perf: no per-element Unravel/AtF64/SetF64).
-		// p is write-only here (y_{t+1}); only g is read.
-		if pf := flatF64(p); pf != nil {
-			if gf := flatF64(g); gf != nil {
-				parStep(len(gf), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						graw := gf[i]
-						yv := (1-s.Beta)*z[i] + s.Beta*x[i]
-						gv := graw + s.WeightDecay*yv
-						step := gv
-						if s.adam {
-							v[i] = s.Beta2*v[i] + (1-s.Beta2)*gv*gv
-							step = gv / (math.Sqrt(v[i]/bc2) + s.Eps)
-						}
-						z[i] -= lr * step
-						//perfscan:ignore PS3084 invariant (1-ck)/(1-beta) subtract, small fraction of body
-						x[i] = (1-ck)*x[i] + ck*z[i]
-						pf[i] = (1-s.Beta)*z[i] + s.Beta*x[i]
-					}
-				})
-				continue
-			}
-		} else if pf := flatF32(p); pf != nil {
-			if gf := flatF32(g); gf != nil {
-				parStep(len(gf), func(lo, hi int) {
-					for i := lo; i < hi; i++ {
-						yv := (1-s.Beta)*z[i] + s.Beta*x[i]
-						gv := float64(gf[i]) + s.WeightDecay*yv
-						step := gv
-						if s.adam {
-							v[i] = s.Beta2*v[i] + (1-s.Beta2)*gv*gv
-							step = gv / (math.Sqrt(v[i]/bc2) + s.Eps)
-						}
-						z[i] -= lr * step
-						//perfscan:ignore PS3084 invariant subtract, small fraction of body
-						x[i] = (1-ck)*x[i] + ck*z[i]
-						pf[i] = float32((1-s.Beta)*z[i] + s.Beta*x[i])
-					}
-				})
-				continue
-			}
+		update := scheduleFreeUpdate{s: s, z: z, x: x, lr: lr, ck: ck, bc2: bc2}
+		if (mixedUpdate{sf: &update, v: v}).run(p, g) {
+			continue
 		}
 		// Generic fallback: any dtype/layout via the widening accessors.
 		//perfscan:ignore PS5001 generic declined-dtype fallback branch, correct to keep
@@ -250,7 +217,7 @@ func (s *ScheduleFree) Eval() {
 	if s.inEvalMode {
 		return
 	}
-	s.writePoint(func(pi, i int) float64 { return s.x[pi][i] })
+	s.writePoint(false)
 	s.inEvalMode = true
 }
 
@@ -260,16 +227,34 @@ func (s *ScheduleFree) Train() {
 	if !s.inEvalMode {
 		return
 	}
-	s.writePoint(func(pi, i int) float64 { return (1-s.Beta)*s.z[pi][i] + s.Beta*s.x[pi][i] })
+	s.writePoint(true)
 	s.inEvalMode = false
 }
 
-func (s *ScheduleFree) writePoint(val func(pi, i int) float64) {
+func (s *ScheduleFree) writePoint(train bool) {
 	for pi, p := range s.Params {
-		//perfscan:ignore PS1001 writePoint on Eval/Train transitions, infrequent not per-step
-		for i := range p.Numel() {
-			idx := tensor.Unravel(i, p.Shape())
-			p.SetF64(val(pi, i), idx...)
+		x, z := s.x[pi], s.z[pi]
+		if p.IsContiguous() {
+			parStep(len(x), func(lo, hi int) {
+				if p.Dtype() == tensor.F64 {
+					writeSchedulePoint(flatF64(p)[lo:hi], x[lo:hi], z[lo:hi], s.Beta, train)
+					return
+				}
+				var buf [stepTile]float32
+				for start := lo; start < hi; start += stepTile {
+					end := min(hi, start+stepTile)
+					dst := stepDestination(p, start, end, buf[:end-start])
+					writeSchedulePoint(dst, x[start:end], z[start:end], s.Beta, train)
+					storeStepTile(p, start, end, dst)
+				}
+			})
+			continue
+		}
+		for i, val := range x {
+			if train {
+				val = (1-s.Beta)*z[i] + s.Beta*val
+			}
+			p.SetF64(val, tensor.Unravel(i, p.Shape())...)
 		}
 	}
 }

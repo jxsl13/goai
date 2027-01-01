@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated Schedule-Free AdamW, SGD and evaluation transitions. A BF16 1024 × 1024 AdamW step fell from 15.69 to 0.41 ms on eight M2 Pro workers. [Schedule-Free measurements](docs/benchmarking.md#schedule-free-training-on-apple-m2-pro-2027-01-01)
+
 - Interleaved independent Adam-mini block updates. A 1024 × 1024 FP32 step on one M2 Pro worker fell from 2.18 to 1.33 ms. [Paired block measurements](docs/benchmarking.md#paired-adam-mini-blocks-on-apple-m2-pro-2027-01-01)
 
 - Accelerated Adam-mini across independent parameter blocks and mixed storage types. A 1024 × 1024 FP16 update fell from 16.86 to 0.37 ms on eight M2 Pro workers. [Adam-mini measurements](docs/benchmarking.md#mixed-adam-mini-on-apple-m2-pro-2027-01-01)
