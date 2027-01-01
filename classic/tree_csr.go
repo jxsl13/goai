@@ -46,19 +46,7 @@ func (m *DecisionTreeClassifier) PredictCSR(x CSR) ([]int, error) {
 	out := make([]int, len(x.RowPtr)-1)
 	work := func(lo, hi int) {
 		for i := lo; i < hi; i++ {
-			q := x.row(i)
-			node := m.root
-			for !node.leaf {
-				var value float64
-				if j, ok := slices.BinarySearch(q.cols, node.feature); ok {
-					value = q.vals[j]
-				}
-				if value <= node.threshold {
-					node = node.left
-				} else {
-					node = node.right
-				}
-			}
+			node := m.root.sparseLeaf(x.row(i))
 			out[i] = m.classes[node.predClass]
 		}
 	}
@@ -318,4 +306,19 @@ func (b *cartBuilder) sweepSparse(col []cartEntry, n int, totalSq float64, best 
 			}
 		}
 	}
+}
+
+func (node *cartNode) sparseLeaf(q csrRow) *cartNode {
+	for !node.leaf {
+		var value float64
+		if j, ok := slices.BinarySearch(q.cols, node.feature); ok {
+			value = q.vals[j]
+		}
+		if value <= node.threshold {
+			node = node.left
+		} else {
+			node = node.right
+		}
+	}
+	return node
 }

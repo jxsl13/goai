@@ -307,3 +307,17 @@ func ExampleRandomForestClassifier_FitCSR() {
 	fmt.Println(labels)
 	// Output: [-1 -1 -1 1 1 1]
 }
+
+func ExampleDecisionTreeRegressor_FitCSR() {
+	x := classic.CSR{Cols: 3, RowPtr: []int{0, 1, 1, 2, 3}, ColInd: []int{1, 1, 2}, Values: []float64{-2, -1, 3}}
+	tree := classic.NewDecisionTreeRegressor(classic.WithMaxDepth(1))
+	if err := tree.FitCSR(x, []float64{1, 8, 2, 9}); err != nil {
+		panic(err)
+	}
+	values, err := tree.PredictCSR(x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(values)
+	// Output: [1.5 8.5 1.5 8.5]
+}

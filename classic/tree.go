@@ -1364,8 +1364,17 @@ func (m *DecisionTreeRegressor) Fit(x [][]float64, y []float64) error {
 		return err
 	}
 	b := cartBuilder{x: x, yf: y, regression: true, cfg: m.cfg, regBits: newRegressionBits(regressionCodes(x), len(x), d)}
-	b.initColumns(len(x), d)
-	m.root = b.build(0, len(x), 0)
+	var sparse *CSR
+	if b.regBits == nil && len(x) >= 128 && len(x) <= 1<<24 && d >= 64 && d <= binaryMaxFeatures && screenRegressionTargets(y) {
+		sparse = compressSparseRows(x)
+	}
+	if sparse != nil {
+		m.root = b.buildSparseRegression(*sparse)
+		releaseCompressedRows(sparse)
+	} else {
+		b.initColumns(len(x), d)
+		m.root = b.build(0, len(x), 0)
+	}
 	m.nodes, m.levels = cartLayout(m.root, false)
 	m.nFeature = d
 	return nil
