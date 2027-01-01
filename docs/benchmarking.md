@@ -15,6 +15,56 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Mixed Prodigy on Apple M2 Pro, 2027-01-01
+
+Scalar tensor reads and writes accounted for 56% of a BF16 step profile.
+Prodigy now loads mixed inputs into small tiles, sharing the strided
+gradient reader with Adam-mini. The displacement dot product starts at
+zero for each parameter. The denominator continues in element order
+across parameters. This keeps the distance estimate on its original
+trajectory. Independent half-precision weight writes run in parallel.
+
+Median milliseconds per warmed optimizer step on eight workers. T
+indicates a transposed gradient. The eager PyTorch 2.12.1 controls use
+the same recurrence with persistent buffers. FP64 state matches GoAI.
+The other control uses FP32 state except with FP64 parameters.
+
+| Parameter | Gradient | Shape | Before | After | Speedup | Torch FP64 | Torch lower precision |
+|---|---|---|---:|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.663 | 0.186 | 3.56× | 1.783 | 1.480 |
+| F32 | F16 | 1024 × 1024 | 10.314 | 2.236 | 4.61× | 4.316 | 3.187 |
+| F32 | BF16 | 1024 × 1024 | 10.282 | 2.267 | 4.54× | 4.141 | 3.001 |
+| F16 | F16 | 1024 × 1024 | 21.028 | 2.348 | 8.95× | 4.621 | 3.175 |
+| BF16 | BF16 | 1024 × 1024 | 20.104 | 2.196 | 9.15× | 4.400 | 3.437 |
+| BF16 | F32 | 1024 × 1024 | 19.639 | 2.113 | 9.29× | 4.682 | 3.102 |
+| F64 | BF16 | 1024 × 1024 | 10.817 | 2.629 | 4.12× | 4.389 | 4.424 |
+| F32 | F32 | 1024 × 1024 | 1.379 | 1.418 | 0.97× | 5.028 | 2.793 |
+| F32 | F32 | 512 × 512 T | 2.638 | 0.824 | 3.20× | 2.439 | 1.960 |
+| F32 | BF16 | 512 × 512 T | 2.768 | 0.838 | 3.30× | 2.208 | 1.869 |
+
+GoAI led the FP64 control on all 20 settings. Against the faster of the
+two controls it led ten cases on eight workers and two on one worker.
+The narrow adapter reached 7.95× on eight workers, though GoAI itself
+was faster on one worker there. The unchanged dense FP32 control slowed
+2.8% on eight workers. Dispatch increased BF16 parameter step allocations
+from 16 to 128 bytes. These comparisons use eager tensor operations and
+include storage conversions. No third-party fused Prodigy kernel was tested.
+
+All ten parameter tensors matched baseline bitwise after seven updates.
+Maximum absolute differences versus the FP64 and lower precision controls
+were below 0.000245 and 0.003907 respectively. Tests compare all state
+and parameters against a scalar walk with bias correction, growth caps,
+warmup safeguards, offset views, zero gradients and missing gradients.
+
+Use this revision's `nn/optim_mixed_bench_test.go` on baseline
+`cfbfc2a1a` and this revision. Build each with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/name ./nn` and run
+`python3 internal/benchcompare/prodigy_compare.py /tmp/before /tmp/after`.
+The initial distance is 1/1024 to produce visible half updates. Weight
+decay is 0.01. Eight rounds alternate order at one and eight workers.
+Each sample times six updates after one warmup step.
+[Raw timings and allocations](../internal/benchcompare/leadership/evidence/m2-prodigy-20270101/timings.csv)
+
 ## Schedule-Free training on Apple M2 Pro, 2027-01-01
 
 Scalar tensor writes accounted for 38% of samples across BF16 AdamW,

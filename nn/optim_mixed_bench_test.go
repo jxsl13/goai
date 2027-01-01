@@ -14,6 +14,10 @@ func BenchmarkMixedOptimizerStep(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"adamw", "sgd", "momentum", "lion"})
 }
 
+func BenchmarkProdigyPrecision(b *testing.B) {
+	benchMixedOptimizerStep(b, []string{"prodigy"})
+}
+
 func BenchmarkScheduleFreePrecision(b *testing.B) {
 	benchMixedOptimizerStep(b, []string{"sfadamw", "sfsgd", "switch"})
 }
@@ -70,6 +74,9 @@ func benchMixedOptimizerStep(b *testing.B, names []string) {
 				var opt nn.Optimizer
 				const lr = 1.0 / 1024
 				switch name {
+				case "prodigy":
+					// Use a large enough initial distance to move half weights on the first step.
+					opt = nn.NewProdigy(params, nn.WithProdigyD0(lr), nn.WithProdigyWeightDecay(.01))
 				case "sfadamw", "switch":
 					opt = nn.NewScheduleFreeAdamW(params, lr, nn.WithScheduleFreeWeightDecay(.01))
 				case "sfsgd":
