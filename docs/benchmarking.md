@@ -15,6 +15,65 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Safetensors checkpoint I/O on Apple M2 Pro, 2027-01-01
+
+System calls accounted for 63% of sampled CPU time during a warm AdamW
+restore. On files with at least 2 MiB of payload, workers can read
+independent ranges directly into validated tensor storage. Smaller
+tensors share a batch. Streams remain sequential. On little-endian
+hosts, saves write bounded slices of contiguous tensor data directly.
+Slices cover only the logical view, even when its backing allocation
+extends past the last element.
+
+Median milliseconds per operation, previous GoAI → new GoAI. Shape
+means tensor count × rows × columns. Single reads the first tensor.
+AdamW counts parameters, each with two FP64 moments, and includes
+loading and restoring optimizer state. Files are warm in the OS cache.
+Writes include file creation and close with no forced disk flush.
+
+The comparison uses safetensors 0.8.0 and PyTorch 2.12.1. Full and
+single-tensor Python reads clone the mapped results into independent
+storage. AdamW copies the loaded values into preallocated state.
+These results do not measure lazy mapping or cold disk latency.
+
+| Operation | Shape | GoAI 1 worker | Python 1 | GoAI 8 workers | Python 8 |
+|---|---|---:|---:|---:|---:|
+| Save F64 | 2 × 4096 × 16 | 0.390 → 0.334 | 0.373 | 0.396 → 0.328 | 0.383 |
+| Load F64 | 2 × 4096 × 16 | 0.209 → 0.199 | 0.128 | 0.181 → 0.202 | 0.206 |
+| Single F64 | 2 × 4096 × 16 | 0.098 → 0.097 | 0.083 | 0.093 → 0.092 | 0.120 |
+| Save F64 | 2 × 1024 × 1024 | 4.054 → 2.917 | 2.888 | 3.988 → 2.939 | 3.023 |
+| Load F64 | 2 × 1024 × 1024 | 1.979 → 1.893 | 1.319 | 1.881 → 0.926 | 0.764 |
+| Single F64 | 2 × 1024 × 1024 | 0.715 → 0.750 | 0.609 | 0.818 → 0.483 | 0.416 |
+| Save F64 | 32 × 256 × 256 | 3.893 → 3.508 | 4.168 | 3.894 → 3.455 | 4.729 |
+| Load F64 | 32 × 256 × 256 | 1.732 → 1.734 | 1.545 | 1.859 → 1.256 | 2.153 |
+| Single F64 | 32 × 256 × 256 | 0.089 → 0.091 | 0.113 | 0.104 → 0.098 | 0.158 |
+| Save BF16 | 1 × 4096 × 4096 | 7.430 → 7.830 | 6.385 | 12.154 → 10.617 | 14.991 |
+| Load BF16 | 1 × 4096 × 4096 | 4.478 → 4.549 | 2.912 | 4.433 → 2.393 | 1.483 |
+| Save F32 | 1 × 2048 × 4096 | 7.563 → 7.375 | 5.903 | 15.462 → 9.767 | 16.106 |
+| Load F32 | 1 × 2048 × 4096 | 5.380 → 5.361 | 2.915 | 5.422 → 2.687 | 1.487 |
+| AdamW | 1 × 4096 × 16 | 0.246 → 0.241 | 0.135 | 0.180 → 0.182 | 0.203 |
+| AdamW | 1 × 1024 × 1024 | 2.325 → 2.313 | 1.270 | 2.170 → 1.225 | 0.752 |
+| AdamW | 16 × 256 × 256 | 2.288 → 2.219 | 1.550 | 1.981 → 1.282 | 2.061 |
+
+Eight-worker reads of two 1024 × 1024 FP64 tensors improved 2.03×.
+The corresponding AdamW restore improved 1.77×. Save allocations for
+that payload fell from 263,376 to 1,232 bytes. GoAI led in 14 of 32
+comparisons with Python. Single-worker BF16 saves took 5% longer
+than prior GoAI. The small eight-worker FP64 load below the parallel
+threshold also rose from 0.181 to 0.202 ms. Write timings varied
+considerably across trials.
+
+Build with Go 1.27.5 using
+`CGO_ENABLED=0 go test -c -o /tmp/io-after ./format/safetensors`
+and `CGO_ENABLED=0 go test -c -o /tmp/nn-after ./nn`. Repeat for the
+two before binaries on `4b1790911` with
+`format/safetensors/checkpoint_bench_test.go` added. Run twice from
+the repository root with
+`python3 internal/benchcompare/checkpoint_io_compare.py /tmp/io-before /tmp/io-after /tmp/nn-before /tmp/nn-after`.
+The [raw timings](../internal/benchcompare/leadership/evidence/m2-checkpoint-io-20270101/timings.csv)
+combine both runs, each with eight alternating rounds and three timed
+operations per trial.
+
 ## Optimizer checkpoints on Apple M2 Pro, 2027-01-01
 
 Index reconstruction and offset calculations took 41% of CPU samples

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Parallelized large safetensors file reads and limited saves to the logical tensor view. Loading and restoring two 1024 × 1024 AdamW moments fell from 2.17 to 1.22 ms on eight M2 Pro workers. [Checkpoint I/O measurements](docs/benchmarking.md#safetensors-checkpoint-io-on-apple-m2-pro-2027-01-01)
+
 - Reduced optimizer checkpoint copying. Restoring two 1024 × 1024 AdamW moments from memory fell from 9.29 to 0.26 ms on eight M2 Pro workers. [Optimizer checkpoint measurements](docs/benchmarking.md#optimizer-checkpoints-on-apple-m2-pro-2027-01-01)
 
 - Accelerated Muon by computing symmetric products in triangular blocks on supported M2 processors. A 128 × 1024 BF16 step fell from 3.44 to 1.79 ms on eight M2 Pro workers. [Wide Muon measurements](docs/benchmarking.md#wide-muon-products-on-apple-m2-pro-2027-01-01)
