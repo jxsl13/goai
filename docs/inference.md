@@ -34,6 +34,7 @@ Qwen2-MoE and GraniteMoE have their own model types and constructors.
 | Distilled drafts beat independent drafts at speculative decoding | 73% → 88% acceptance, same arch/steps/init | `nlp/gpu/distill_spec_test.go` |
 | Mirostat controls surprise to τ | One-sided: tracks τ BELOW the model's entropy (0.5→0.87 bits from 1.80); saturates at plain sampling above it | `nlp/gpu/mirostat_trained_test.go` |
 | Soft watermark (γ=0.25, δ=2) is detectable | z=4.08 at 50 tokens, 9.07 at 300, on ~1.8-bit/token text; plain text never flagged | `nlp/gpu/watermark_trained_test.go` |
+| Hashed green lists keep the false-positive rate | z on unmarked text has mean 0 and variance 1 for γ = 0.1, 0.25 and 0.5, on random and sequential ids | `nlp/watermark_hashed_test.go` |
 | Bounded KV cache decodes at full quality | 68 rows vs 300+: +0.05 bits/token | `nlp/gpu/streaming_trained_test.go` |
 | Streaming generates far past the training context | 4× context on a RoPE model: far-tail 0.95 bits vs 0.35 in-context — no cliff | `nlp/gpu/streamgen_trained_test.go` |
 | Quantization costs quality | Q8_0 +0.001 bits / 99% agreement; Q4_0 −0.013 / 97% — near-lossless here | `nlp/gpu/quant_quality_test.go` |

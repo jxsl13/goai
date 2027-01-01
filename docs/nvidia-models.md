@@ -1074,3 +1074,76 @@ Its maximum softmax total variation was below 0.000000578. A
 separate 12-thread llama.cpp run on Nano measured 260 ms at 16
 inputs and 266 ms at 17, close to the GoAI means. This control
 had a slow warmup and was outside the monitored sequence.
+
+## Direct Q5 projections
+
+A profile of Nano 4B Q4_K_M at two, three, four and eight inputs
+showed separate costs for unpacking Q5_0, transposing the decoded
+weights and multiplying a 32-row tile. For two to four rows the
+M2 SIMD path now unpacks each 32-weight block once and uses the
+values directly for all input rows. The two-row loop issues half
+the activation loads of the four-row loop. For three rows, the
+last lane repeats a valid input and its result is discarded.
+
+The first prototype also used this loop twice at eight inputs.
+Nano took 247 and 244 ms versus 226 ms for the packed control.
+Keep the packed path above four rows and preserve segmented
+accumulation beyond 8192 features. Only the FP32-enabled path
+uses this reduction. The ordinary ordered FP64 projection stays
+unchanged.
+
+Check the eight FP32 partial sums and their pairwise reduction
+against a scalar implementation with independent weight unpacking.
+Check the result against the ordered FP64 dot as well. Include
+nonfinite inputs, for which the accelerated path declines the
+result, and five rows as a dispatch control.
+
+```sh
+GOEXPERIMENT=simd go test ./format/gguf -run 'Q50|KQuantAMXF32Prefill' \
+  -bench BenchmarkQ50ShortF32 -benchtime=300ms -count=5
+```
+
+Use Go 1.27.5 with cgo and SIMD on the M2 Pro. Run the same
+benchmark file on `494cc8a84` and the revision. For 1024 outputs
+and 3136 features, median projection time in microseconds across
+five runs changed as follows.
+
+| Input rows | Parent | Revision | Speedup |
+| --- | --- | --- | --- |
+| 2 | 259.0 | 131.0 | 1.98× |
+| 3 | 257.8 | 176.0 | 1.46× |
+| 4 | 254.8 | 165.7 | 1.54× |
+| 5 | 254.9 | 255.3 | 1.00× |
+| 8 | 261.1 | 260.6 | 1.00× |
+
+The first three shapes used 30 allocations per call versus 29.
+For two rows, median allocated bytes fell from 14112 to 9280.
+The projection benchmark includes the returned tensor.
+
+Repeat the [short CPU comparison](#short-cpu-comparison) twice,
+with 2, 3, 4, 5 and 8 input tokens. Use 12 logical CPUs for GoAI
+and eight threads for llama.cpp. Each cell below gives median
+milliseconds to one greedy output over four processes.
+
+| Input | Parent | Revision | llama.cpp | Parent / revision |
+| --- | --- | --- | --- | --- |
+| 2 | 192.5 | 138 | 53.5 | 1.39× |
+| 3 | 223 | 199 | 72 | 1.12× |
+| 4 | 207 | 160.5 | 82 | 1.29× |
+| 5 | 214 | 205 | 100 | 1.04× |
+| 8 | 223 | 220 | 142.5 | 1.01× |
+
+All greedy winners agreed. llama.cpp still led at each length.
+The last two rows follow the same kernel on both GoAI revisions
+and help estimate timing noise. In the first sequence the
+three-token ratio was only 1.04× and in the second it was 1.23×.
+Nano agreed with serial CPU decoding at all 11 checkpoint lengths
+through 514 tokens. Maximum softmax total variation was below
+0.000328.
+
+For the [six-model score comparison](#m2-panel-packing), use
+lengths 2, 3, 4, 5, 8, 15, 16, 17, 33 and 65 with SIMD and cgo
+enabled. All 60 top tokens matched the parent. Of the 60 score
+vectors, 54 matched bitwise. Gemma 3 scores changed at 3, 4 and 5
+inputs and Nano scores at 2, 3 and 4. Maximum softmax total
+variation was below 0.001438. These are one-step checks.

@@ -1109,6 +1109,13 @@ led on 720×1280 video in both directions.
 
 ## 5. Classical ML — vs scikit-learn
 
+Leave-one-out predictions no longer refit the model for every row. With
+4,096 rows and 20 features on one M2 Pro worker, linear regression takes
+1.44 ms and Gaussian naive Bayes 1.26 ms. scikit-learn's `cross_val_predict`
+takes 7.87 and 3.47 s. Its closed form for ridge regression is 2.3× faster
+than GoAI on that regression.
+[All sizes, worker counts, checks and limits](internal/benchcompare/leadership/evidence/m2-leave-one-out-20270101/README.md)
+
 On the December 30 M2 Pro SVC suite, three linear label benchmarks exceeded
 1,000× against scikit-learn's SVC.predict. On 8,192 noisy training rows,
 2,048 predictions took 6.76 µs with GoAI and 85.90 ms with SVC.predict.
@@ -1480,6 +1487,13 @@ versus 0.804 ms with NumPy and 3.623 ms with scikit-learn on preconverted
 CSR input. GoAI uses normal equations, which square the design matrix's
 condition number.
 [Fit and prediction measurements, accuracy and reproduction](internal/benchcompare/leadership/evidence/m2-ols-20261231/README.md).
+
+On 4096×256 binary features the M2 Pro one-worker fit fell from
+14.53 to 1.90 ms. At twelve workers, a separate 8192×192 sparse
+binary fit took 0.593 ms versus 1.482 ms for NumPy normal equations
+and 47.55 ms for dense scikit-learn. NumPy led on four of five binary
+inputs at one worker.
+[Binary and continuous OLS results, memory and reproduction](internal/benchcompare/leadership/evidence/m2-ols-binary-20270101/README.md).
 
 ### Multinomial logistic regression
 
@@ -1963,6 +1977,20 @@ hardware) — the cross-engine comparison of speculative stacks is a separate,
 unmeasured axis. Lesson worth the table: on a dispatch-bound decoder the
 *round cost*, not the acceptance rate, decides the win — free-drafting
 schemes (Medusa, prompt-lookup) pay off where a draft *model* does not.
+
+### Watermark detection — vs Transformers
+
+Time to score 512 tokens on one M2 Pro thread:
+
+| Vocabulary | Transformers 5.14.1 | GoAI, default lists | GoAI, hashed lists |
+|---:|---:|---:|---:|
+| 32,000 | 54.1 ms | 17.0 ms | 1.47 µs |
+| 128,256 | 208.9 ms | 67.2 ms | 1.44 µs |
+
+Hashed lists (`nlp.WithWatermarkHashedLists`) test a token directly instead of
+shuffling the vocabulary, so most of the 36,800× and 145,000× ratios is the
+algorithm. The text must have been marked with the same option.
+[Method, ranges and limits](internal/benchcompare/leadership/evidence/m2-watermark-20270101/README.md).
 
 ## 9. File-format loading — GGUF and safetensors
 
