@@ -180,5 +180,27 @@ func TestExportMixtureCSR(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeMixture(t, dir, tc, m, x, q, [][]float64{p}, scores, labels)
+
+		// Export the point immediately before the first E-step so a
+		// reference fit can separate initialization from EM differences.
+		init := tc.model()
+		init.cfg.maxIter = 0
+		if err := init.FitCSR(olsCSR(x)); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(filepath.Join(dir, tc.name+".init"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rows := range [][][]float64{{init.Weights}, init.Means, init.cov} {
+			for _, row := range rows {
+				if err := binary.Write(f, binary.LittleEndian, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

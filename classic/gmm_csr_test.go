@@ -159,3 +159,28 @@ func BenchmarkMixtureCSR(b *testing.B) {
 		}
 	}
 }
+
+func TestGMMCSRSeparated(t *testing.T) {
+	for _, gap := range []float64{0, 1e-14, 745, 746, 747, math.Inf(1), math.NaN()} {
+		for winner := range 8 {
+			row := make([]float64, 8)
+			for j := range row {
+				row[j] = -gap
+			}
+			row[winner] = 0
+			got := gmmOutputs{scores: []float64{-1}, labels: []int{-1}, probabilities: []float64{1, 2, 3, 4, 5, 6, 7, 8}}
+			ok := got.finishSeparated(0, row)
+			if ok != (gap > 746) {
+				t.Fatalf("gap %g shortcut %t", gap, ok)
+			}
+			if !ok {
+				continue
+			}
+			want := gmmOutputs{scores: make([]float64, 1), labels: make([]int, 1), probabilities: make([]float64, 8)}
+			want.finish(0, row)
+			if !slices.Equal(got.scores, want.scores) || !slices.Equal(got.labels, want.labels) || !slices.Equal(got.probabilities, want.probabilities) {
+				t.Fatalf("gap %g winner %d", gap, winner)
+			}
+		}
+	}
+}

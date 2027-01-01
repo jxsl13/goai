@@ -78,7 +78,7 @@ def compare(args, directory):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "operation", "workers", "go_ns", "sklearn_ns", "max_abs_error",
                      "go_iterations", "sklearn_iterations", "go_query_ll", "sklearn_query_ll"]
-                    + (["scipy_csr_ns", "scipy_max_abs_error"] if args.csr else []))
+                    + (["scipy_csr_ns", "scipy_max_abs_error", "matched_start_ll"] if args.csr else []))
     for path in sorted(directory.glob("*.bin")):
         name = path.stem
         data = np.fromfile(path, "<f8")
@@ -94,9 +94,9 @@ def compare(args, directory):
         if not (np.all(np.isfinite(history)) and np.all(np.diff(history) >= -1e-8)):
             raise ValueError(f"{name} invalid EM history {history}")
 
-        def fit():
+        def fit(**initial):
             return GaussianMixture(n_components=k, covariance_type=kind, max_iter=8,
-                                   tol=1e-3, reg_covar=1e-6, n_init=1, random_state=1).fit(x)
+                                   tol=1e-3, reg_covar=1e-6, n_init=1, random_state=1, **initial).fit(x)
 
         model, fit_ns = measure(fit, args.rounds)
         fitted_ll = model.score(query)
@@ -129,6 +129,18 @@ def compare(args, directory):
                 np.testing.assert_allclose(scores, sp, rtol=1e-9, atol=1e-9)
                 np.testing.assert_allclose(prob.reshape(q, k), pp, rtol=1e-9, atol=1e-9)
                 csr_err = max(np.max(np.abs(scores - sp)), np.max(np.abs(prob.reshape(q, k) - pp)))
+                matched_ll = ""
+                initial = path.with_suffix(".init")
+                if initial.exists():
+                    w, mu, var = np.split(np.fromfile(initial, "<f8"), [k, k + k*d])
+                    matched = fit(weights_init=w, means_init=mu.reshape(k, d),
+                                  precisions_init=1 / var.reshape(k, d))
+                    matched_ll = matched.score(query)
+                    for actual, expected in [(matched.means_.ravel(), means),
+                                             (matched.weights_, weights),
+                                             (matched.covariances_.ravel(), cov),
+                                             (matched_ll, scores.mean())]:
+                        np.testing.assert_allclose(actual, expected, rtol=1e-9, atol=1e-9)
                 for op in ("denseFit", "fit", "denseEval", "eval"):
                     samples = times[name, op]
                     if len(samples) != args.rounds:
@@ -137,7 +149,7 @@ def compare(args, directory):
                     writer.writerow([name, op, args.workers, median(samples),
                                      fit_ns if training else ns, "" if training else err,
                                      iters, model.n_iter_, scores.mean(), fitted_ll,
-                                     "" if training else csr_ns, "" if training else csr_err])
+                                     "" if training else csr_ns, "" if training else csr_err, matched_ll])
                 continue
             for op in ("allocate", "reuse"):
                 samples = times[name, op]

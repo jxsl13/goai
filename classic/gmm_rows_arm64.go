@@ -2,6 +2,8 @@
 
 package classic
 
+import "math"
+
 // evaluateBlocks returns the first row left for the scalar tail.
 func (m *GaussianMixture) evaluateBlocks(x [][]float64, lo, hi int, logW []float64, sc *gmmScratch, finish func(int, []float64)) int {
 	if m.nFeat < 3 || hi-lo < 8 {
@@ -69,3 +71,74 @@ func (m *GaussianMixture) logJoint8(rows [][]float64, logW, work []float64) []fl
 
 //go:noescape
 func gmmDiagPair(x, a, b, invA, invB, quad *float64, d int)
+
+// The header holds eight lanes each of zero quadratics, cancellation
+// thresholds, log determinants and log weights. For four lanes one
+// transpose combines means and inverse variances. Eight lanes need
+// two separate transposes. Pad unused lanes by repeating component 0.
+// Repack on each call because the exported means can change.
+func (m *GaussianMixture) csrPanel(entries int, zero, logW []float64, dlog float64) *gmmScratch {
+	k, d := m.cfg.k, m.nFeat
+	if k < 3 || k > 8 || d > 4096 || entries < 8*d {
+		return nil
+	}
+	width := (k + 3) &^ 3
+	sc := getGMMScratch(0, 0)
+	sc.tile = gmmFit(sc.tile, 34+2*width*d)
+	clear(sc.tile[:32])
+	sc.tile[32], sc.tile[33] = dlog, -0.5
+	var means, precisions [8][]float64
+	for lane := range width {
+		c := lane
+		if c >= k {
+			c = 0
+		}
+		if !(zero[c] <= math.MaxFloat64) {
+			putGMMScratch(sc)
+			return nil
+		}
+		sc.tile[lane], sc.tile[8+lane] = zero[c], zero[c]*1e-4
+		sc.tile[16+lane], sc.tile[24+lane] = m.logDetHalf[c], logW[c]
+		means[lane] = m.Means[c][:d]
+		precisions[lane] = m.invCov[c][:d]
+	}
+	data := sc.tile[34:]
+	if width == 4 {
+		copy(means[4:], precisions[:4])
+	} else {
+		gmmTranspose(data[8*d:], &precisions, d)
+	}
+	gmmTranspose(data, &means, d)
+	return sc
+}
+
+func gmmTranspose(dst []float64, rows *[8][]float64, d int) {
+	if d >= 2 {
+		gmmPack8(&dst[0], &rows[0], d/2)
+	}
+	if d%2 != 0 {
+		for i, r := range rows {
+			dst[8*(d-1)+i] = r[d-1]
+		}
+	}
+}
+
+//go:noescape
+func gmmPanelSums(out *[8]float64, panel, inv *float64, cols *int, values *float64, count, width int) bool
+
+func gmmPanelJoint(dst, panel []float64, q csrRow) bool {
+	if len(q.cols) == 0 {
+		return false
+	}
+	var sums [8]float64
+	// Only the eight-lane kernel uses the separate precision panel.
+	inv := panel[34:]
+	if len(dst) > 4 {
+		inv = inv[len(inv)/2:]
+	}
+	if !gmmPanelSums(&sums, &panel[0], &inv[0], &q.cols[0], &q.vals[0], len(q.cols), (len(dst)+3)&^3) {
+		return false
+	}
+	copy(dst, sums[:len(dst)])
+	return true
+}
