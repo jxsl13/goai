@@ -33,11 +33,16 @@ func BenchmarkPCAGeometry(b *testing.B) {
 // where the choice of basis is non-unique.
 func checkPCABasis(t *testing.T, x [][]float64, k int) {
 	t.Helper()
-	n, d := len(x), len(x[0])
 	var p PCA
 	if err := p.Fit(x, k); err != nil {
 		t.Fatal(err)
 	}
+	checkFittedPCABasis(t, x, k, &p)
+}
+
+func checkFittedPCABasis(t *testing.T, x [][]float64, k int, p *PCA) {
+	t.Helper()
+	n, d := len(x), len(x[0])
 	if len(p.Components) != k || len(p.ExplainedVariance) != k || len(p.Mean) != d {
 		t.Fatal("unexpected shape")
 	}
