@@ -31,6 +31,9 @@ func adamMiniBand[T float32 | float64](p, g *tensor.Tensor, dense bool, u adamMi
 		adamMiniShort[T](p, g, u, first, last)
 		return
 	}
+	if last-first >= 2 {
+		first = adamMiniPairs[T](p, g, dense, u, first, last)
+	}
 	var buf [stepTile]T
 	a := u.a
 	for b := first; b < last; b++ {
@@ -125,4 +128,52 @@ func (u *adamMiniUpdate) denominator(b int, sum float64, count int) float64 {
 	a := u.a
 	u.v[b] = a.Beta2*u.v[b] + (1-a.Beta2)*(sum/float64(count))
 	return 1 / (math.Sqrt(u.v[b]/u.c2) + a.Eps)
+}
+
+// Interleave two block reductions to hide the latency of each ordered sum.
+// Each block retains its own second moment and original element order.
+func adamMiniPairs[T float32 | float64](p, g *tensor.Tensor, dense bool, u adamMiniUpdate, b, last int) int {
+	var buf [2 * stepTile]T
+	beta, lr := u.a.Beta1, u.a.LR
+	bs := u.bs
+	last = min(last, len(u.m)/bs)
+	for ; b+1 < last; b += 2 {
+		lo := b * bs
+		var s0, s1 float64
+		for offset := 0; offset < bs; offset += stepTile {
+			n := min(stepTile, bs-offset)
+			start := lo + offset
+			g0, g1 := buf[:n], buf[stepTile:stepTile+n]
+			if dense {
+				g0 = loadStepTile(g, start, start+n, g0)
+				g1 = loadStepTile(g, start+bs, start+bs+n, g1)
+			} else {
+				adamMiniRow(g0, g, b, offset)
+				adamMiniRow(g1, g, b+1, offset)
+			}
+			m0, m1 := u.m[start:start+n], u.m[start+bs:start+bs+n]
+			for i := range n {
+				x, y := float64(g0[i]), float64(g1[i])
+				s0 += x * x
+				s1 += y * y
+				m0[i] = beta*m0[i] + float64((1-beta)*x)
+				m1[i] = beta*m1[i] + float64((1-beta)*y)
+			}
+		}
+		d0, d1 := u.denominator(b, s0, bs), u.denominator(b+1, s1, bs)
+		for offset := 0; offset < bs; offset += stepTile {
+			n := min(stepTile, bs-offset)
+			start := lo + offset
+			p0 := loadStepTile(p, start, start+n, buf[:n])
+			p1 := loadStepTile(p, start+bs, start+bs+n, buf[stepTile:stepTile+n])
+			m0, m1 := u.m[start:start+n], u.m[start+bs:start+bs+n]
+			for i := range n {
+				p0[i] = T(float64(p0[i])*u.decay - lr*(m0[i]*u.ic1)*d0)
+				p1[i] = T(float64(p1[i])*u.decay - lr*(m1[i]*u.ic1)*d1)
+			}
+			storeStepTile(p, start, start+n, p0)
+			storeStepTile(p, start+bs, start+bs+n, p1)
+		}
+	}
+	return b
 }
