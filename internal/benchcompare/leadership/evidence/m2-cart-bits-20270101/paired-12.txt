@@ -1,0 +1,108 @@
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitTree/flags/tree-12         	      15	  10192217 ns/op	 3981060 B/op	     238 allocs/op
+BenchmarkBitTree/flags/forest-12       	      10	  17710233 ns/op	 4200281 B/op	     186 allocs/op
+BenchmarkBitTree/odd/tree-12           	       5	  29665992 ns/op	 3572316 B/op	     325 allocs/op
+BenchmarkBitTree/odd/forest-12         	       6	  24461736 ns/op	 1477798 B/op	     142 allocs/op
+BenchmarkBitTree/sparse/tree-12        	       2	  81584604 ns/op	22314872 B/op	    1033 allocs/op
+BenchmarkBitTree/sparse/forest-12      	       3	  55673764 ns/op	 2087005 B/op	     173 allocs/op
+BenchmarkBitTree/wide/tree-12          	       3	  48958861 ns/op	21754432 B/op	    1399 allocs/op
+BenchmarkBitTree/wide/forest-12        	       5	  30325008 ns/op	  800500 B/op	     136 allocs/op
+BenchmarkBitTree/dense/tree-12         	       2	  87709833 ns/op	11916992 B/op	     787 allocs/op
+BenchmarkBitTree/dense/forest-12       	       2	  72832021 ns/op	 4646408 B/op	     263 allocs/op
+BenchmarkBitTree/continuous/tree-12    	      16	  10018841 ns/op	 1586174 B/op	     171 allocs/op
+BenchmarkBitTree/continuous/forest-12  	      16	   9767352 ns/op	 1731125 B/op	     191 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitTree/flags/tree-12         	      64	   2451660 ns/op	  265778 B/op	      31 allocs/op
+BenchmarkBitTree/flags/forest-12       	      19	   8299357 ns/op	 1938552 B/op	     141 allocs/op
+BenchmarkBitTree/odd/tree-12           	      51	   3281223 ns/op	  320203 B/op	      31 allocs/op
+BenchmarkBitTree/odd/forest-12         	      55	   2765927 ns/op	  995955 B/op	      96 allocs/op
+BenchmarkBitTree/sparse/tree-12        	      78	   1961646 ns/op	  482725 B/op	      22 allocs/op
+BenchmarkBitTree/sparse/forest-12      	      49	   4920440 ns/op	  862013 B/op	      76 allocs/op
+BenchmarkBitTree/wide/tree-12          	      43	   3558218 ns/op	  712906 B/op	      24 allocs/op
+BenchmarkBitTree/wide/forest-12        	      64	   3597240 ns/op	  616809 B/op	      75 allocs/op
+BenchmarkBitTree/dense/tree-12         	      26	   5835811 ns/op	  435608 B/op	      32 allocs/op
+BenchmarkBitTree/dense/forest-12       	      24	   7821479 ns/op	 1742906 B/op	      90 allocs/op
+BenchmarkBitTree/continuous/tree-12    	      27	  11381937 ns/op	 1586270 B/op	     171 allocs/op
+BenchmarkBitTree/continuous/forest-12  	      15	  11278981 ns/op	 1404921 B/op	     147 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitTree/flags/tree-12         	      73	   2077086 ns/op	  265763 B/op	      31 allocs/op
+BenchmarkBitTree/flags/forest-12       	      37	   3949602 ns/op	 1660902 B/op	     111 allocs/op
+BenchmarkBitTree/odd/tree-12           	      76	   2327900 ns/op	  320209 B/op	      31 allocs/op
+BenchmarkBitTree/odd/forest-12         	      58	   3042758 ns/op	  973509 B/op	      94 allocs/op
+BenchmarkBitTree/sparse/tree-12        	      73	   2528075 ns/op	  482726 B/op	      22 allocs/op
+BenchmarkBitTree/sparse/forest-12      	      51	   4173693 ns/op	  905393 B/op	      80 allocs/op
+BenchmarkBitTree/wide/tree-12          	      51	   3195243 ns/op	  712901 B/op	      24 allocs/op
+BenchmarkBitTree/wide/forest-12        	      74	   2200003 ns/op	  604941 B/op	      74 allocs/op
+BenchmarkBitTree/dense/tree-12         	      32	   5232431 ns/op	  435607 B/op	      32 allocs/op
+BenchmarkBitTree/dense/forest-12       	      24	   6800333 ns/op	 1768618 B/op	      92 allocs/op
+BenchmarkBitTree/continuous/tree-12    	      34	   4479222 ns/op	 1586241 B/op	     171 allocs/op
+BenchmarkBitTree/continuous/forest-12  	      32	   5241286 ns/op	 1444394 B/op	     153 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitTree/flags/tree-12         	      19	   8330138 ns/op	 3980244 B/op	     237 allocs/op
+BenchmarkBitTree/flags/forest-12       	      13	  13456378 ns/op	 5394340 B/op	     260 allocs/op
+BenchmarkBitTree/odd/tree-12           	      15	  10782975 ns/op	 3572302 B/op	     324 allocs/op
+BenchmarkBitTree/odd/forest-12         	      15	  10724728 ns/op	 1430532 B/op	     130 allocs/op
+BenchmarkBitTree/sparse/tree-12        	       4	  39987115 ns/op	22314940 B/op	    1034 allocs/op
+BenchmarkBitTree/sparse/forest-12      	       4	  38412990 ns/op	 1531562 B/op	     144 allocs/op
+BenchmarkBitTree/wide/tree-12          	       4	  39512302 ns/op	21754272 B/op	    1397 allocs/op
+BenchmarkBitTree/wide/forest-12        	       6	  28046694 ns/op	  649574 B/op	     119 allocs/op
+BenchmarkBitTree/dense/tree-12         	       5	  32713375 ns/op	11917014 B/op	     787 allocs/op
+BenchmarkBitTree/dense/forest-12       	       5	  29725700 ns/op	 2763172 B/op	     151 allocs/op
+BenchmarkBitTree/continuous/tree-12    	      37	   4485699 ns/op	 1586181 B/op	     171 allocs/op
+BenchmarkBitTree/continuous/forest-12  	      30	   5076475 ns/op	 1480661 B/op	     156 allocs/op
+PASS
+before
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitTree/flags/tree-12         	      18	   8651613 ns/op	 3980318 B/op	     237 allocs/op
+BenchmarkBitTree/flags/forest-12       	      12	  12866045 ns/op	 4490683 B/op	     200 allocs/op
+BenchmarkBitTree/odd/tree-12           	      15	  12498025 ns/op	 3572260 B/op	     324 allocs/op
+BenchmarkBitTree/odd/forest-12         	      14	  10659896 ns/op	 1170889 B/op	     108 allocs/op
+BenchmarkBitTree/sparse/tree-12        	       4	  42695385 ns/op	22314844 B/op	    1033 allocs/op
+BenchmarkBitTree/sparse/forest-12      	       3	  49899083 ns/op	 2141714 B/op	     175 allocs/op
+BenchmarkBitTree/wide/tree-12          	       2	  74567042 ns/op	21754440 B/op	    1398 allocs/op
+BenchmarkBitTree/wide/forest-12        	       6	  40352181 ns/op	  690582 B/op	     121 allocs/op
+BenchmarkBitTree/dense/tree-12         	       3	  54246903 ns/op	11917109 B/op	     788 allocs/op
+BenchmarkBitTree/dense/forest-12       	       6	  27138056 ns/op	 2406466 B/op	     128 allocs/op
+BenchmarkBitTree/continuous/tree-12    	      34	   4434412 ns/op	 1586176 B/op	     171 allocs/op
+BenchmarkBitTree/continuous/forest-12  	      30	   4962031 ns/op	 1482624 B/op	     159 allocs/op
+PASS
+after
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkBitTree/flags/tree-12         	     100	   1585190 ns/op	  265724 B/op	      31 allocs/op
+BenchmarkBitTree/flags/forest-12       	      44	   3740355 ns/op	 1609559 B/op	     111 allocs/op
+BenchmarkBitTree/odd/tree-12           	      78	   2130306 ns/op	  320205 B/op	      31 allocs/op
+BenchmarkBitTree/odd/forest-12         	      67	   2511879 ns/op	  971968 B/op	      93 allocs/op
+BenchmarkBitTree/sparse/tree-12        	      82	   2021871 ns/op	  482726 B/op	      22 allocs/op
+BenchmarkBitTree/sparse/forest-12      	      50	   3271848 ns/op	  939989 B/op	      83 allocs/op
+BenchmarkBitTree/wide/tree-12          	      50	   3226448 ns/op	  712904 B/op	      24 allocs/op
+BenchmarkBitTree/wide/forest-12        	      84	   1872188 ns/op	  599043 B/op	      73 allocs/op
+BenchmarkBitTree/dense/tree-12         	      30	   5214232 ns/op	  435610 B/op	      32 allocs/op
+BenchmarkBitTree/dense/forest-12       	      26	   6556700 ns/op	 1791833 B/op	      95 allocs/op
+BenchmarkBitTree/continuous/tree-12    	      37	   4468602 ns/op	 1586252 B/op	     171 allocs/op
+BenchmarkBitTree/continuous/forest-12  	      30	   6843025 ns/op	 1669345 B/op	     182 allocs/op
+PASS

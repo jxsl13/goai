@@ -43,6 +43,9 @@ func joinTrees(trees []forestTree) *forest {
 
 func (b *cartBuilder) buildForestTree(n, d int) forestTree {
 	if !b.subsampled(d) {
+		if b.binary != nil {
+			return compactTree(b.buildBits(n, d), true)
+		}
 		// The all-feature path uses the same presort as a standalone tree.
 		b.initColumns(n, d)
 		return compactTree(b.build(0, n, 0), !b.regression)

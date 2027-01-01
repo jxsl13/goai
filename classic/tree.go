@@ -142,6 +142,7 @@ func nonzero(s uint64) uint64 {
 // splits, because thresholds only ever fall between DISTINCT adjacent values, so
 // the ordering of tied values never affects a split decision.
 type cartBuilder struct {
+	binary     *cartBits
 	ranks      *forestRanks
 	sample     []int
 	x          [][]float64
@@ -252,13 +253,19 @@ func (b *cartBuilder) initIdx(n int) {
 		sc.leftCnt = grownTo(sc.leftCnt, b.nClasses)
 		b.totCnt, b.leftCnt = sc.totCnt, sc.leftCnt
 	}
-	sc.sortBuf = grownTo(sc.sortBuf, n)
-	sc.radixKeys = grownTo(sc.radixKeys, n)
 	sc.radixTmpI = grownTo(sc.radixTmpI, n)
-	if b.ranks == nil {
-		sc.radixTmpK = grownTo(sc.radixTmpK, n)
+	if b.binary != nil && b.binary.columns != nil {
+		sc.sortBuf = grownTo(sc.sortBuf, n)
+		clear(sc.sortBuf)
 	}
-	sc.keyByID = grownTo(sc.keyByID, n)
+	if b.binary == nil {
+		sc.sortBuf = grownTo(sc.sortBuf, n)
+		sc.radixKeys = grownTo(sc.radixKeys, n)
+		if b.ranks == nil {
+			sc.radixTmpK = grownTo(sc.radixTmpK, n)
+		}
+		sc.keyByID = grownTo(sc.keyByID, n)
+	}
 	sc.featPool = grownTo(sc.featPool, len(b.x[0]))
 	sc.featSub = grownTo(sc.featSub, b.cfg.maxFeatures)
 	b.featPool, b.featSub = sc.featPool, sc.featSub
@@ -605,6 +612,10 @@ func validateXY(x [][]float64, n, ylen int) (int, error) {
 	return d, nil
 }
 
+func (b *cartBuilder) stop(n, depth int, imp float64) bool {
+	return imp <= 1e-12 || (b.cfg.maxDepth >= 0 && depth >= b.cfg.maxDepth) || n < b.cfg.minSamplesSplit || n < 2*b.cfg.minSamplesLeaf
+}
+
 // build grows the tree over the node's sample range cols[·][start:end] at the
 // given depth. The three column-order-independent aggregates (mean/majority/
 // impurity) read column 0's sub-range as the node's sample set.
@@ -623,11 +634,7 @@ func (b *cartBuilder) build(start, end, depth int) *cartNode {
 	}
 
 	// Stopping rules mirror scikit-learn's DepthFirstTreeBuilder (§C21).
-	pure := imp <= 1e-12
-	if pure ||
-		(b.cfg.maxDepth >= 0 && depth >= b.cfg.maxDepth) ||
-		n < b.cfg.minSamplesSplit ||
-		n < 2*b.cfg.minSamplesLeaf {
+	if b.stop(n, depth, imp) {
 		return node
 	}
 
@@ -688,11 +695,7 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 		node.value, imp = float64(class), impurity
 	}
 
-	pure := imp <= 1e-12
-	if pure ||
-		(b.cfg.maxDepth >= 0 && depth >= b.cfg.maxDepth) ||
-		n < b.cfg.minSamplesSplit ||
-		n < 2*b.cfg.minSamplesLeaf {
+	if b.stop(n, depth, imp) {
 		return node
 	}
 
@@ -701,21 +704,7 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 		return node
 	}
 
-	// Sorting is finished. Reuse its temporary buffer for the right
-	// child while compacting the left child into the consumed prefix.
-	// Copy the right child back before descending so both orders survive.
-	rbuf := b.radixTmpI[:n]
-	mid, r := 0, 0
-	for _, i := range idx {
-		if b.x[i][feat] <= thr {
-			idx[mid] = i
-			mid++
-		} else {
-			rbuf[r] = i
-			r++
-		}
-	}
-	copy(idx[mid:], rbuf[:r])
+	mid := b.partitionIdx(idx, feat, thr)
 	left, right := idx[:mid], idx[mid:]
 	// Reserve adjacent slots before descending. Recursion can grow the
 	// slice, so write through the current header once both children return.
@@ -727,9 +716,31 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 	return forestNode{left: uint32(slot), feature: uint32(feat), value: thr}
 }
 
+func (b *cartBuilder) partitionIdx(idx []int, feat int, thr float64) int {
+	// Sorting is finished. Reuse its temporary buffer for the right
+	// child while compacting the left child into the consumed prefix.
+	// Copy the right child back before descending so both orders survive.
+	rbuf := b.radixTmpI[:len(idx)]
+	mid, r := 0, 0
+	for _, i := range idx {
+		if b.x[i][feat] <= thr {
+			idx[mid] = i
+			mid++
+		} else {
+			rbuf[r] = i
+			r++
+		}
+	}
+	copy(idx[mid:], rbuf[:r])
+	return mid
+}
+
 // bestSplitIdx finds the best split over an explicit index slice, sorting each
 // sampled feature into the reused sortBuf. Same tie-breaks as bestSplit.
 func (b *cartBuilder) bestSplitIdx(idx []int) (feat int, thr float64, ok bool) {
+	if b.binary != nil {
+		return b.bestBitSubset(idx)
+	}
 	d := len(b.x[0])
 	bestCost := math.Inf(1)
 	minLeaf := b.cfg.minSamplesLeaf
@@ -1229,8 +1240,13 @@ func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
 	}
 	classes, indices := encodeLabels(y)
 	b := cartBuilder{x: x, yi: indices, nClasses: len(classes), cfg: m.cfg}
-	b.initColumns(len(x), d)
-	m.root = b.build(0, len(x), 0)
+	b.binary = newCartBits(x, len(classes))
+	if b.binary != nil {
+		m.root = b.buildBits(len(x), d)
+	} else {
+		b.initColumns(len(x), d)
+		m.root = b.build(0, len(x), 0)
+	}
 	m.nodes = compactTree(m.root, true)
 	m.classes = classes
 	m.nFeature = d
