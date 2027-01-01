@@ -16,6 +16,9 @@ var cartBatches = []cartBatchCase{
 	{"leaf", 0, 1024}, {"stump", 1, 1024}, {"two", 2, 1024}, {"three", 3, 1024},
 	{"four", 4, 1024}, {"six", 6, 1024}, {"eight", 8, 1024}, {"deep", -1, 1024},
 	{"short", 3, 65}, {"tail", 6, 257}, {"large", 5, 8192}, {"largeDeep", 16, 8192},
+	{"nine", 9, 1024}, {"twelve", 12, 1024}, {"fifteen", 15, 1024},
+	{"tinyDeep", -1, 31}, {"blockDeep", -1, 128}, {"tailDeep", -1, 513},
+	{"manyDeep", -1, 8192},
 }
 
 func (c cartBatchCase) models(t testing.TB) (*DecisionTreeClassifier, *DecisionTreeRegressor, [][]float64) {

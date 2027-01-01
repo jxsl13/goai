@@ -190,8 +190,8 @@ func (t forestTree) leavesRows(root int, rows [][]float64, out *[walkBlock]float
 
 // acrossRows reports whether walking n rows through one tree at a time beats
 // walking one row through all trees. The wider side keeps more loads in flight.
-// From about 24 trees on, each row alone fills the core.
-func (f *forest) acrossRows(n int) bool { return len(f.roots) < min(n, 24) }
+// With a native group kernel, prefer contiguous groups of rows.
+func (f *forest) acrossRows(n int) bool { return useRowGroups && n >= 32 || len(f.roots) < min(n, 24) }
 
 // sum adds the leaf values of one row in ascending tree order.
 func (f *forest) sum(row []float64) float64 {
