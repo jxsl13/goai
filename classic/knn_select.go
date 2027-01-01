@@ -11,6 +11,11 @@ import (
 // Limit the buffer to eight times the space of the usual k-element heap.
 // Weighted votes and regression retain their original summation order.
 func newKNNClassifierSearch(x [][]float64, cfg knnConfig) knnIndex {
+	if cfg.weights == KNNUniform && cfg.k >= 12 && len(x) > ballLeafSize && len(x[0]) == 1 {
+		if search := newLineSearch(x, cfg, true); search != nil {
+			return knnIndex{search: search}
+		}
+	}
 	if cfg.weights != KNNUniform || cfg.k < 128 || cfg.k < (len(x)+7)/8 {
 		return newKNNSearch(x, cfg)
 	}

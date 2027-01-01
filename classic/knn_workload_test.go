@@ -1,9 +1,11 @@
 package classic
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -56,9 +58,29 @@ var knnWorkloads = []knnCase{
 	{"manyClasses", 8192, 2, 7, 512, KNNEuclidean, 8192},
 }
 
+var knnLines = []knnCase{
+	{"one", 16384, 1, 1, 1024, KNNEuclidean, 3},
+	{"line", 16384, 1, 5, 1024, KNNEuclidean, 3},
+	{"lineL1", 16384, 1, 7, 1024, KNNManhattan, 3},
+	{"ordered", 16384, 1, 17, 1024, KNNEuclidean, 3},
+	{"ties", 16384, 1, 7, 1024, KNNEuclidean, 3},
+	{"sixty", 16384, 1, 64, 1024, KNNManhattan, 3},
+	{"hundred", 16384, 1, 101, 512, KNNEuclidean, 3},
+	{"wideVote", 4096, 1, 513, 128, KNNManhattan, 5},
+	{"small", 127, 1, 7, 512, KNNEuclidean, 3},
+}
+
 func (tc knnCase) data() ([][]float64, []int, [][]float64) {
 	x, y := knnGeometryData(tc.n+tc.q, tc.d, "uniform")
 	switch tc.name {
+	case "ordered":
+		slices.SortFunc(x[:tc.n], func(a, b []float64) int { return cmp.Compare(a[0], b[0]) })
+	case "ties":
+		// All rows at one coordinate have the same class. Backend-specific
+		// ordering among duplicates therefore cannot change the vote.
+		for i := range tc.n {
+			x[i][0] = float64(i%48) / 48
+		}
 	case "clusters":
 		x, y = knnGeometryData(tc.n+tc.q, tc.d, "blobs")
 	case "offsets":
@@ -107,8 +129,10 @@ func (tc knnCase) data() ([][]float64, []int, [][]float64) {
 	}
 	return x[:tc.n], y[:tc.n], x[tc.n:]
 }
-func BenchmarkKNNWorkload(b *testing.B) {
-	for _, tc := range knnWorkloads {
+func BenchmarkKNNWorkload(b *testing.B) { benchmarkKNNCases(b, knnWorkloads) }
+func BenchmarkKNNLine(b *testing.B)     { benchmarkKNNCases(b, knnLines) }
+func benchmarkKNNCases(b *testing.B, cases []knnCase) {
+	for _, tc := range cases {
 		x, y, q := tc.data()
 		m := NewKNNClassifier(WithKNNMetric(tc.metric), WithKNNK(tc.k))
 		if err := m.Fit(x, y); err != nil {
@@ -151,12 +175,14 @@ func BenchmarkKNNOutputs(b *testing.B) {
 }
 
 // TestExportKNNWorkloads supplies identical inputs to bench_knn_workloads.py.
-func TestExportKNNWorkloads(t *testing.T) {
+func TestExportKNNWorkloads(t *testing.T) { exportKNNCases(t, knnWorkloads) }
+func TestExportKNNLines(t *testing.T)     { exportKNNCases(t, knnLines) }
+func exportKNNCases(t *testing.T, cases []knnCase) {
 	dir := os.Getenv("GOAI_KNN_WORKLOAD_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_KNN_WORKLOAD_DIR to export")
 	}
-	for _, tc := range knnWorkloads {
+	for _, tc := range cases {
 		x, y, q := tc.data()
 		m := NewKNNClassifier(WithKNNMetric(tc.metric), WithKNNK(tc.k))
 		if err := m.Fit(x, y); err != nil {

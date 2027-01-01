@@ -32,12 +32,13 @@ type kdNode struct {
 
 func newKDSearch(x [][]float64, cfg knnConfig) knnSearch {
 	n, d := len(x), len(x[0])
+	if d == 1 && n > ballLeafSize {
+		return newLineSearch(x, cfg, false)
+	}
 	if n < 128 || cfg.k > 64 {
 		return nil
 	}
 	switch d {
-	case 1:
-		return newLineSearch(x, cfg)
 	case 2:
 		return kdSearchFor[[2]float64](x, cfg)
 	case 3:
