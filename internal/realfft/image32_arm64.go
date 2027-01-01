@@ -1,0 +1,271 @@
+//go:build !purego
+
+package realfft
+
+import (
+	"math"
+	"sync"
+	"sync/atomic"
+)
+
+// The first radix-four pass leaves a multiple of four positions for
+// every subsequent butterfly. Use 32-bit lanes only on smooth image
+// axes and normal-range float32 data. Other shapes and scales use the
+// existing complex128 path.
+type imageAxis32 struct {
+	n         int
+	stages    []imageStage32
+	rotations []complex64
+}
+
+type imageStage32 struct {
+	radix, width int
+	roots        []complex64
+}
+
+const imageAxisLimit = 2048
+
+var imagePlans32 [imageAxisLimit + 1]atomic.Pointer[imageAxis32]
+
+func axis32(n int) *imageAxis32 {
+	if n < 64 || n > imageAxisLimit || n%8 != 0 {
+		return nil
+	}
+	if p := imagePlans32[n].Load(); p != nil {
+		return p
+	}
+	rest := n / 4
+	for _, r := range [...]int{2, 3, 5} {
+		for rest%r == 0 {
+			rest /= r
+		}
+	}
+	if rest != 1 {
+		return nil
+	}
+	p := &imageAxis32{n: n, rotations: make([]complex64, n/2+1)}
+	for k := range p.rotations {
+		p.rotations[k] = complex64(phase(-math.Pi * float64(k) / float64(n)))
+	}
+	p.rotations[n/2] = complex(0, -1)
+	width := 4
+	for _, r := range [...]int{4, 3, 5, 2} {
+		for (n/width)%r == 0 {
+			s := imageStage32{radix: r, width: width, roots: make([]complex64, width*(r-1))}
+			for j := 1; j < r; j++ {
+				for k := range width {
+					at := (j-1)*width + k
+					if r == 5 {
+						at = (k/4)*16 + (j-1)*4 + k%4
+					}
+					s.roots[at] = complex64(phase(-2 * math.Pi * float64(j*k) / float64(r*width)))
+				}
+			}
+			p.stages = append(p.stages, s)
+			width *= r
+		}
+	}
+	imagePlans32[n].CompareAndSwap(nil, p)
+	return imagePlans32[n].Load()
+}
+
+var imageFactors32 = [4]float32{speechC1, speechC2, speechS1, speechS2}
+
+//go:noescape
+func imageTwo32(dst, src *float32, roots *complex64, width int)
+
+//go:noescape
+func imageThree32(dst, src *float32, roots *complex64, third, width int, sine float32)
+
+//go:noescape
+func imageFour32(dst, src *float32, roots *complex64, quarter, width int)
+
+//go:noescape
+func imageFive32(dst, src *float32, roots *complex64, factors *[4]float32, width, stride int)
+
+//go:noescape
+func imageStart32(a, b, src *float32, quarter, stride, step, count int, conjugate uint64)
+
+//go:noescape
+func imageSplit32(dst, src *float32, roots *complex64, n int, scale float32)
+
+//go:noescape
+func imageStore32(dst, src *float32, n int, scale float32)
+
+//go:noescape
+func imageColumns32(dst *float32, src *[4][]float32, stride, height int, scale float32)
+
+//go:noescape
+func imageSafe32(src *float32, count int) bool
+
+// Each complex number occupies two successive float32 values.
+func (p *imageAxis32) finish(src, dst []float32) ([]float32, []float32) {
+	for _, s := range p.stages {
+		switch s.radix {
+		case 2:
+			imageTwo32(&dst[0], &src[0], &s.roots[0], s.width)
+		case 3:
+			imageThree32(&dst[0], &src[0], &s.roots[0], p.n/3, s.width, .8660254037844386)
+		case 4:
+			imageFour32(&dst[0], &src[0], &s.roots[0], p.n/4, s.width)
+		case 5:
+			for i := 0; i < p.n/5; i += s.width {
+				imageFive32(&dst[10*i], &src[2*i], &s.roots[0], &imageFactors32, s.width, p.n/5)
+			}
+		}
+		src, dst = dst, src
+	}
+	return src, dst
+}
+
+func (p *imageAxis32) row(input, a, b []float32) []float32 {
+	imageStart32(&a[0], &a[8], &input[0], 2*p.n, 16, 64, p.n/8, 0)
+	result, _ := p.finish(a, b)
+	return result
+}
+
+func (p *imageAxis32) split(dst, src []float32, inverse bool) {
+	n := p.n
+	scale := float32(.5)
+	a, b := src[0], src[1]
+	if inverse {
+		b = src[2*n]
+		dst[0], dst[1] = a+b, b-a
+		scale = 1
+	} else {
+		dst[0], dst[1] = a+b, 0
+		dst[2*n], dst[2*n+1] = a-b, 0
+	}
+	imageSplit32(&dst[0], &src[0], &p.rotations[0], n, scale)
+}
+
+var imageScratch32 = sync.Pool{New: func() any { return new([]float32) }}
+
+func imageBuffer32(n int) *[]float32 {
+	b := imageScratch32.Get().(*[]float32)
+	if cap(*b) < n {
+		*b = make([]float32, n)
+	}
+	return b
+}
+
+var imagePlane32 atomic.Pointer[[]float32]
+
+func image32(g Geometry, input, output []float32, par bool) bool {
+	h, w := g.Height, g.Width
+	if w%16 != 0 || w < 128 || h < 64 || w*h < 32768 {
+		return false
+	}
+	rows, cols := axis32(w/2), axis32(h)
+	if rows == nil || cols == nil {
+		return false
+	}
+	// A contiguous tensor view may have a larger backing allocation.
+	// Both logical lengths are multiples of 16 for these axis plans.
+	input = input[:g.Input.Numel()]
+	var bad atomic.Bool
+	scale := float32(g.Scale())
+	stride := w + 2
+	// The packed output doubles as the column workspace on forward
+	// transforms. Inverse input belongs to the caller, so use scratch.
+	temp := output
+	if g.Inverse {
+		buf := imagePlane32.Swap(nil)
+		if buf == nil || cap(*buf) < len(input) {
+			v := make([]float32, len(input))
+			buf = &v
+		}
+		if cap(*buf) <= 1<<22 {
+			defer imagePlane32.CompareAndSwap(nil, buf)
+		}
+		temp = (*buf)[:len(input)]
+		if !cols.columns(g, input, temp, 1, par) {
+			return false
+		}
+	}
+	run(par, g.Planes*h, w, func(lo, hi int) {
+		if !g.Inverse && !imageSafe32(&input[lo*w], (hi-lo)*w) {
+			bad.Store(true)
+			return
+		}
+		buf := imageBuffer32(2 * w)
+		defer imageScratch32.Put(buf)
+		a, b := (*buf)[:w], (*buf)[w:2*w]
+		for i := lo; i < hi; i++ {
+			spectrum := temp[i*stride:][:stride]
+			if g.Inverse {
+				rows.split(a, spectrum, true)
+				v := rows.row(a, b, a)
+				imageStore32(&output[i*w], &v[0], w, scale)
+			} else {
+				v := rows.row(input[i*w:][:w], a, b)
+				rows.split(spectrum, v, false)
+			}
+		}
+	})
+	if !g.Inverse {
+		if bad.Load() {
+			return false
+		}
+		cols.columns(g, temp, output, scale, par)
+	}
+	return true
+}
+
+func (p *imageAxis32) columns(g Geometry, input, output []float32, scale float32, par bool) bool {
+	h, stride := p.n, g.Width+2
+	groups := g.Width/8 + 1
+	var sign uint64
+	if g.Inverse {
+		sign = 1 << 63
+	}
+	var bad atomic.Bool
+	run(par, g.Planes*groups, 4*h, func(lo, hi int) {
+		if g.Inverse {
+			// Each column group covers h/2 vectors of input, except
+			// Nyquist, which covers h/8. Check disjoint contiguous spans.
+			a := lo*(h/2) - (lo/groups)*(3*h/8)
+			z := hi*(h/2) - (hi/groups)*(3*h/8)
+			if !imageSafe32(&input[a*16], (z-a)*16) {
+				bad.Store(true)
+				return
+			}
+		}
+		buf := imageBuffer32(10 * h)
+		defer imageScratch32.Put(buf)
+		var block [4][]float32
+		for i := range block {
+			block[i] = (*buf)[2*h*i:][:2*h]
+		}
+		spare := (*buf)[8*h : 10*h]
+		for group := lo; group < hi; group++ {
+			x := group % groups
+			off := group/groups*h*stride + 8*x
+			if x == groups-1 {
+				// Nyquist is the only column outside the four-column blocks.
+				for j := range h {
+					k := off + stride*j
+					v := input[k+1]
+					if g.Inverse {
+						v = -v
+					}
+					spare[2*j], spare[2*j+1] = input[k], v
+				}
+				v := p.row(spare, block[0], spare)
+				for j := range h {
+					k := off + stride*j
+					output[k], output[k+1] = v[2*j]*scale, v[2*j+1]*scale
+				}
+				continue
+			}
+			for j := 0; j < 4; j += 2 {
+				imageStart32(&block[j][0], &block[j+1][0], &input[off+2*j], h*stride, 4*stride, 32, h/4, sign)
+			}
+			for j := range block {
+				block[j], spare = p.finish(block[j], spare)
+			}
+			imageColumns32(&output[off], &block, stride, h, scale)
+		}
+	})
+	return !bad.Load()
+}

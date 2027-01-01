@@ -29,7 +29,12 @@ def arrays(path):
 
 
 def compare(args, directory):
-    suite = "(?:Image|Prime)" if args.include_prime else "Image"
+    names = ["Image"]
+    if args.include_prime:
+        names.append("Prime")
+    if args.include_frame:
+        names.append("Frame")
+    suite = "(?:" + "|".join(names) + ")"
     for binary, folder in ((args.binary, directory), (args.base, directory / "base")):
         if not binary:
             continue
@@ -98,6 +103,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("--include-prime", action="store_true", help="also measure prime and fallback cases")
+    parser.add_argument("--include-frame", action="store_true", help="also measure float32 image frames")
     parser.add_argument("--base", help="check results against this baseline test binary too")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)

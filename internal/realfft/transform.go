@@ -17,6 +17,9 @@ func Transform(dev tensor.Device, g Geometry, parallelize bool) *tensor.Tensor {
 	x := g.Input.Contiguous()
 	switch x.Dtype() {
 	case tensor.F32:
+		if image32(g, x.Storage().F32(), out.Storage().F32(), parallelize) {
+			return out
+		}
 		transform(g, x.Storage().F32(), out.Storage().F32(), parallelize)
 	case tensor.F64:
 		transform(g, x.Storage().F64(), out.Storage().F64(), parallelize)
