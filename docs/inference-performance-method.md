@@ -2314,6 +2314,14 @@ Compare complete output and response time in both cases.
      compare distributions with the parent independently.
      [Direct Q5 projections](nvidia-models.md#direct-q5-projections).
 
+227. When CPU profiles show worker waits, measure wall time and
+     total CPU time separately. Keep the maximum worker count
+     fixed, vary the number of ranges claimed per worker and test
+     concurrent calls from the same pool. Check alignment and
+     exact row coverage under the race detector. Compare dense
+     and routed models because nested projections change worker
+     availability. [CPU scheduling](nvidia-models.md#quantized-projection-scheduling).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

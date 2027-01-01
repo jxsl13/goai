@@ -1147,3 +1147,105 @@ enabled. All 60 top tokens matched the parent. Of the 60 score
 vectors, 54 matched bitwise. Gemma 3 scores changed at 3, 4 and 5
 inputs and Nano scores at 2, 3 and 4. Maximum softmax total
 variation was below 0.001438. These are one-step checks.
+
+## Quantized projection scheduling
+
+The fixed split assigned the same number of output rows to
+workers even if some finished earlier. Compare that split with
+a shared counter, targeting one, two, four, eight, sixteen and
+thirty-two ranges per worker. In a Nano screen, generating eight
+tokens after one input took 1094 ms with one range per worker,
+950 ms with four and 1009 ms with eight. Sixteen and thirty-two
+took 981 and 958 ms. The two fixed-split controls took 1229
+and 1181 ms. These are exploratory timings with fresh goroutines.
+
+The first pool trial targeted four ranges per worker using the existing
+bounded pool. The caller participates. Workers claim disjoint
+ranges and preserve the original alignment and dot order.
+The new path requires at least four workers, at least 2²⁰
+units of estimated work and at least two aligned groups per
+worker. Smaller jobs keep the previous scheduling policy.
+
+### Nano scheduling before the contention guard
+
+Compare `9a2b0e886` with the revision on M2 Pro, Go 1.27.5,
+cgo and SIMD enabled. Repeat the [monitored CPU comparison](#short-cpu-comparison)
+twice. Use 12 logical CPUs for GoAI and eight threads for llama.cpp.
+The table reports median milliseconds across four processes per
+implementation. The final row times a separate GoAI generation
+call after the one-output requests in each process.
+
+| Inputs | Outputs | Parent | Pool trial | llama.cpp |
+| --- | --- | --- | --- | --- |
+| 2 | 1 | 125.5 | 110.5 | 50 |
+| 3 | 1 | 178 | 169 | 69.5 |
+| 4 | 1 | 155 | 142 | 81 |
+| 8 | 1 | 207 | 180 | 137 |
+| 12 | 1 | 221.5 | 194.5 | 206 |
+| 16 | 1 | 231.5 | 214.5 | 262.5 |
+| 32 | 1 | 282 | 268.5 | 584 |
+| 128 | 1 | 776 | 715.5 | 1272.5 |
+| 1 | 8 | 1164 | 977 | — |
+
+All sampled IDs matched where compared. More CPU time went
+into the faster runs. Median user CPU time across a whole GoAI
+process including warmup increased from 21.66 to 22.93 seconds.
+These measurements do not establish energy savings or higher
+throughput with competing requests.
+
+### Concurrent experts
+
+For a separate control, use the synthetic token IDs from the
+[six-model comparison](#m2-panel-packing). Warm with three tokens.
+Run parent, pool trial, pool trial and parent in separate processes.
+Time eight outputs after a single token, then one output for 4,
+16 and 32 tokens. For Qwen3.5 2B Q4_K_M the 32-token mean fell
+from 1054 to 944.5 ms. LFM2.5 1.2B fell from 83.5 to 73.5 ms.
+Gemma 3 1B fell from 162 to 158.5 ms and its four-token control
+rose from 84 to 84.5 ms.
+
+On Lightning 30B-A3B the 32-token mean increased from 1191.5
+to 1292 ms. Several experts can submit projections concurrently.
+A nonblocking reservation lets only one projection use the shared
+queue at a time. Others immediately use their original static
+split. Repeat the same control with the reservation in place.
+The numbers below are mean milliseconds from two processes per
+build. All sampled IDs matched.
+
+| Inputs | Outputs | Parent | With reservation |
+| --- | --- | --- | --- |
+| 1 | 8 | 1030.5 | 937.5 |
+| 4 | 1 | 369.5 | 330 |
+| 16 | 1 | 799 | 724.5 |
+| 32 | 1 | 1184 | 1080.5 |
+
+### Final scheduling comparison
+
+Repeat the Nano protocol with the reservation enabled. The table
+gives medians from four processes per implementation. The
+first parent process took 13.40 seconds including loading and
+warmup. Only the individual warmed requests enter the table.
+
+| Inputs | Outputs | Parent ms | Revised ms | llama.cpp ms |
+| --- | --- | --- | --- | --- |
+| 2 | 1 | 132 | 114.5 | 51 |
+| 3 | 1 | 189 | 172.5 | 71.5 |
+| 4 | 1 | 164 | 152 | 82.5 |
+| 8 | 1 | 218 | 184 | 150.5 |
+| 12 | 1 | 229.5 | 198 | 215.5 |
+| 16 | 1 | 244 | 213 | 291 |
+| 32 | 1 | 291.5 | 265.5 | 667.5 |
+| 128 | 1 | 793.5 | 746.5 | 1406.5 |
+| 1 | 8 | 1197.5 | 1038 | — |
+
+The reference retained the lead at two through eight inputs.
+At 12 inputs the difference was small and timings overlapped.
+Median process user CPU time rose from 21.41 to 22.81 seconds.
+All 60 CPU score vectors in the [direct Q5 check](#direct-q5-projections)
+matched the parent bit for bit. Exercise concurrent and nested
+worker use separately.
+
+```sh
+GOEXPERIMENT=simd go test -race ./format/gguf \
+  -run 'TestQuant(Aligned|Nested)Ranges' -cpu=1,2,4,8,12 -count=5
+```
