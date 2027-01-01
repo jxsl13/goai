@@ -3,10 +3,10 @@ package realfft
 // Process adjacent columns together so the gather and scatter use
 // contiguous pieces of each image row. The second buffer of each
 // Stockham pass is shared by the four transforms.
-func columns4[T float32 | float64](g Geometry, p *cpuAxis, temp []complex128, data []T, scale float64, parallelize bool) {
+func columns4[T float32 | float64](g Geometry, p *cpuAxis, temp []complex128, data []T, scale float64) fftPass {
 	h, half := g.Height, g.Width/2+1
 	groups := (half + 3) / 4
-	run(parallelize, g.Planes*groups, 4*h, func(lo, hi int) {
+	return fftPass{g.Planes * groups, 4 * h, 5 * h, func(lo, hi int) {
 		buf, slot := acquireWorker(5 * h)
 		defer releaseWorker(buf, slot)
 		work := (*buf)[:5*h]
@@ -77,5 +77,5 @@ func columns4[T float32 | float64](g Geometry, p *cpuAxis, temp []complex128, da
 				}
 			}
 		}
-	})
+	}}
 }

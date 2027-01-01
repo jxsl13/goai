@@ -111,10 +111,11 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 		// Carry the conjugated spectrum through both passes so the same
 		// forward kernels serve both directions. Undo the sign on output
 		// only for the imaginary lanes that hold odd samples.
+		var col fftPass
 		if blocked {
-			columns4(g, cols, temp, input, scale, parallelize)
+			col = columns4(g, cols, temp, input, scale)
 		} else {
-			run(parallelize, g.Planes*half, h, func(lo, hi int) {
+			col = fftPass{g.Planes * half, h, cols.work, func(lo, hi int) {
 				if h == 1 {
 					for i := lo; i < hi; i++ {
 						temp[i] = complex(float64(input[2*i]), -float64(input[2*i+1]))
@@ -135,9 +136,9 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 						temp[(plane*h+y)*half+x] = result[y]
 					}
 				}
-			})
+			}}
 		}
-		run(parallelize, g.Planes*groups, w, func(lo, hi int) {
+		row := fftPass{g.Planes * groups, w, rows.work, func(lo, hi int) {
 			buf, slot := acquireWorker(rows.work)
 			defer releaseWorker(buf, slot)
 			work := (*buf)[:rows.work]
@@ -172,14 +173,15 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 					}
 				}
 			}
-		})
+		}}
+		runPasses(parallelize, col, row)
 		return
 	}
 	stride := pitch
 	if blocked {
 		stride = 1
 	}
-	run(parallelize, g.Planes*groups, w, func(lo, hi int) {
+	row := fftPass{g.Planes * groups, w, rows.work, func(lo, hi int) {
 		buf, slot := acquireWorker(rows.work)
 		defer releaseWorker(buf, slot)
 		work := (*buf)[:rows.work]
@@ -221,12 +223,12 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 				}
 			}
 		}
-	})
+	}}
 	if blocked {
-		columns4(g, cols, temp, output, scale, parallelize)
+		runPasses(parallelize, row, columns4(g, cols, temp, output, scale))
 		return
 	}
-	run(parallelize, g.Planes*half, h, func(lo, hi int) {
+	col := fftPass{g.Planes * half, h, cols.work, func(lo, hi int) {
 		if h == 1 {
 			for i := lo; i < hi; i++ {
 				v := temp[i]
@@ -259,7 +261,8 @@ func transformBatch[T float32 | float64](g Geometry, input, output []T, temp []c
 				output[at], output[at+1] = T(real(v)*scale), T(imag(v)*scale)
 			}
 		}
-	})
+	}}
+	runPasses(parallelize, row, col)
 }
 
 // A complex transform of the pairs (even sample, odd sample) has half
@@ -288,12 +291,4 @@ func unpackHalfRow(work, spectrum, rotations []complex128) {
 		odd := (z - mirror) * rotations[k]
 		work[k] = z + mirror + complex(imag(odd), -real(odd))
 	}
-}
-
-func run(enabled bool, count, length int, body func(lo, hi int)) {
-	if enabled && count*length >= 4096 {
-		parallel.Rows(count, body)
-		return
-	}
-	body(0, count)
 }

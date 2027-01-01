@@ -29,9 +29,11 @@ func releasePlane(buf *[]complex128, class int) {
 }
 
 // Keep up to 16 idle buffers per size across collections, under
-// 2 MiB total. Contended transforms can allocate without waiting.
+// 4 MiB total. Contended transforms can allocate without waiting.
 // Each axis pass overwrites the scratch before reading it.
-var workerBuffers [13][16]atomic.Pointer[[]complex128]
+var workerBuffers [14][16]atomic.Pointer[[]complex128]
+
+const maxCachedWorker = 1 << (len(workerBuffers) - 1)
 
 func acquireWorker(n int) (*[]complex128, int) {
 	class := bits.Len(uint(n - 1))
