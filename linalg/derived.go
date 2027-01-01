@@ -217,14 +217,21 @@ func normAbs(a *tensor.Tensor, columns bool) (float64, error) {
 }
 
 func maxAbsSum[T float32 | float64](data []T, m, n, sy, sx int) float64 {
-	if m*n < 65536 || m < 16 || runtime.GOMAXPROCS(0) == 1 {
+	limit := 65536
+	// Vectorized column sums need more work to amortize worker dispatch.
+	if sy == 1 && sx != 1 && m >= 32 {
+		limit = absColumnParallelMin
+	}
+	if m*n < limit || m < 16 || runtime.GOMAXPROCS(0) == 1 {
 		return absSumRange(data, 0, m, n, sy, sx)
 	}
 	parts := min(runtime.GOMAXPROCS(0), parallel.Workers(), m/8)
+	// Keep adjacent sums together, including at worker boundaries.
+	blocks := (m + 7) / 8
 	best := make([]float64, parts)
 	parallel.Rows(parts, func(lo, hi int) {
 		for k := lo; k < hi; k++ {
-			best[k] = absSumRange(data, m*k/parts, m*(k+1)/parts, n, sy, sx)
+			best[k] = absSumRange(data, 8*(blocks*k/parts), min(m, 8*(blocks*(k+1)/parts)), n, sy, sx)
 		}
 	})
 	return slices.Max(best)
@@ -239,10 +246,13 @@ func absSumRange[T float32 | float64](data []T, lo, hi, n, sy, sx int) float64 {
 		for first := lo; first < hi; first += len(buf) {
 			sums := buf[:min(len(buf), hi-first)]
 			clear(sums)
-			for j := range n {
-				row := data[first+j*sx:][:len(sums)]
-				for k, v := range row {
-					sums[k] += math.Abs(float64(v))
+			start := nativeAbsColumns(data[first:], sums, n, sx)
+			if tail := sums[start:]; len(tail) > 0 {
+				for j := range n {
+					row := data[first+start+j*sx:][:len(tail)]
+					for k, v := range row {
+						tail[k] += math.Abs(float64(v))
+					}
 				}
 			}
 			for _, sum := range sums {
@@ -252,6 +262,35 @@ func absSumRange[T float32 | float64](data []T, lo, hi, n, sy, sx int) float64 {
 			}
 		}
 		return best
+	}
+	// Interleave independent rows to hide the latency of dependent additions.
+	if sx == 1 && n >= 32 {
+		for ; lo+8 <= hi; lo += 8 {
+			r0 := data[lo*sy:][:n]
+			r1 := data[(lo+1)*sy:][:n]
+			r2 := data[(lo+2)*sy:][:n]
+			r3 := data[(lo+3)*sy:][:n]
+			r4 := data[(lo+4)*sy:][:n]
+			r5 := data[(lo+5)*sy:][:n]
+			r6 := data[(lo+6)*sy:][:n]
+			r7 := data[(lo+7)*sy:][:n]
+			var a, b, c, d, e, f, g, h float64
+			for j := range n {
+				a += math.Abs(float64(r0[j]))
+				b += math.Abs(float64(r1[j]))
+				c += math.Abs(float64(r2[j]))
+				d += math.Abs(float64(r3[j]))
+				e += math.Abs(float64(r4[j]))
+				f += math.Abs(float64(r5[j]))
+				g += math.Abs(float64(r6[j]))
+				h += math.Abs(float64(r7[j]))
+			}
+			for _, sum := range [...]float64{a, b, c, d, e, f, g, h} {
+				if sum > best {
+					best = sum
+				}
+			}
+		}
 	}
 	for i := lo; i < hi; i++ {
 		var sum float64

@@ -1,0 +1,132 @@
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkAbsNorms/64x32/f64/one-12         	  185204	       772.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f64/inf-12         	  153350	       919.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/one-12         	  170832	       845.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/inf-12         	  149281	       943.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/4096x256/f64/one-12      	    1192	    105759 ns/op	     241 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f64/inf-12      	     823	    170503 ns/op	     230 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/one-12      	    1376	    103521 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/inf-12      	     850	    169087 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/one-12      	    1351	    104119 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/inf-12      	     757	    186474 ns/op	     231 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/one-12      	    1323	    107538 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/inf-12      	     769	    185697 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/one-12       	    5462	     27084 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/inf-12       	    5012	     28785 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/one-12       	    5349	     26803 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/inf-12       	    4897	     29192 ns/op	     224 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkAbsNorms/64x32/f64/one-12         	  367635	       386.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f64/inf-12         	  358747	       400.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/one-12         	  373322	       385.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/inf-12         	  269649	       542.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/4096x256/f64/one-12      	    1585	     79421 ns/op	     230 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f64/inf-12      	    2110	     67795 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/one-12      	    1858	     77091 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/inf-12      	    1827	     78755 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/one-12      	    1819	     76834 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/inf-12      	    2071	     68459 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/one-12      	    2253	     63728 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/inf-12      	    1822	     78628 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/one-12       	   12004	     11994 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/513x137/f64/inf-12       	   12674	     11353 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/one-12       	   13471	     10687 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/513x137/f32/inf-12       	   10000	     13532 ns/op	     224 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkAbsNorms/64x32/f64/one-12         	  367514	       387.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f64/inf-12         	  358878	       400.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/one-12         	  382354	       384.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/inf-12         	  265288	       543.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/4096x256/f64/one-12      	    1622	     79508 ns/op	     233 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f64/inf-12      	    2127	     67499 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/one-12      	    1893	     75855 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/inf-12      	    1816	     79193 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/one-12      	    1820	     75888 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/inf-12      	    2163	     67557 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/one-12      	    2194	     64547 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/inf-12      	    1802	     79001 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/one-12       	   10000	     12042 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/513x137/f64/inf-12       	   12799	     11239 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/one-12       	   13470	     10687 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/513x137/f32/inf-12       	   10000	     13570 ns/op	     224 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkAbsNorms/64x32/f64/one-12         	  176922	       774.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f64/inf-12         	  156868	       934.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/one-12         	  169984	       845.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/inf-12         	  149312	       963.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/4096x256/f64/one-12      	    1218	    105608 ns/op	     241 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f64/inf-12      	     830	    170157 ns/op	     230 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/one-12      	    1364	    103643 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/inf-12      	     846	    168024 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/one-12      	    1357	    104038 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/inf-12      	     764	    186232 ns/op	     231 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/one-12      	    1336	    106746 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/inf-12      	     762	    186585 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/one-12       	    5292	     27103 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/inf-12       	    4912	     28798 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/one-12       	    5240	     26846 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/inf-12       	    4490	     29429 ns/op	     224 B/op	       3 allocs/op
+PASS
+old
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkAbsNorms/64x32/f64/one-12         	  178056	       775.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f64/inf-12         	  156960	       921.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/one-12         	  166815	       865.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/inf-12         	  146778	       979.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/4096x256/f64/one-12      	    1087	    121643 ns/op	     238 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f64/inf-12      	     793	    177703 ns/op	     230 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/one-12      	    1134	    123569 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/inf-12      	     808	    180425 ns/op	     230 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/one-12      	    1111	    122678 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/inf-12      	     734	    194593 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/one-12      	    1119	    124161 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/inf-12      	     734	    193997 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/one-12       	    5247	     26683 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/inf-12       	    4524	     30872 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/one-12       	    5338	     26249 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/inf-12       	    4689	     31233 ns/op	     224 B/op	       3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkAbsNorms/64x32/f64/one-12         	  374946	       402.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f64/inf-12         	  343825	       416.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/one-12         	  357970	       401.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/64x32/f32/inf-12         	  253952	       566.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/4096x256/f64/one-12      	    1526	     85677 ns/op	     234 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f64/inf-12      	    2138	     67168 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/one-12      	    1892	     76517 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/4096x256/f32/inf-12      	    1806	     78312 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/one-12      	    1828	     75453 ns/op	     226 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f64/inf-12      	    2133	     68122 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/one-12      	    2162	     64996 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/256x4096/f32/inf-12      	    1824	     79089 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f64/one-12       	   10000	     12218 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/513x137/f64/inf-12       	   10000	     12772 ns/op	     224 B/op	       3 allocs/op
+BenchmarkAbsNorms/513x137/f32/one-12       	   13292	     10831 ns/op	       0 B/op	       0 allocs/op
+BenchmarkAbsNorms/513x137/f32/inf-12       	    9306	     15533 ns/op	     224 B/op	       3 allocs/op
+PASS
