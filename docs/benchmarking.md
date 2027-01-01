@@ -15,6 +15,63 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Eight-lane AdamW on Apple M2 Pro, 2027-01-01
+
+The two-lane ARM64 kernel took 81% of sampled CPU time for a BF16
+update. The new loop handles four independent pairs, issuing variance
+square roots before computing the first moment. It preserves the
+different rounding orders for native and mixed inputs. Contiguous
+half inputs can bypass temporary tiles on supported processors.
+BF16 output requires native BF16 instructions and default floating-point
+settings. NaN results leave the current group untouched for scalar replay.
+
+Median milliseconds per update, previous GoAI → new GoAI. T marks a
+transposed gradient. Torch shows PyTorch 2.12.1 fused AdamW with FP64
+work buffers / parameter-precision state. Both include gradient
+conversion where required. GoAI retains FP64 moments.
+
+| Weight | Gradient | Shape | GoAI 1 worker | Torch 1 | GoAI 8 workers | Torch 8 |
+|---|---|---|---:|---:|---:|---:|
+| F32 | BF16 | 4096 × 16 | 0.0789 → 0.0614 | 0.1082 / 0.0594 | 0.0493 → 0.0398 | 0.1893 / 0.1098 |
+| F32 | F16 | 1024 × 1024 | 1.2359 → 0.9640 | 1.5052 / 0.6632 | 0.2368 → 0.2352 | 0.5745 / 0.2389 |
+| F32 | BF16 | 1024 × 1024 | 1.2350 → 0.9733 | 1.5218 / 0.6638 | 0.2332 → 0.2299 | 0.5755 / 0.2307 |
+| F16 | F16 | 1024 × 1024 | 1.3828 → 0.9946 | 1.5219 / 0.6225 | 0.2594 → 0.2366 | 0.5651 / 0.1763 |
+| BF16 | BF16 | 1024 × 1024 | 1.3595 → 0.9889 | 1.8156 / 0.9071 | 0.2546 → 0.2334 | 0.6057 / 0.2343 |
+| BF16 | F32 | 1024 × 1024 | 1.2847 → 0.9718 | 1.8202 / 1.1565 | 0.2404 → 0.2320 | 0.6072 / 0.3197 |
+| F64 | BF16 | 1024 × 1024 | 1.1699 → 0.9295 | 1.2235 / 1.2168 | 0.2304 → 0.2341 | 0.3969 / 0.4006 |
+| F32 | F32 | 1024 × 1024 | 1.1218 → 0.9652 | 1.5409 / 0.5209 | 0.2213 → 0.2310 | 0.6080 / 0.1658 |
+| F32 | F32 | 512 × 512 T | 0.4477 → 0.4157 | 0.5224 / 0.2391 | 0.1328 → 0.1307 | 0.2899 / 0.2190 |
+| F32 | BF16 | 512 × 512 T | 0.4796 → 0.4474 | 0.5223 / 0.3135 | 0.1397 → 0.1320 | 0.2869 / 0.1510 |
+| F16 | F32 | 1024 × 1024 | 1.2935 → 0.9625 | 1.5211 / 0.7522 | 0.2879 → 0.2290 | 0.6027 / 0.2466 |
+| F64 | F64 | 1024 × 1024 | 1.0178 → 0.9216 | 1.2832 / 1.0446 | 0.2834 → 0.2626 | 0.4757 / 0.3142 |
+| BF16 | BF16 | 4096 × 1024 | 5.4521 → 3.8826 | 7.2486 / 3.5654 | 1.1377 → 0.9012 | 2.7663 / 0.7184 |
+| F32 | BF16 | 4096 × 1024 | 4.9186 → 3.8012 | 6.2002 / 2.5966 | 1.1129 → 0.9559 | 2.5389 / 0.9186 |
+
+GoAI improved in 26 of 28 cases and beat the FP64 Torch control in
+28. It recorded lower medians than both controls in 13, including
+some differences below 1%. The largest gain over prior GoAI was 1.40×
+for 4096 × 1024 BF16 on one worker. These CPU results measure only
+optimizer updates.
+
+At eight workers, 1024 × 1024 FP32 pairs and FP64 weights with BF16
+gradients took 4.4% and 1.6% longer respectively. In eight additional
+[alternating 250 ms trials](../internal/benchcompare/leadership/evidence/m2-adam-half-20270101/long.csv)
+of the same binaries the new medians were 1.06× and 1.12× faster.
+The direction of those two differences was sensitive to the run.
+
+All 14 final parameter buffers matched prior GoAI byte for byte
+after 13 steps. Maximum absolute differences were below 7e-16 for
+FP64 Torch and 0.01966 for native state. Separate tests check both
+unrounded moments at partial groups and block boundaries.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/after ./nn`.
+Repeat for `/tmp/before` on `ed0dcb697` with the expanded
+`nn/optim_mixed_bench_test.go`. Run
+`python3 internal/benchcompare/half_convert_compare.py --adamw /tmp/before /tmp/after`
+from the repository root. The [raw timings](../internal/benchcompare/leadership/evidence/m2-adam-half-20270101/timings.csv)
+cover eight alternating rounds with 12 timed steps after one warmup,
+learning rate 1/1024 and weight decay 0.01.
+
 ## BF16 SGD on Apple M2 Pro, 2027-01-01
 
 BF16 widening and narrowing accounted for 30% of CPU samples during

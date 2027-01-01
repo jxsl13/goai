@@ -16,6 +16,9 @@ func sgdBF16Grad32NEON(p *float32, grad *uint16, velocity *float64, n int, lr, m
 func sgdBF16Grad64NEON(p *float64, grad *uint16, velocity *float64, n int, lr, momentum float64) (done int)
 
 func (u mixedUpdate) bf16Prefix(p, g *tensor.Tensor, lo, hi int) int {
+	if u.adam != nil {
+		return u.adamHalfPrefix(p, g, lo, hi)
+	}
 	if u.sgd != nil && p.Dtype() == tensor.BF16 {
 		return u.sgdBF16Prefix(p, g, lo, hi)
 	}
@@ -24,9 +27,6 @@ func (u mixedUpdate) bf16Prefix(p, g *tensor.Tensor, lo, hi int) int {
 		return 0
 	}
 	src := &flatHalf(g)[lo]
-	if u.adam != nil && p.Dtype() == tensor.F64 {
-		return adamBF16Grad64NEON(&flatF64(p)[lo], src, &u.m[lo], &u.v[lo], u.adam, n&^1)
-	}
 	// Tiled conversion won on large parallel SGD steps. Direct
 	// widening won below the dispatch threshold and on one worker.
 	if s := u.sgd; s != nil && (p.Numel() < parStepMinElems || runtime.GOMAXPROCS(0) == 1) {
