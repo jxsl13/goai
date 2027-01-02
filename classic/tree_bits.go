@@ -165,6 +165,7 @@ func (b *cartBuilder) growBits(idx []int, depth int, hist []int, pool [][]int) *
 	node.predClass = class
 	n := len(idx)
 	if b.stop(n, depth, imp) {
+		node.predClass = b.leafClass(class, n)
 		return node
 	}
 	best, cost := -1, math.Inf(1)
@@ -177,6 +178,7 @@ func (b *cartBuilder) growBits(idx []int, depth int, hist []int, pool [][]int) *
 		}
 	}
 	if best < 0 {
+		node.predClass = b.leafClass(class, n)
 		return node
 	}
 	node.leaf, node.feature, node.threshold = false, best, .5

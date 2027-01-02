@@ -17,6 +17,7 @@ type ForestOption func(*forestConfig)
 // forestConfig holds the ensemble hyper-parameters plus the per-tree settings
 // forwarded to each member.
 type forestConfig struct {
+	soft        bool
 	nTrees      int
 	seed        int64
 	maxFeatures int // features per split; 0 ⇒ √d (classify) or d/3 (regress)
@@ -146,6 +147,10 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 		ranks = makeForestRanks(x, nt, cfg.tree.maxFeatures)
 	}
 	trees := make([]forestTree, nt)
+	var soft []leafVotes
+	if cfg.soft && !regression {
+		soft = make([]leafVotes, nt)
+	}
 	rng := lcg{state: seedState(cfg.seed)}
 	var mu sync.Mutex
 	next := 0
@@ -193,6 +198,9 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 				continue
 			}
 			if sparse != nil {
+				if soft != nil {
+					sparse.soft = &soft[t]
+				}
 				trees[t] = sparse.build(gb.sample, seed)
 				continue
 			}
@@ -205,10 +213,18 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 				b.regBits = newRegressionBits(codes, n, d)
 			} else {
 				b.x, b.yi = gb.take(x, yi, gb.sample)
+				if soft != nil {
+					b.soft = &soft[t]
+				}
 			}
 			trees[t] = b.buildForestTree(n, d)
 		}
 	})
+	if soft != nil {
+		f := joinTrees(trees)
+		f.soft = soft
+		return f
+	}
 	if regression || classes >= 2 && classes <= 64 {
 		if f := joinShallow(trees, cfg.tree.maxDepth); f != nil {
 			return f
@@ -222,7 +238,7 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 // RandomForestClassifier is an ensemble of CART classification trees (Breiman,
 // "Random Forests", 2001, §C18). Each tree is fit on a bootstrap sample of the
 // rows (sampled with replacement) and considers only a random √d-sized subset of
-// features at each split; Predict takes a majority vote across the trees.
+// features at each split. Predict uses majority voting by default.
 //
 // Bagging plus feature subsampling decorrelates the trees, so the averaged
 // prediction has lower variance than a single deep tree on noisy data. Fitting
@@ -238,7 +254,7 @@ type RandomForestClassifier struct {
 // NewRandomForestClassifier constructs an unfitted forest. Defaults: 100 trees,
 // √d features per split, [Gini] impurity, unlimited depth. Configure with
 // [WithNumTrees], [WithSeed], [WithMaxFeatures], [WithForestMaxDepth],
-// [WithForestMinSamplesLeaf] and [WithForestCriterion].
+// [WithForestMinSamplesLeaf], [WithForestCriterion] and [WithForestSoftVoting].
 func NewRandomForestClassifier(opts ...ForestOption) *RandomForestClassifier {
 	cfg := defaultForestConfig(false)
 	for _, o := range opts {
@@ -261,11 +277,11 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 	m.trees = m.cfg.fitTrees(x, nil, indices, nil, len(classes), d)
 	m.classes = classes
 	m.nFeature = d
-	m.quick = m.settlesQuickly(x)
+	m.quick = m.trees.soft == nil && m.settlesQuickly(x)
 	return nil
 }
 
-// Predict returns the majority-vote label for each row of X. Ties break to the
+// Predict returns the winning label for each row of X. Ties break to the
 // lowest label. Errors before Fit or on a width mismatch.
 func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 	if m.trees == nil {
@@ -323,6 +339,10 @@ func forestRows(n int, levels bool, work func(lo, hi int)) {
 
 // vote counts indices in the sorted class space shared by every bootstrap tree.
 func (m *RandomForestClassifier) vote(x [][]float64, out []int) {
+	if m.trees.soft != nil {
+		m.softRows(x, out)
+		return
+	}
 	if m.trees.depth != 0 && len(x) >= 4 {
 		m.trees.predictLevels(x, nil, out, m.classes)
 		return
@@ -511,7 +531,7 @@ func (m *RandomForestClassifier) settlesQuickly(x [][]float64) bool {
 }
 
 // mostVotes resolves ties in favor of the first (lowest) class.
-func mostVotes[T int | uint16](votes []T) int {
+func mostVotes[T int | uint16 | float64](votes []T) int {
 	best := 0
 	for i := 1; i < len(votes); i++ {
 		if votes[i] > votes[best] {
