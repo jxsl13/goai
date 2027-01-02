@@ -117,6 +117,9 @@ func (p *cpuAxis) factor(n int) bool {
 	for i := range p.stages {
 		s := &p.stages[i]
 		s.roots = make([]complex128, s.width*(s.radix-1))
+		if s.pairRoots() {
+			continue
+		}
 		for j := 1; j < s.radix; j++ {
 			for k := range s.width {
 				s.roots[(j-1)*s.width+k] = phase(-2 * math.Pi * float64(j*k) / float64(s.radix*s.width))
@@ -161,15 +164,21 @@ func (p *cpuAxis) forward(src, dst []complex128) ([]complex128, []complex128) {
 
 // The first radix-four pass may already have run during input conversion.
 func runStages(stages []fftStage, src, dst []complex128) ([]complex128, []complex128) {
+	packed := false
 	for i := range stages {
 		s := &stages[i]
 		switch s.radix {
 		case 2:
-			s.two(dst, src)
+			s.two(dst, src, packed)
 		case 3:
 			s.three(dst, src)
 		case 4:
-			s.four(dst, src)
+			// The first stage and fused input conversions emit ordinary
+			// complex values. Subsequent radix-four stages can pass pairs
+			// of real lanes followed by pairs of imaginary lanes.
+			pack := s.width > 1 && i+1 < len(stages) && (stages[i+1].radix == 4 || stages[i+1].radix == 2)
+			s.four(dst, src, packed, pack)
+			packed = pack
 		case 5:
 			s.five(dst, src)
 		case 7:
