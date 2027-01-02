@@ -340,9 +340,13 @@ func basisPanels(q, z, d []float64, first []int, n int, project bool) {
 		}
 		return
 	}
-	lanes := 4
-	if useEigenPanels {
-		lanes = 16
+	const lanes = basisWidth
+	dense := true
+	for i := 2; i < n; i++ {
+		if first[i] != 0 || d[i] == 0 {
+			dense = false
+			break
+		}
 	}
 	parts := min(parallel.Workers(), runtime.GOMAXPROCS(0), (n+lanes-1)/lanes)
 	parallel.Rows(parts, func(lo, hi int) {
@@ -363,6 +367,10 @@ func basisPanels(q, z, d []float64, first []int, n int, project bool) {
 					for c := range width {
 						panel[(col+c)*lanes+c] = 1
 					}
+				}
+				if dense && from < n {
+					projectDense(panel, z, n, max(2, from))
+					from = n
 				}
 				for i := from; i < n; i++ {
 					if d[i] == 0 {

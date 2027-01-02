@@ -1,0 +1,100 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     15          31893367 ns/op         4315137 B/op         21 allocs/op
+BenchmarkEigenWorkload/blocks/full                   319           1388059 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   146           3206580 ns/op         3239648 B/op         54 allocs/op
+BenchmarkEigenWorkload/bridge/full                    36          13445140 ns/op         3268464 B/op         21 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     12          40785351 ns/op         4319233 B/op         22 allocs/op
+BenchmarkEigenWorkload/blocks/full                   286           1745311 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   158           3156556 ns/op         3240800 B/op         55 allocs/op
+BenchmarkEigenWorkload/bridge/full                    36          12916175 ns/op         3268464 B/op         21 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     12          39425691 ns/op         4319232 B/op         22 allocs/op
+BenchmarkEigenWorkload/blocks/full                   255           1705312 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   144           3238966 ns/op         3240800 B/op         55 allocs/op
+BenchmarkEigenWorkload/bridge/full                    37          13009913 ns/op         3268464 B/op         21 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     15          31042978 ns/op         4315136 B/op         21 allocs/op
+BenchmarkEigenWorkload/blocks/full                   300           1732618 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   165           2713753 ns/op         3239648 B/op         54 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          11031852 ns/op         3268464 B/op         21 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     16          26466862 ns/op         4315137 B/op         21 allocs/op
+BenchmarkEigenWorkload/blocks/full                   366           1314634 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   196           2435056 ns/op         3239648 B/op         54 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          10965708 ns/op         3268464 B/op         21 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     13          33924256 ns/op         4319233 B/op         22 allocs/op
+BenchmarkEigenWorkload/blocks/full                   362           1317176 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   184           2596465 ns/op         3240800 B/op         55 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          11053003 ns/op         3268464 B/op         21 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     13          34040122 ns/op         4319233 B/op         22 allocs/op
+BenchmarkEigenWorkload/blocks/full                   360           1336222 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   183           2607041 ns/op         3240800 B/op         55 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          11085849 ns/op         3268464 B/op         21 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     16          26469250 ns/op         4315137 B/op         21 allocs/op
+BenchmarkEigenWorkload/blocks/full                   363           1294844 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   200           2391309 ns/op         3239648 B/op         54 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          10894220 ns/op         3268464 B/op         21 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     18          26050852 ns/op         4315136 B/op         21 allocs/op
+BenchmarkEigenWorkload/blocks/full                   370           1293276 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   198           2413036 ns/op         3239648 B/op         54 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          10904133 ns/op         3268464 B/op         21 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkEigenWorkload/large/full                     13          33501670 ns/op         4319233 B/op         22 allocs/op
+BenchmarkEigenWorkload/blocks/full                   368           1297653 ns/op         4392000 B/op         46 allocs/op
+BenchmarkEigenWorkload/uneven/full                   187           2554051 ns/op         3240800 B/op         55 allocs/op
+BenchmarkEigenWorkload/bridge/full                    43          10868773 ns/op         3268464 B/op         21 allocs/op
+PASS

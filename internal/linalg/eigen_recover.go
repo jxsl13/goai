@@ -46,11 +46,11 @@ func recoverBasis(z, q, h, e []float64, first []int) bool {
 	parts := min(parallel.Workers(), runtime.GOMAXPROCS(0), n)
 	failed := make([]bool, parts)
 	parallel.Rows(parts, func(lo, hi int) {
-		left, right := make([]float64, n), make([]float64, n)
+		right := make([]float64, n)
 		for c := lo * n / parts; c < hi*n/parts; c++ {
 			x := q[c*n:][:n]
 			v := values[c]
-			twistVector(x, diag, e, v, left, right)
+			twistVector(x, diag, e, v, right)
 			if !normalizeTwist(x, diag, e, v, scale) {
 				// The diagonal shift may be several ulps from the root.
 				// Retry once at the Rayleigh quotient of the candidate.
@@ -62,7 +62,7 @@ func recoverBasis(z, q, h, e []float64, first []int) bool {
 					}
 					den += y * y
 				}
-				twistVector(x, diag, e, v+num/den, left, right)
+				twistVector(x, diag, e, v+num/den, right)
 				if normalizeTwist(x, diag, e, v, scale) {
 					continue
 				}
@@ -93,10 +93,7 @@ func checkBasis(q, d, e, values []float64, scale float64) bool {
 			if math.Abs(v-w) > .04*scale {
 				continue
 			}
-			var dot float64
-			for t, y := range q[j*n:][:n] {
-				dot += x[t] * y
-			}
+			dot := basisOverlap(x, q[j*n:][:n])
 			if !(math.Abs(dot) < 1e-6) {
 				return false
 			}
@@ -115,10 +112,7 @@ func checkBasis(q, d, e, values []float64, scale float64) bool {
 				if math.Abs(v-w) > .04*scale {
 					continue
 				}
-				var dot float64
-				for t, y := range q[j*n:][:n] {
-					dot += x[t] * y
-				}
+				dot := basisOverlap(x, q[j*n:][:n])
 				if !(math.Abs(dot) < 1e-12) {
 					return false
 				}
@@ -131,30 +125,33 @@ func checkBasis(q, d, e, values []float64, scale float64) bool {
 // Eliminate rows from either end. At each possible joining row the
 // remaining scalar is the residual for a unit pivot there. Choose the
 // smallest magnitude, then propagate outward along both recurrences.
-func twistVector(x, d, e []float64, v float64, left, right []float64) {
+func twistVector(x, d, e []float64, v float64, right []float64) {
 	n := len(x)
-	t := d[0] - v
+	// The two recurrences are independent. Carry both pivots through
+	// one pass, using x for the left multipliers until substitution.
+	l, r := d[0]-v, d[n-1]-v
 	for i := 1; i < n; i++ {
-		left[i-1] = -e[i] / t
-		t = d[i] - v + e[i]*left[i-1]
+		j := n - i
+		a, b := -e[i]/l, -e[j]/r
+		x[i-1], right[j] = a, b
+		l = d[i] - v + e[i]*a
+		r = d[j-1] - v + e[j]*b
 	}
-	t = d[n-1] - v
 	pivot := n - 1
-	best := math.Abs(t + e[n-1]*left[n-2])
-	for i := n - 2; i >= 0; i-- {
-		right[i+1] = -e[i+1] / t
-		t = d[i] - v + e[i+1]*right[i+1]
-		r := t
-		if i > 0 {
-			r += e[i] * left[i-1]
+	best := math.Abs(l)
+	for i := n - 2; i > 0; i-- {
+		t := d[i] - v + e[i+1]*right[i+1]
+		residual := math.Abs(t + e[i]*x[i-1])
+		if residual < best {
+			best, pivot = residual, i
 		}
-		if math.Abs(r) < best {
-			best, pivot = math.Abs(r), i
-		}
+	}
+	if math.Abs(r) < best {
+		pivot = 0
 	}
 	x[pivot] = 1
 	for i := pivot - 1; i >= 0; i-- {
-		x[i] = left[i] * x[i+1]
+		x[i] *= x[i+1]
 	}
 	for i := pivot + 1; i < n; i++ {
 		x[i] = right[i] * x[i-1]
@@ -183,4 +180,22 @@ func normalizeTwist(x, d, e []float64, v, scale float64) bool {
 		x[i] *= inv
 	}
 	return true
+}
+
+// Independent partial sums shorten the dependency chain for each
+// overlap. Both the correction and its verification use this order.
+func basisOverlap(x, y []float64) float64 {
+	var a, b, c, d float64
+	for len(x) >= 4 {
+		u, v := (*[4]float64)(x), (*[4]float64)(y)
+		a += u[0] * v[0]
+		b += u[1] * v[1]
+		c += u[2] * v[2]
+		d += u[3] * v[3]
+		x, y = x[4:], y[4:]
+	}
+	for i, z := range x {
+		a += z * y[i]
+	}
+	return (a + b) + (c + d)
 }

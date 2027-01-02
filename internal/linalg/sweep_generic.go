@@ -36,6 +36,7 @@ func rotateEight(z []float64, high int, pairs []rotation) {
 
 func rankTwoPrefix(_, _, _ []float64, _, _ float64) int { return 0 }
 
+const basisWidth = 4
 const useEigenPanels = false
 
 func basis16(_, _ *float64, _ int, _ *float64) { panic("unreachable") }
@@ -79,3 +80,5 @@ func (t *rotationLog) reversePanel(panel []float64, order []int) {
 		end = sw.offset
 	}
 }
+
+func projectNext16(_, _, _, _ *float64, _ int) { panic("unreachable") }
