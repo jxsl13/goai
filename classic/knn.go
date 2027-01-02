@@ -479,13 +479,7 @@ func (m *KNNClassifier) vote(nb []neighbour, s *knnScratch) int {
 	}
 	scores := s.classScores(len(m.classes))
 	m.accumulate(scores, nb, s)
-	best, bestScore := 0, math.Inf(-1)
-	for c, s := range scores {
-		if s > bestScore { // strict ⇒ lowest label wins ties
-			bestScore, best = s, c
-		}
-	}
-	return m.classes[best]
+	return m.voteWinner(scores)
 }
 
 // PredictProba returns the vote-share distribution over classes for each row of
@@ -499,42 +493,12 @@ func (m *KNNClassifier) PredictProba(x [][]float64) ([][]float64, error) {
 	if err := m.checkNeighbors(x, m.nFeat); err != nil {
 		return nil, err
 	}
-	out := make([][]float64, len(x))
-	width := len(m.classes)
-	data := make([]float64, len(x)*width)
-	b := compactQueries(x)
-	if b != nil {
-		x = b.rows
+	out, data, err := knnProbabilityRows(len(x), len(m.classes))
+	if err != nil {
+		return nil, err
 	}
-	m.predictRows(x, func(i int, nb []neighbour, s *knnScratch) {
-		p := data[i*width : (i+1)*width : (i+1)*width]
-		m.probability(p, nb, s)
-		out[i] = p
-	})
-	if b != nil {
-		for i := len(b.index) - 1; i >= 0; i-- {
-			p := data[i*width:][:width:width]
-			copy(p, out[b.index[i]])
-			out[i] = p
-		}
-		b.release()
-	}
+	m.evaluateDense(x, data, nil, false)
 	return out, nil
-}
-
-func (m *KNNClassifier) probability(p []float64, nb []neighbour, s *knnScratch) {
-	m.accumulate(p, nb, s)
-	var total float64
-	for _, v := range p {
-		total += v
-	}
-	if total > 0 {
-		for j := range p {
-			p[j] /= total
-		}
-	} else {
-		clear(p)
-	}
 }
 
 // Classes returns a copy of the sorted distinct labels seen during Fit; column j

@@ -9,6 +9,7 @@ import (
 // Representative j is stored no later than its first appearance.
 // Predictions can therefore expand in place from the end of the batch.
 type queryBatch struct {
+	ids   []int // original row numbers for CSR representatives
 	rows  [][]float64
 	index []int
 	slots []int // one-based input positions, zero means empty

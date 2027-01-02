@@ -1,0 +1,120 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/classes/labels-12         7651             46748 ns/op            2180 B/op          4 allocs/op
+BenchmarkKNNBatch/classes/proba-12          1116            260965 ns/op         8397639 B/op         11 allocs/op
+BenchmarkKNNBatch/local/labels-12           3534             85217 ns/op            2354 B/op          5 allocs/op
+BenchmarkKNNBatch/local/proba-12            3498             87421 ns/op           17198 B/op          6 allocs/op
+BenchmarkKNNBatch/taxi/labels-12            2312            128739 ns/op            2346 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/proba-12             2288            138570 ns/op           17216 B/op          6 allocs/op
+BenchmarkKNNBatch/scatter/labels-12         3244             84315 ns/op            8668 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/proba-12          3100             95706 ns/op           85737 B/op          6 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels-12              4394             67096 ns/op            8445 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba-12               4077             73154 ns/op           68561 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/labels-12                 1453            205735 ns/op            8553 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/proba-12                  1407            219043 ns/op           69008 B/op          6 allocs/op
+BenchmarkKNNBatch/csrClasses/labels-12              1968            150541 ns/op            2399 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/proba-12                901            315764 ns/op         8424844 B/op         12 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/classes/labels-12         5845             48397 ns/op            2182 B/op          4 allocs/op
+BenchmarkKNNBatch/classes/proba-12           590            506189 ns/op         8397668 B/op         12 allocs/op
+BenchmarkKNNBatch/local/labels-12           3092             90882 ns/op            2294 B/op          5 allocs/op
+BenchmarkKNNBatch/local/proba-12            3314             92853 ns/op           17181 B/op          6 allocs/op
+BenchmarkKNNBatch/taxi/labels-12            2065            136641 ns/op            2283 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/proba-12             2293            130949 ns/op           17214 B/op          6 allocs/op
+BenchmarkKNNBatch/scatter/labels-12          798            382407 ns/op            8825 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/proba-12           763            399544 ns/op           85992 B/op          6 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels-12              1170            251718 ns/op            8536 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba-12               1143            264386 ns/op           69200 B/op          6 allocs/op
+BenchmarkKNNBatch/partial/labels-12                 1131            270280 ns/op            8518 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/proba-12                  1090            281537 ns/op           69026 B/op          6 allocs/op
+BenchmarkKNNBatch/csrClasses/labels-12              2017            141379 ns/op            2324 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/proba-12                552            530056 ns/op         8423253 B/op         11 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/classes/labels-12         5712             47317 ns/op            2183 B/op          4 allocs/op
+BenchmarkKNNBatch/classes/proba-12           610            497896 ns/op         8397641 B/op         12 allocs/op
+BenchmarkKNNBatch/local/labels-12           3352             90597 ns/op            2282 B/op          5 allocs/op
+BenchmarkKNNBatch/local/proba-12            3421             88369 ns/op           17198 B/op          6 allocs/op
+BenchmarkKNNBatch/taxi/labels-12            2283            134111 ns/op            2279 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/proba-12             2227            136425 ns/op           17162 B/op          6 allocs/op
+BenchmarkKNNBatch/scatter/labels-12          768            395500 ns/op            8842 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/proba-12           735            411658 ns/op           86393 B/op          6 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels-12              1072            268923 ns/op            8542 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba-12               1132            263751 ns/op           69122 B/op          6 allocs/op
+BenchmarkKNNBatch/partial/labels-12                 1119            293618 ns/op            8543 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/proba-12                   991            304076 ns/op           69118 B/op          6 allocs/op
+BenchmarkKNNBatch/csrClasses/labels-12              2109            139636 ns/op            2320 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/proba-12                544            532191 ns/op         8425937 B/op         12 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/classes/labels-12         6056             46358 ns/op            2182 B/op          4 allocs/op
+BenchmarkKNNBatch/classes/proba-12          1118            283608 ns/op         8397721 B/op         12 allocs/op
+BenchmarkKNNBatch/local/labels-12           3499             85647 ns/op            2352 B/op          5 allocs/op
+BenchmarkKNNBatch/local/proba-12            3487             86942 ns/op           17227 B/op          6 allocs/op
+BenchmarkKNNBatch/taxi/labels-12            2299            131820 ns/op            2342 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/proba-12             2233            138859 ns/op           17260 B/op          6 allocs/op
+BenchmarkKNNBatch/scatter/labels-12         3316             88897 ns/op            8637 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/proba-12          3156             96170 ns/op           85925 B/op          6 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels-12              4369             64150 ns/op            8447 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba-12               4405             68122 ns/op           68554 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/labels-12                 1496            194826 ns/op            8562 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/proba-12                  1526            204609 ns/op           69043 B/op          6 allocs/op
+BenchmarkKNNBatch/csrClasses/labels-12              2229            134660 ns/op            2388 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/proba-12               1003            300661 ns/op         8428738 B/op         13 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/classes/labels-12         5952             48007 ns/op            2182 B/op          4 allocs/op
+BenchmarkKNNBatch/classes/proba-12          1171            264064 ns/op         8397564 B/op         11 allocs/op
+BenchmarkKNNBatch/local/labels-12           3198             90922 ns/op            2343 B/op          5 allocs/op
+BenchmarkKNNBatch/local/proba-12            3092             92026 ns/op           17221 B/op          6 allocs/op
+BenchmarkKNNBatch/taxi/labels-12            2161            142097 ns/op            2345 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/proba-12             2059            145952 ns/op           17274 B/op          6 allocs/op
+BenchmarkKNNBatch/scatter/labels-12         3256             87302 ns/op            8578 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/proba-12          3213             92929 ns/op           85823 B/op          6 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels-12              4105             70639 ns/op            8446 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba-12               3956             72043 ns/op           68538 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/labels-12                 1486            199020 ns/op            8604 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/proba-12                  1417            212321 ns/op           69026 B/op          6 allocs/op
+BenchmarkKNNBatch/csrClasses/labels-12              1986            138513 ns/op            2389 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/proba-12               1000            339455 ns/op         8427987 B/op         12 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/classes/labels-12         5785             47269 ns/op            2182 B/op          4 allocs/op
+BenchmarkKNNBatch/classes/proba-12           594            490442 ns/op         8397720 B/op         12 allocs/op
+BenchmarkKNNBatch/local/labels-12           3523             84939 ns/op            2283 B/op          5 allocs/op
+BenchmarkKNNBatch/local/proba-12            3492             86503 ns/op           17117 B/op          6 allocs/op
+BenchmarkKNNBatch/taxi/labels-12            2336            131946 ns/op            2278 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/proba-12             2064            134408 ns/op           17205 B/op          6 allocs/op
+BenchmarkKNNBatch/scatter/labels-12          751            404590 ns/op            8852 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/proba-12           720            418049 ns/op           86425 B/op          6 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels-12              1122            266030 ns/op            8559 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba-12               1107            276754 ns/op           69136 B/op          6 allocs/op
+BenchmarkKNNBatch/partial/labels-12                 1101            272322 ns/op            8514 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/proba-12                  1088            283200 ns/op           69101 B/op          6 allocs/op
+BenchmarkKNNBatch/csrClasses/labels-12              1999            140792 ns/op            2325 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/proba-12                558            530183 ns/op         8423954 B/op         12 allocs/op
+PASS
