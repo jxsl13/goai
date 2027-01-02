@@ -15,6 +15,66 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Llama fine-tuning sessions on Apple M2 Pro, 2027-01-02
+
+`LlamaFineTuneBatch.NewAdamWSession` binds AdamW state to the trainable
+parameters and accepts successive prepared sequences of different lengths
+from the same model and freeze depth. On eligible M2 CPU builds it reuses
+up to 256 MiB of temporary tensor storage across synchronous updates.
+The returned loss lives outside that storage. Other backends use ordinary
+allocation. Contiguous FP32 weights use FP32 optimizer arithmetic and state.
+The other three floating-point formats use FP64 moments.
+
+A four-second profile of the earlier FP32 readout update attributed
+97.45% of allocated bytes to FP32 tensor allocations. The session returns
+zeroed workspace slices and reuses their descriptors only when the size
+and address match. On workspaces with exact FP32 mean loss, a trimmed
+response without remaining masked positions can also reuse the logits
+for its gradient. SIMD builds with approximate unmasked loss keep the
+existing masked calculation.
+
+The benchmark uses six blocks, 128 input tokens, 16 supervised labels,
+width 128 and vocabulary 4096. Both GoAI arms reuse prepared activations
+and use the same optimizer precision. Separate calls use the existing
+`LossAndGrad` followed by AdamW. Sessions include both operations in
+`Step`. PyTorch 2.12.1 eager CPU uses the same cached boundary and
+fused AdamW with parameter-precision state. All arms use learning rate
+0.001, weight decay 0.01 and epsilon 0.0001. Optimizer initialization
+and frozen-block preparation are outside the measured interval.
+
+Median milliseconds and decimal MB allocated per warm update on eight
+workers follow. Torch columns show time with matching storage and FP32.
+Allocation measurements exclude memory retained between updates.
+
+| Dtype | Frozen | Separate ms | Session ms | Separate MB | Session MB | Torch ms | Torch FP32 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 3 | 6.919 | 6.414 | 10.05 | 2.50 | 46.715 | 4.960 |
+| BF16 | 5 | 2.675 | 2.605 | 5.45 | 2.16 | 21.370 | 2.084 |
+| BF16 | 6 | 0.638 | 0.607 | 1.79 | 0.71 | 9.437 | 0.611 |
+| FP32 | 3 | 6.542 | 5.990 | 17.80 | 1.31 | 5.035 | 5.035 |
+| FP32 | 5 | 2.746 | 2.481 | 8.86 | 1.13 | 2.089 | 2.089 |
+| FP32 | 6 | 0.762 | 0.633 | 2.84 | 0.17 | 0.610 | 0.610 |
+
+Across one and eight workers all 12 session medians improved by
+1.03–1.20× over separate calls. BF16 led matching PyTorch by 6.35–15.56×.
+PyTorch FP32 won all six FP32 comparisons. The eight-worker BF16
+readout was within 1% of PyTorch FP32. On one worker with five blocks
+frozen, FP32 allocated 50.7 KB per update versus 6.94 MB previously.
+Tests compare retained losses and parameter bits across five updates
+with alternating lengths, varying masks and rejected inputs.
+
+The [first sweep](../internal/benchcompare/leadership/evidence/m2-llama-session-20270102/timings.csv)
+isolates the exact FP32 loss shortcut. The
+[final sweep](../internal/benchcompare/leadership/evidence/m2-llama-session-20270102/control.csv)
+also reuses descriptors. This reduced allocation counts in all cases
+versus separate calls, though the three-frozen-block single-worker
+BF16 median was 2.3% slower than the workspace-only pilot.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/session ./nlp`
+and run `python internal/benchcompare/llama_session_compare.py /tmp/session`.
+For the final sweep's optional pilot binary leave the workspace view
+slice nil. The runner alternates order over eight rounds of four updates.
+
 ## Llama frozen blocks on Apple M2 Pro, 2027-01-02
 
 `Llama.PrepareFineTune` computes the embedding and a chosen number of

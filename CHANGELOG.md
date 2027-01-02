@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `LlamaFineTuneSession` to share AdamW state and temporary buffers across prepared sequences. On eight M2 Pro workers with three of six blocks frozen, FP32 allocations fell from 17.80 to 1.31 MB per update. [Session measurements](docs/benchmarking.md#llama-fine-tuning-sessions-on-apple-m2-pro-2027-01-02)
+
 - Added `Llama.PrepareFineTune` to reuse frozen activations across updates on the same tokens. With all six blocks frozen, an eight-worker BF16 update fell from 4.28 to 0.68 ms after 3.54 ms of preparation. [Frozen block measurements](docs/benchmarking.md#llama-frozen-blocks-on-apple-m2-pro-2027-01-02)
 
 - Added `Llama.LossAndGrad` for full training and response-only fine-tuning. With one supervised token in 128, an eight-worker BF16 Llama update including AdamW fell from 7.04 to 5.29 ms on M2 Pro. [Llama update measurements](docs/benchmarking.md#llama-adamw-updates-on-apple-m2-pro-2027-01-02)
