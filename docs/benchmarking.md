@@ -15,6 +15,100 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Training masks on Apple M2 Pro, 2027-01-02
+
+Dropout and DARE now compare each draw's low 53 bits to an integer
+cutoff. Large tensors split across workers at the corresponding offsets
+in Go's PCG sequence. Each full tile interleaves four quarters of that
+same sequence. The last range advances the caller's generator for the
+next tensor. Offset calculations depend on Go 1.27's PCG transition
+and serialized state. Unrecognized state encodings use serial draws.
+
+Tests compare all four mask storage formats to sequential rand/v2
+draws, including state after successive calls and threshold boundaries.
+DARE tests cover dropped nonfinite deltas and transposed views.
+Dropout retains the recorded multiply for autograd. CPU multiply
+currently supports FP32 and FP64 for this path, so half-precision
+dropout has mask tests only.
+
+Against `b151dd5fe`, forward dropout improved 1.91–12.17×, forward
+plus backward 1.58–7.47× and DARE 2.26–24.41×. GoAI beat the faster
+tested PyTorch 2.12.1 CPU variant in 38 of 48 cases, including all 24
+eight-worker cases. PyTorch won all six single-worker backward cases,
+three single-worker FP16 DARE cases and the small single-worker FP64
+forward case. Parallel execution adds small per-worker allocations.
+
+Median milliseconds per call over eight alternating rounds of 12
+calls. Backward includes forward, a unit output cotangent and the
+input gradient. DARE applies dropout to the weight difference and
+adds the base. The serial pilot uses the integer threshold and tiled
+conversion before parallelism and four-way interleaving. PyTorch uses
+either explicit FP64 random draws or native functional dropout.
+Native DARE works in parameter precision. PyTorch's generator produces
+different masks, so exact parity uses the Go scalar reference.
+
+| Workers | Operation | Type | Shape | Drop | Before | Serial | After | Torch explicit | Native |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | DARE | F16 | 4096 × 16 | 90% | 0.762 | 0.346 | 0.213 | 0.311 | 0.204 |
+| 1 | DARE | F16 | 1024 × 512 | 90% | 6.203 | 2.690 | 1.610 | 2.459 | 1.581 |
+| 1 | DARE | F16 | 1024 × 512 | 50% | 10.109 | 2.674 | 1.596 | 2.468 | 1.580 |
+| 1 | DARE | BF16 | 4096 × 16 | 90% | 0.703 | 0.329 | 0.194 | 0.336 | 0.255 |
+| 1 | DARE | BF16 | 1024 × 512 | 90% | 5.685 | 2.669 | 1.585 | 2.631 | 1.952 |
+| 1 | DARE | BF16 | 1024 × 512 | 50% | 9.571 | 2.662 | 1.585 | 2.630 | 1.941 |
+| 1 | DARE | F32 | 4096 × 16 | 90% | 0.416 | 0.319 | 0.182 | 0.314 | 0.209 |
+| 1 | Dropout | F32 | 4096 × 16 | 10% | 0.427 | 0.387 | 0.192 | 0.230 | 0.196 |
+| 1 | Backward | F32 | 4096 × 16 | 10% | 0.538 | 0.499 | 0.306 | 0.257 | 0.224 |
+| 1 | DARE | F32 | 1024 × 512 | 90% | 3.436 | 2.619 | 1.522 | 2.468 | 1.686 |
+| 1 | Dropout | F32 | 1024 × 512 | 10% | 3.357 | 3.051 | 1.495 | 1.807 | 1.558 |
+| 1 | Backward | F32 | 1024 × 512 | 10% | 3.995 | 3.666 | 2.107 | 1.912 | 1.657 |
+| 1 | DARE | F32 | 1024 × 512 | 50% | 7.026 | 2.582 | 1.495 | 2.466 | 1.684 |
+| 1 | Dropout | F32 | 1024 × 512 | 50% | 6.592 | 4.628 | 1.489 | 1.807 | 1.559 |
+| 1 | Backward | F32 | 1024 × 512 | 50% | 7.179 | 5.240 | 2.084 | 1.906 | 1.657 |
+| 1 | DARE | F64 | 4096 × 16 | 90% | 0.428 | 0.323 | 0.185 | 0.289 | 0.245 |
+| 1 | Dropout | F64 | 4096 × 16 | 10% | 0.461 | 0.424 | 0.241 | 0.246 | 0.211 |
+| 1 | Backward | F64 | 4096 × 16 | 10% | 0.605 | 0.570 | 0.384 | 0.283 | 0.247 |
+| 1 | DARE | F64 | 1024 × 512 | 90% | 3.406 | 2.576 | 1.388 | 2.257 | 1.938 |
+| 1 | Dropout | F64 | 1024 × 512 | 10% | 3.486 | 3.212 | 1.666 | 1.936 | 1.676 |
+| 1 | Backward | F64 | 1024 × 512 | 10% | 4.117 | 3.829 | 2.309 | 2.140 | 1.876 |
+| 1 | DARE | F64 | 1024 × 512 | 50% | 6.958 | 2.454 | 1.335 | 2.260 | 1.934 |
+| 1 | Dropout | F64 | 1024 × 512 | 50% | 6.626 | 4.687 | 1.624 | 1.934 | 1.677 |
+| 1 | Backward | F64 | 1024 × 512 | 50% | 7.324 | 5.381 | 2.291 | 2.139 | 1.874 |
+| 8 | DARE | F16 | 4096 × 16 | 90% | 0.766 | 0.358 | 0.091 | 0.508 | 0.322 |
+| 8 | DARE | F16 | 1024 × 512 | 90% | 6.153 | 2.690 | 0.395 | 2.070 | 1.626 |
+| 8 | DARE | F16 | 1024 × 512 | 50% | 10.034 | 2.674 | 0.411 | 2.062 | 1.631 |
+| 8 | DARE | BF16 | 4096 × 16 | 90% | 0.699 | 0.332 | 0.081 | 0.503 | 0.350 |
+| 8 | DARE | BF16 | 1024 × 512 | 90% | 5.637 | 2.672 | 0.404 | 2.086 | 1.735 |
+| 8 | DARE | BF16 | 1024 × 512 | 50% | 9.497 | 2.665 | 0.402 | 2.074 | 1.733 |
+| 8 | DARE | F32 | 4096 × 16 | 90% | 0.420 | 0.319 | 0.097 | 0.487 | 0.329 |
+| 8 | Dropout | F32 | 4096 × 16 | 10% | 0.454 | 0.412 | 0.138 | 0.335 | 0.254 |
+| 8 | Backward | F32 | 4096 × 16 | 10% | 0.594 | 0.532 | 0.260 | 0.432 | 0.354 |
+| 8 | DARE | F32 | 1024 × 512 | 90% | 3.426 | 2.605 | 0.398 | 2.065 | 1.675 |
+| 8 | Dropout | F32 | 1024 × 512 | 10% | 3.330 | 2.997 | 0.549 | 1.739 | 1.565 |
+| 8 | Backward | F32 | 1024 × 512 | 10% | 3.892 | 3.548 | 0.934 | 1.881 | 1.715 |
+| 8 | DARE | F32 | 1024 × 512 | 50% | 7.020 | 2.591 | 0.391 | 2.077 | 1.669 |
+| 8 | Dropout | F32 | 1024 × 512 | 50% | 6.520 | 4.633 | 0.536 | 1.730 | 1.570 |
+| 8 | Backward | F32 | 1024 × 512 | 50% | 7.047 | 5.124 | 0.943 | 1.880 | 1.709 |
+| 8 | DARE | F64 | 4096 × 16 | 90% | 0.442 | 0.335 | 0.115 | 0.393 | 0.372 |
+| 8 | Dropout | F64 | 4096 × 16 | 10% | 0.477 | 0.444 | 0.176 | 0.384 | 0.305 |
+| 8 | Backward | F64 | 4096 × 16 | 10% | 0.648 | 0.604 | 0.352 | 0.489 | 0.392 |
+| 8 | DARE | F64 | 1024 × 512 | 90% | 3.397 | 2.450 | 0.417 | 1.879 | 1.773 |
+| 8 | Dropout | F64 | 1024 × 512 | 10% | 3.426 | 3.159 | 0.584 | 1.753 | 1.604 |
+| 8 | Backward | F64 | 1024 × 512 | 10% | 4.074 | 3.829 | 1.154 | 1.935 | 1.800 |
+| 8 | DARE | F64 | 1024 × 512 | 50% | 6.853 | 2.439 | 0.430 | 1.882 | 1.796 |
+| 8 | Dropout | F64 | 1024 × 512 | 50% | 6.669 | 4.744 | 0.576 | 1.747 | 1.613 |
+| 8 | Backward | F64 | 1024 × 512 | 50% | 7.296 | 5.343 | 1.122 | 1.934 | 1.784 |
+
+Build with Go 1.27.5 and repeat at the baseline with only
+`nn/mask_training_bench_test.go` copied in, writing to `/tmp/before`.
+The optional third argument takes a serial pilot binary.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/mask_compare.py /tmp/before /tmp/after
+```
+
+[Training mask trials and allocations](../internal/benchcompare/leadership/evidence/m2-mask-20270102/timings.csv)
+
 ## Checkpoint averaging on Apple M2 Pro, 2027-01-02
 
 UniformSoup now sums independent tiles in FP64, preserving checkpoint
