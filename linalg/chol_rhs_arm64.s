@@ -1,0 +1,83 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// Four rows share eight right-hand sides. Preserve ascending k for
+// each result, including the final triangular block.
+#define SUB8(W,A,B,C,D,X,Y,Z,T) \
+	VFMLS W.D2, A.D2, X.D2; \
+	VFMLS W.D2, B.D2, Y.D2; \
+	VFMLS W.D2, C.D2, Z.D2; \
+	VFMLS W.D2, D.D2, T.D2
+
+#define DIV8(W,A,B,C,D) \
+	VFDIV W.D2, A.D2, A.D2; \
+	VFDIV W.D2, B.D2, B.D2; \
+	VFDIV W.D2, C.D2, C.D2; \
+	VFDIV W.D2, D.D2, D.D2
+
+TEXT ·cholForward8(SB), NOSPLIT, $0-32
+	MOVD out+0(FP), R0
+	MOVD factor+8(FP), R1
+	MOVD n+16(FP), R2
+	MOVD cols+24(FP), R3
+	LSL $3, R2, R4
+	LSL $3, R3
+	LSR $2, R2
+	MOVD $0, R5
+	MOVD R0, R6
+rows:
+	MOVD R1, R7
+	ADD R4, R7, R8
+	ADD R4, R8, R9
+	ADD R4, R9, R10
+	ADD R4, R10, R1
+	MOVD R6, R11
+	VLD1.P (R11)(R3), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P (R11)(R3), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P (R11)(R3), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1 (R11), [V12.D2, V13.D2, V14.D2, V15.D2]
+	MOVD R0, R11
+	MOVD R5, R12
+	CBZ R12, triangle
+prefix:
+	VLD1.P (R11)(R3), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VLD1R.P 8(R7), [V20.D2]
+	VLD1R.P 8(R8), [V21.D2]
+	VLD1R.P 8(R9), [V22.D2]
+	VLD1R.P 8(R10), [V23.D2]
+	SUB8(V20,V16,V17,V18,V19,V0,V1,V2,V3)
+	SUB8(V21,V16,V17,V18,V19,V4,V5,V6,V7)
+	SUB8(V22,V16,V17,V18,V19,V8,V9,V10,V11)
+	SUB8(V23,V16,V17,V18,V19,V12,V13,V14,V15)
+	SUBS $1, R12
+	BNE prefix
+triangle:
+	VLD1R (R7), [V20.D2]
+	VLD1R.P 8(R8), [V21.D2]
+	VLD1R.P 8(R9), [V22.D2]
+	VLD1R.P 8(R10), [V23.D2]
+	DIV8(V20,V0,V1,V2,V3)
+	VLD1R (R8), [V24.D2]
+	VLD1R.P 8(R9), [V25.D2]
+	VLD1R.P 8(R10), [V26.D2]
+	SUB8(V21,V0,V1,V2,V3,V4,V5,V6,V7)
+	SUB8(V22,V0,V1,V2,V3,V8,V9,V10,V11)
+	SUB8(V23,V0,V1,V2,V3,V12,V13,V14,V15)
+	DIV8(V24,V4,V5,V6,V7)
+	VLD1R (R9), [V27.D2]
+	VLD1R.P 8(R10), [V28.D2]
+	VLD1R (R10), [V29.D2]
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], (R6)(R3)
+	SUB8(V25,V4,V5,V6,V7,V8,V9,V10,V11)
+	SUB8(V26,V4,V5,V6,V7,V12,V13,V14,V15)
+	DIV8(V27,V8,V9,V10,V11)
+	VST1.P [V4.D2, V5.D2, V6.D2, V7.D2], (R6)(R3)
+	SUB8(V28,V8,V9,V10,V11,V12,V13,V14,V15)
+	DIV8(V29,V12,V13,V14,V15)
+	VST1.P [V8.D2, V9.D2, V10.D2, V11.D2], (R6)(R3)
+	VST1.P [V12.D2, V13.D2, V14.D2, V15.D2], (R6)(R3)
+	ADD $4, R5
+	SUBS $1, R2
+	BNE rows
+	RET

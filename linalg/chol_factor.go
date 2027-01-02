@@ -3,6 +3,7 @@ package linalg
 import (
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/jxsl13/goai/tensor"
 )
@@ -12,6 +13,7 @@ import (
 type CholeskyFactor struct {
 	l       *tensor.Tensor
 	n, band int
+	mirror  *sync.Once
 }
 
 // FactorCholesky factors a symmetric positive-definite matrix once.
@@ -26,7 +28,7 @@ func FactorCholesky(a *tensor.Tensor) (*CholeskyFactor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CholeskyFactor{l, n, band}, nil
+	return newCholFactor(l, n, band), nil
 }
 
 // FactorCholeskyBanded factors a symmetric positive-definite matrix
@@ -68,7 +70,16 @@ func FactorCholeskyBanded(ab *tensor.Tensor) (*CholeskyFactor, error) {
 	if _, _, err := finishCholesky(l, n, band); err != nil {
 		return nil, err
 	}
-	return &CholeskyFactor{l, n, band}, nil
+	return newCholFactor(l, n, band), nil
+}
+
+func newCholFactor(l *tensor.Tensor, n, band int) *CholeskyFactor {
+	f := &CholeskyFactor{l: l, n: n, band: band}
+	if band == n-1 && n >= 768 {
+		// Copies of a factor share both its storage and the initialization guard.
+		f.mirror = new(sync.Once)
+	}
+	return f
 }
 
 // Solve returns a fresh float64 solution of A X = b using the stored
@@ -80,7 +91,13 @@ func (f *CholeskyFactor) Solve(b *tensor.Tensor) (*tensor.Tensor, error) {
 	if b.Ndim() < 1 || b.Ndim() > 2 || b.Shape()[0] != f.n {
 		return nil, fmt.Errorf("linalg: CholeskyFactor.Solve rhs must be [%d] or [%d,k], got %v", f.n, f.n, b.Shape())
 	}
-	return solveCholFactor(f.l, b, f.n, f.band), nil
+	// Only wide solves need a second layout. Narrow solves can run
+	// concurrently since they touch only the lower triangle.
+	mirrored := f.mirror != nil && b.Ndim() == 2 && b.Shape()[1] >= 24
+	if mirrored {
+		f.mirror.Do(func() { cholTranspose(f.l.Storage().F64(), f.n) })
+	}
+	return solveCholFactor(f.l, b, f.n, f.band, mirrored), nil
 }
 
 // A zero weight times an infinite value produces NaN. Track the first

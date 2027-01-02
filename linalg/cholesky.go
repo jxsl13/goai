@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jxsl13/goai/internal/parallel"
@@ -45,10 +46,10 @@ func cholSolve(a, b *tensor.Tensor, n int, dense bool) (*tensor.Tensor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return solveCholFactor(l, b, n, band), nil
+	return solveCholFactor(l, b, n, band, false), nil
 }
 
-func solveCholFactor(l, b *tensor.Tensor, n, band int) *tensor.Tensor {
+func solveCholFactor(l, b *tensor.Tensor, n, band int, mirrored bool) *tensor.Tensor {
 	cols := 1
 	if b.Ndim() == 2 {
 		cols = b.Shape()[1]
@@ -62,8 +63,12 @@ func solveCholFactor(l, b *tensor.Tensor, n, band int) *tensor.Tensor {
 	lf, step := cholLayout(l, n)
 	// Work along neighboring right-hand sides, keeping the substitutions
 	// in ascending k order for each column.
-	run := func(lo, hi int) {
-		for i := range n {
+	run := func(out []float64, cols, lo, hi int) {
+		first := 0
+		if band == n-1 {
+			first = cholForwardBlock(out, lf, n, cols, lo, hi)
+		}
+		for i := first; i < n; i++ {
 			row := out[i*cols+lo : i*cols+hi]
 			start := max(0, i-band)
 			if start < i {
@@ -76,7 +81,11 @@ func solveCholFactor(l, b *tensor.Tensor, n, band int) *tensor.Tensor {
 		for i := n - 1; i >= 0; i-- {
 			row := out[i*cols+lo : i*cols+hi]
 			if count := min(n-i-1, band); count > 0 {
-				subtractRows(row, out[(i+1)*cols+lo:], lf[(i+1)*step+i:], cols, step, count)
+				if mirrored {
+					subtractRows(row, out[(i+1)*cols+lo:], lf[i*step+i+1:], cols, 1, count)
+				} else {
+					subtractRows(row, out[(i+1)*cols+lo:], lf[(i+1)*step+i:], cols, step, count)
+				}
 			}
 			for j := range row {
 				row[j] /= lf[i*step+i]
@@ -107,10 +116,31 @@ func solveCholFactor(l, b *tensor.Tensor, n, band int) *tensor.Tensor {
 			}
 			out[i] = s / lf[i*step+i]
 		}
+	} else if cholPanelNative && band == n-1 && cols >= 32 && cols%8 == 0 && n >= 384 && min(runtime.GOMAXPROCS(0), parallel.Workers()) > 1 {
+		// Keep each worker's stripe contiguous across both substitutions.
+		// Copy back only after completing all rows of the stripe.
+		parallel.Rows(cols/8, func(lo, hi int) {
+			buf := cholRHSBuffer(n)
+			defer releaseCholRHS(buf)
+			tile := (*buf)[:n*8]
+			for j := lo * 8; j < hi*8; j += 8 {
+				for i := range n {
+					copy(tile[i*8:][:8], out[i*cols+j:][:8])
+				}
+				run(tile, 8, 0, 8)
+				for i := range n {
+					copy(out[i*cols+j:][:8], tile[i*8:][:8])
+				}
+			}
+		})
 	} else if cols >= 16 && n*band*cols >= 1<<17 {
-		parallel.Rows((cols+15)/16, func(lo, hi int) { run(lo*16, min(cols, hi*16)) })
+		tile := 16
+		if band == n-1 && n >= 192 && cols <= 64 && cols%8 == 0 {
+			tile = 8
+		}
+		parallel.Rows((cols+tile-1)/tile, func(lo, hi int) { run(out, cols, lo*tile, min(cols, hi*tile)) })
 	} else {
-		run(0, cols)
+		run(out, cols, 0, cols)
 	}
 	// An infinite intermediate can give NaNs even where the multiplier
 	// is zero. Replay the dense arithmetic to retain that propagation.
@@ -740,4 +770,48 @@ func cholForward4(out, l []float64, n int) int {
 		y[0], y[1], y[2], y[3] = a, b, c, d
 	}
 	return i
+}
+
+// Fill only the strict upper triangle, keeping diagonal and lower
+// entries available to readers throughout. Pair short and long strips.
+func cholTranspose(l []float64, n int) {
+	const tile = 32
+	strips := (n + tile - 1) / tile
+	parallel.Rows(strips, func(lo, hi int) {
+		for part := lo; part < hi; part++ {
+			strip := part / 2
+			if part%2 != 0 {
+				strip = strips - 1 - strip
+			}
+			i := strip * tile
+			end := min(i+tile, n)
+			for j := 0; j < i; j += tile {
+				cholTransposeTile(l[j*n+i:], l[i*n+j:], n, end-i, tile)
+			}
+			for row := i; row < end; row++ {
+				for col := i; col < row; col++ {
+					l[col*n+row] = l[row*n+col]
+				}
+			}
+		}
+	})
+}
+
+var cholRHSPool sync.Pool
+
+func cholRHSBuffer(n int) *[]float64 {
+	p, _ := cholRHSPool.Get().(*[]float64)
+	if p == nil {
+		p = new([]float64)
+	}
+	if cap(*p) < n*8 {
+		*p = make([]float64, n*8)
+	}
+	return p
+}
+
+func releaseCholRHS(p *[]float64) {
+	if cap(*p) <= 8*4096 {
+		cholRHSPool.Put(p)
+	}
 }

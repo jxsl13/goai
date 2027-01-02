@@ -56,3 +56,20 @@ func cholMirror(dst, lower, upper *float64, pitch, stride, count int) uint64
 func copyMirror(dst, src []float64, pitch, stride, i, j int) bool {
 	return cholMirror(&dst[i*pitch+j], &src[i*stride+j], &src[j*stride+i], pitch, stride, cholTile) == 0
 }
+
+//go:noescape
+func cholForward8(out, factor *float64, n, cols int)
+
+func cholForwardBlock(out, factor []float64, n, cols, lo, hi int) int {
+	if n < 64 || (hi-lo)%8 != 0 {
+		return 0
+	}
+	for j := lo; j < hi; j += 8 {
+		cholForward8(&out[j], &factor[0], n, cols)
+	}
+	return n &^ 3
+}
+
+func cholTransposeTile(dst, src []float64, n, rows, cols int) {
+	luTranspose(dst, src, n, rows, cols)
+}
