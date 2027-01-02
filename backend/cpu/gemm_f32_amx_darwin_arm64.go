@@ -19,6 +19,9 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
 	// Wide vocabulary projections also benefit from a single padded row tile.
 	short := m >= 8 && m < rowTile && n >= 128 && k >= 128 && k*n >= 1<<20
+	if n == rowTile && m >= 64 && m <= 128 && m%columnTile == 0 && k >= 128 && k <= 512 && bf16amx.Available() {
+		return narrowAdapterAMX(a, b, out, m, k, n)
+	}
 	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 2 {
 		return false
 	}
@@ -208,4 +211,23 @@ func runVocabularyRows(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
 		}
 	})
 	return !invalid.Load()
+}
+
+// Compute (AB)ᵀ = BᵀAᵀ to fill one 16-row AMX panel for rank-16
+// adapters. Only the small result is transposed. Each dot keeps ascending
+// feature order and NaNs still replay on the original path.
+func narrowAdapterAMX(a, b, out *tensor.Tensor, m, k, n int) bool {
+	lda, ta, oka := hostmatmul.BLASLayout(a)
+	ldb, tb, okb := hostmatmul.BLASLayout(b)
+	if !oka || !okb {
+		return false
+	}
+	buf := getF32Raw(m * n)
+	defer putF32(buf)
+	projection := amxProjection[float32]{weight: a.Storage().F32()[a.Offset():], stride: lda, featureMajor: ta, out: *buf}
+	if !runWidenedF32AMX(b.Storage().F32()[b.Offset():], ldb, !tb, n, k, m, []amxProjection[float32]{projection}) {
+		return false
+	}
+	strided.TransposeF32(out.Storage().F32(), *buf, n, m, 0, m)
+	return true
 }

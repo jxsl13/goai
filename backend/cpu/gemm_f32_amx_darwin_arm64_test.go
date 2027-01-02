@@ -3,6 +3,7 @@
 package cpu
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"testing"
@@ -238,6 +239,48 @@ func TestLowRankAMX(t *testing.T) {
 		for i, v := range out.Storage().F32() {
 			if math.Float32bits(v) != math.Float32bits(float32(want[i])) {
 				t.Fatalf("%v element %d got %g want %g", tc, i, v, float32(want[i]))
+			}
+		}
+	}
+}
+
+func TestNarrowAdapterAMX(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	for _, size := range [][2]int{{64, 128}, {96, 259}, {128, 512}} {
+		testWidenedMatMulBits(t, matmulWidenedF32AMX, size[0], size[1], 16)
+	}
+}
+
+func BenchmarkNarrowAdapterAMX(b *testing.B) {
+	if !bf16amx.Available() {
+		b.Skip("physical M2 AMX is unavailable")
+	}
+	for _, m := range []int{64, 96, 128} {
+		for _, k := range []int{128, 256, 512} {
+			for _, tr := range []bool{false, true} {
+				a := tensor.Randn(tensor.F32, 7, tensor.Shape{m, k})
+				x := tensor.Randn(tensor.F32, 8, tensor.Shape{k, 16})
+				if tr {
+					x, _ = tensor.Randn(tensor.F32, 8, tensor.Shape{16, k}).Transpose(0, 1)
+				}
+				out := tensor.New(tensor.F32, tensor.Shape{m, 16})
+				for _, mode := range []string{"NEON", "AMX"} {
+					b.Run(fmt.Sprintf("%s/%dx%d-%t", mode, m, k, tr), func(b *testing.B) {
+						kernel := matmulWidenedF32NEON
+						if mode == "AMX" {
+							kernel = matmulWidenedF32AMX
+						}
+						if !kernel(a, x, out, m, k, 16) {
+							b.Fatal("kernel declined")
+						}
+						b.ReportAllocs()
+						for b.Loop() {
+							kernel(a, x, out, m, k, 16)
+						}
+					})
+				}
 			}
 		}
 	}

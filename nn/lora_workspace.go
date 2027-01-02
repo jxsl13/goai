@@ -20,7 +20,7 @@ type LoRAWorkspace struct {
 	wt, at, bt, xat           *tensor.Tensor
 	y, xa, delta, dxa, da, db *tensor.Tensor
 	dx, baseDX, ones          *tensor.Tensor
-	x                         *tensor.Tensor
+	x, xt                     *tensor.Tensor
 	alpha                     float64
 }
 
@@ -96,15 +96,27 @@ func validAdapterInput(x *tensor.Tensor, rows, cols int, gradients ...*tensor.Te
 // the layer matrices unchanged through Backward. A new call discards
 // the previous pending pass. Workspace results cannot serve as x.
 func (w *LoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
-	w.x = nil
-	l := w.layer
-	if l == nil || l.W != w.base || l.A != w.a || l.B != w.b || l.R != w.xa.Shape()[1] ||
-		!validAdapterInput(x, w.y.Shape()[0], w.base.Shape()[0], w.da, w.db, w.dx) || x == l.W || x == l.A || x == l.B {
-		return nil, fmt.Errorf("nn: invalid LoRA workspace input or changed layer")
-	}
-	if err := w.product(w.y, x, l.W); err != nil {
+	if err := w.checkInput(x); err != nil {
 		return nil, err
 	}
+	if err := w.product(w.y, x, w.base); err != nil {
+		return nil, err
+	}
+	return w.forwardAdapter(x, nil, w.y)
+}
+
+func (w *LoRAWorkspace) checkInput(x *tensor.Tensor) error {
+	w.x, w.xt = nil, nil
+	l := w.layer
+	if l == nil || l.W != w.base || l.A != w.a || l.B != w.b || l.R != w.xa.Shape()[1] ||
+		!validAdapterInput(x, w.y.Shape()[0], w.base.Shape()[0], w.da, w.db, w.dx, w.y) || x == l.W || x == l.A || x == l.B {
+		return fmt.Errorf("nn: invalid LoRA workspace input or changed layer")
+	}
+	return nil
+}
+
+func (w *LoRAWorkspace) forwardAdapter(x, xt, base *tensor.Tensor) (*tensor.Tensor, error) {
+	l := w.layer
 	if err := w.product(w.xa, x, l.A); err != nil {
 		return nil, err
 	}
@@ -113,10 +125,11 @@ func (w *LoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
 	}
 	w.alpha = backend.AXPYAttrs{Alpha: l.Alpha / float64(l.R)}.WithDefaults().Alpha
 	y, delta := w.y.Storage().F32(), w.delta.Storage().F32()
+	frozen := base.Storage().F32()
 	for i, v := range delta {
-		y[i] = float32(w.alpha*float64(v) + float64(y[i]))
+		y[i] = float32(w.alpha*float64(v) + float64(frozen[i]))
 	}
-	w.x = x
+	w.x, w.xt = x, xt
 	return w.y, nil
 }
 
@@ -125,8 +138,8 @@ func (w *LoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
 // The cotangent may be the forward result but must not overlap a workspace
 // gradient. The returned gradients are overwritten, never accumulated.
 func (w *LoRAWorkspace) Backward(dy *tensor.Tensor, needInput bool) (da, db, dx *tensor.Tensor, err error) {
-	x := w.x
-	w.x = nil
+	x, xt := w.x, w.xt
+	w.x, w.xt = nil, nil
 	if x == nil || dy != nil && !validAdapterInput(dy, w.y.Shape()[0], w.y.Shape()[1], w.da, w.db, w.dx) {
 		return nil, nil, nil, fmt.Errorf("nn: missing LoRA forward or invalid cotangent")
 	}
@@ -155,7 +168,9 @@ func (w *LoRAWorkspace) Backward(dy *tensor.Tensor, needInput bool) (da, db, dx 
 	if err = w.product(w.dxa, w.delta, w.bt); err != nil {
 		return nil, nil, nil, err
 	}
-	xt, _ := x.Transpose(0, 1)
+	if xt == nil {
+		xt, _ = x.Transpose(0, 1)
+	}
 	if err = w.product(w.da, xt, w.dxa); err != nil {
 		return nil, nil, nil, err
 	}
