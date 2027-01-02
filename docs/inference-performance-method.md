@@ -2511,6 +2511,14 @@ Compare complete output and response time in both cases.
      with a complete tile and guard the residual beyond them.
      [Uneven cold prompts](perf-notes-omlx.md#uneven-cold-prompts-on-m2-pro).
 
+247. Separate the stride of a packed activation from the number
+     of tiles a group consumes. Hold the stride fixed and vary the
+     live tiles per group. Count packs, compare every output bit
+     against independent eight-row projections and check a guard
+     row. Repeat just before and after the slice count changes.
+     One correct first slice can conceal a wrong stride in later
+     slices. [Shared K-quant packs](perf-notes-omlx.md#shared-k-quant-packs).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

@@ -8558,22 +8558,30 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset)) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
-    // Share one compact pack across 64-row slices. Keep at most
-    // 512 x 16384 half values in the 16 MiB scratch buffer.
+    // Keep the compact pack within 512 x 16384 half values (16 MiB).
+    // The stride is rounded to a multiple of eight tiles. Q4_K and Q6_K
+    // divide only the live tiles across the slices, saving matrix work.
     const bool sharedPack = m > 128;
-    if (sharedPack && (m > 512 || qt != 1000 || !wideSum || mixed || k > 16384)) return NO;
-    uint16_t packedTiles = (m + 7) / 8;
+    const uint16_t liveTiles = (m + 7) / 8;
+    uint16_t packedTiles = liveTiles, tiles = liveTiles;
     if (sharedPack) {
-        if (n >= 4096) {
-            // Extra padded matrix work can outweigh the saved packing.
-            if (packedTiles % 8) return NO;
+        if (m > 512 || !wideSum || mixed || k > 16384) return NO;
+        const uint16_t slices = (m + 63) / 64;
+        packedTiles = slices * 8;
+        if (qt == 1000) {
+            if (n >= 4096) {
+                if (liveTiles != packedTiles) return NO;
+            } else if (!gDeviceIsM2Pro || n < 512 || m == 512) {
+                // Preserve FP32 activations for narrow 512-row products.
+                return NO;
+            }
+            tiles = 8;
+        } else if ((qt == 12 || qt == 14) && m <= 256) {
+            tiles = (liveTiles + slices - 1) / slices;
         } else {
-            // Preserve the FP32 activations used by narrow 512-row products.
-            if (!gDeviceIsM2Pro || n < 512 || m == 512) return NO;
-            packedTiles = ((m + 63) / 64) * 8;
+            return NO;
         }
     }
-    const uint16_t tiles = sharedPack ? 8 : packedTiles;
     const bool grouped = mixed != NULL;
     const bool q6 = qt == 14;
     const bool mlx4 = qt == 1000;
@@ -8665,7 +8673,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool single = compact && tiles >= 2;
     const NSUInteger outputsPerGroup = single && !wideMLX4 ? 8 : 16;
     NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
-    NSUInteger slices = packedTiles / sliceTiles;
+    NSUInteger slices = sharedPack ? packedTiles / 8 : packedTiles / sliceTiles;
     if (stripe) {
         groups = ((groups + stripe - 1) / stripe) * stripe * slices;
         slices = 1;
@@ -10305,11 +10313,12 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if ((qtype == 8 || (qtype == 1000 && groupedPrefill)) &&
         encode_quant_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype == 1000)) return 0;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
-    // At 128 rows direct slices can still share one activation pack.
-    // Avoid expanding every weight for a single uncached product.
-    bool direct128 = gDeviceIsM2Pro && allowHalf && cacheWeights == MTLProjectionScratch &&
-                     M == 128 && K >= 2048;
-    if (!ordinaryCache && !direct128 && (qtype == 12 || qtype == 14) &&
+    // One pack feeds up to four slices without expanding uncached
+    // weights. Preserve the existing 128-row path for wider inputs.
+    const bool directTiles = gDeviceIsM2Pro && allowHalf && cacheWeights == MTLProjectionScratch &&
+        K >= 2048 && (qtype == 12 || qtype == 14) &&
+        (M == 128 || (M > 128 && M <= 256 && K <= 16384 && N % 8 == 0));
+    if (!ordinaryCache && !directTiles && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
             cacheWeights == MTLProjectionBatchCache, allowHalf)) return 0;
     if (qtype == 0 || qtype == 1 || qtype == 30) {
@@ -10451,7 +10460,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         // batches grow or shrink across the eight-row tile boundary.
         const bool wideSum = gDeviceIsM2Pro;
         // Pack once when all row slices fit the same projection grid.
-        if (wideSum && M > 32 && (M <= 128 || qtype == 1000) &&
+        if (wideSum && M > 32 && (M <= 128 || directTiles || qtype == 1000) &&
             encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, M)) return 0;
         // A partial final slice need not fragment the preceding full
         // slices. Pack the aligned prefix once, then its remainder.
