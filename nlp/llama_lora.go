@@ -158,3 +158,35 @@ func llamaResponseRows(labels *tensor.Tensor, ignore int) (*tensor.Tensor, *tens
 	}
 	return targets, selected
 }
+
+// Merge into the fresh [out,in] conversion buffer before rotary
+// permutation or quantization. The original weights remain frozen.
+func (b *LlamaBlock) exportAttention(w *tensor.Tensor, key string) *tensor.Tensor {
+	merged := transpose2D(w)
+	adapter := b.LoRA[key]
+	if adapter == nil {
+		return merged
+	}
+	in, out := w.Shape()[0], w.Shape()[1]
+	rank := adapter.R
+	a := transpose2D(adapter.A).Storage().F64()
+	factors := transpose2D(adapter.B).Storage().F64()
+	scale := backend.AXPYAttrs{Alpha: adapter.Alpha / float64(rank)}.WithDefaults().Alpha
+	dst := merged.Storage().F64()
+	parallelChunks(out, in*out, func(lo, hi int) {
+		row := make([]float64, in)
+		for j := lo; j < hi; j++ {
+			clear(row)
+			for r, v := range factors[j*rank:][:rank] {
+				for i, x := range a[r*in:][:in] {
+					row[i] += x * v
+				}
+			}
+			weight := dst[j*in:][:in]
+			for i, x := range row {
+				weight[i] += scale * x
+			}
+		}
+	})
+	return merged
+}

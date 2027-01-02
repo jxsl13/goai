@@ -10,6 +10,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
 	_ "github.com/jxsl13/goai/backend/ref"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -279,6 +280,66 @@ func BenchmarkLlamaLoRA(b *testing.B) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestLlamaLoRAConversion(t *testing.T) {
+	cfg := nlp.LlamaConfig{Vocab: 64, Ctx: 8, Dim: 32, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 64, Eps: 1e-5}
+	m, _ := nlp.NewLlama(cfg, 13)
+	control, _ := nlp.NewLlama(cfg, 13)
+	ps, err := nlp.ApplyLoRALlama(m, 1, 4, 6, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range ps {
+		for j := range p.Numel() {
+			p.Storage().F64()[j] = float64((j+3*i)%11-5) / 16
+		}
+	}
+	block := control.Blocks[1]
+	for n, w := range []*tensor.Tensor{block.Wq, block.Wk, block.Wv, block.Wo} {
+		for i := range w.Shape()[0] {
+			for j := range w.Shape()[1] {
+				var delta float64
+				for r := range 4 {
+					delta += ps[2*n].AtF64(i, r) * ps[2*n+1].AtF64(r, j)
+				}
+				w.SetF64(w.AtF64(i, j)+1.5*delta, i, j)
+			}
+		}
+	}
+	meta, ts := nlp.LlamaToGGUF(m)
+	loaded, err := nlp.LlamaFromGGUF(meta, ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := control.Params()
+	for i, p := range loaded.Params() {
+		if !slices.Equal(p.Storage().F64(), expected[i].Storage().F64()) {
+			t.Fatalf("GGUF parameter %d", i)
+		}
+	}
+	q, err := nlp.QuantizeLlama(m, gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := nlp.QuantizeLlama(control, gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := q.Blocks[1], ref.Blocks[1]
+	for i, pair := range [][2]*nn.QuantLinear{{a.Wq, b.Wq}, {a.Wk, b.Wk}, {a.Wv, b.Wv}, {a.Wo, b.Wo}} {
+		if !slices.Equal(pair[0].Weight, pair[1].Weight) {
+			t.Fatalf("quantized projection %d", i)
+		}
+	}
+	m.Blocks[1].LoRA = nil
+	original, _ := nlp.NewLlama(cfg, 13)
+	unmodified := original.Params()
+	for i, p := range m.Params() {
+		if !slices.Equal(p.Storage().F64(), unmodified[i].Storage().F64()) {
+			t.Fatalf("conversion mutated base %d", i)
 		}
 	}
 }

@@ -60,10 +60,11 @@ type QuantBlock struct {
 // this is where quantization pays off. RMSNorm gains and the token embedding are kept in f32
 // (they are tiny and precision-sensitive). Each projection's inner dimension must be a multiple
 // of qt's block size (32 for Q8_0/Q4_0, 256 for the k-quants).
+// Attached attention adapters are merged before quantization.
 func QuantizeLlama(m *Llama, qt gguf.QuantType) (*QuantLlama, error) {
 	mkQ := func(w *tensor.Tensor) (*nn.QuantLinear, error) {
-		in, out := w.Shape()[0], w.Shape()[1] // GoAI [in, out]
-		bytes, err := gguf.Quantize(transpose2D(w), qt)
+		out, in := w.Shape()[0], w.Shape()[1] // GGUF [out, in]
+		bytes, err := gguf.Quantize(w, qt)
 		if err != nil {
 			return nil, err
 		}
@@ -81,34 +82,34 @@ func QuantizeLlama(m *Llama, qt gguf.QuantType) (*QuantLlama, error) {
 			qb.KNorm = f32RMSNorm(b.KNorm)
 		}
 		var err error
-		if qb.Wq, err = mkQ(b.Wq); err != nil {
+		if qb.Wq, err = mkQ(b.exportAttention(b.Wq, "q")); err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama Wq: %w", err)
 		}
-		if qb.Wk, err = mkQ(b.Wk); err != nil {
+		if qb.Wk, err = mkQ(b.exportAttention(b.Wk, "k")); err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama Wk: %w", err)
 		}
-		if qb.Wv, err = mkQ(b.Wv); err != nil {
+		if qb.Wv, err = mkQ(b.exportAttention(b.Wv, "v")); err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama Wv: %w", err)
 		}
-		if qb.Wo, err = mkQ(b.Wo); err != nil {
+		if qb.Wo, err = mkQ(b.exportAttention(b.Wo, "o")); err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama Wo: %w", err)
 		}
-		gate, err := mkQ(b.FFN.Wgate)
+		gate, err := mkQ(transpose2D(b.FFN.Wgate))
 		if err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama ffn_gate: %w", err)
 		}
-		up, err := mkQ(b.FFN.Wup)
+		up, err := mkQ(transpose2D(b.FFN.Wup))
 		if err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama ffn_up: %w", err)
 		}
-		down, err := mkQ(b.FFN.Wdown)
+		down, err := mkQ(transpose2D(b.FFN.Wdown))
 		if err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeLlama ffn_down: %w", err)
 		}
 		qb.FFN = &nn.QuantSwiGLU{Gate: gate, Up: up, Down: down}
 		q.Blocks = append(q.Blocks, qb)
 	}
-	out, err := mkQ(m.Out)
+	out, err := mkQ(transpose2D(m.Out))
 	if err != nil {
 		return nil, fmt.Errorf("nlp: QuantizeLlama output: %w", err)
 	}
