@@ -2555,6 +2555,14 @@ Compare complete output and response time in both cases.
      distribution as well as the top two logits.
      [Gemma prompt splits](perf-notes-quant-prefill.md#gemma-prompt-splits).
 
+252. Cross tile parity with the number of output groups before
+     widening a shared pack. Measure narrow key/value projections
+     and feed-forward down projections separately. Count activation
+     packs and test all live rows against independent tiles. Rotate
+     resident matrices to expose weight traffic, then verify the
+     gain in a complete decoder with repeated score comparisons.
+     [Two-slice projections](perf-notes-quant-prefill.md#two-slice-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

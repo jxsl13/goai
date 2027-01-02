@@ -344,43 +344,65 @@ func BenchmarkMappedProjectionTails(b *testing.B) {
 				// Keep the same total weight count with the wider 9B gate.
 				k, n, count = 4096, 12288, 5
 			}
-			weights, _ := coldProjectionWeights(b, format, k, n, count)
-			input := make([]float32, 59*k)
-			for i := range input {
-				input[i] = float32(i*37%509-254) / 1024
-			}
-			x := profileBuffer(b, input)
-			y := profileBuffer(b, make([]float32, 59*n))
-			for _, rows := range []int{
+			benchmarkMappedProjection(b, format, k, n, count, []int{
 				8, 9, 10, 11, 12, 13, 16, 17, 18, 19,
 				24, 25, 26, 27, 32, 33, 34, 35, 40, 41, 42, 43,
 				48, 49, 50, 51, 56, 57, 58, 59,
-			} {
-				b.Run(fmt.Sprint(rows), func(b *testing.B) {
-					run := func() {
-						r, err := (metal.Backend{}).NewDecodeRecorder()
-						if err != nil {
-							b.Fatal(err)
-						}
-						r.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
-						for _, w := range weights {
-							if err = r.QMatMulResident(x, w, y, rows); err != nil {
-								break
-							}
-						}
-						if err == nil {
-							err = r.Finish()
-						}
-						r.Free()
-						if err != nil {
-							b.Fatal(err)
-						}
+			})
+		})
+	}
+}
+
+// BenchmarkMappedProjectionSlices crosses both pack parity and the
+// output widths where more independent groups can beat weight reuse.
+func BenchmarkMappedProjectionSlices(b *testing.B) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		b.Skip("requires M2 Pro")
+	}
+	for _, format := range []coldProjectionFormat{{"Q4_K", gguf.Q4_K, nil}, {"Q6_K", gguf.Q6_K, nil}} {
+		for _, shape := range [][2]int{{2048, 512}, {2048, 1024}, {6144, 2048}, {9728, 2560}, {8192, 3072}, {2048, 6144}} {
+			k, n := shape[0], shape[1]
+			b.Run(fmt.Sprintf("%s/K%d_N%d", format.name, k, n), func(b *testing.B) {
+				count := max(4, (64<<20)/(k*n))
+				benchmarkMappedProjection(b, format, k, n, count, []int{64, 65, 72, 80, 81, 96, 112, 128})
+			})
+		}
+	}
+}
+
+func benchmarkMappedProjection(b *testing.B, format coldProjectionFormat, k, n, count int, lengths []int) {
+	weights, _ := coldProjectionWeights(b, format, k, n, count)
+	rows := slices.Max(lengths)
+	input := make([]float32, rows*k)
+	for i := range input {
+		input[i] = float32(i*37%509-254) / 1024
+	}
+	x := profileBuffer(b, input)
+	y := profileBuffer(b, make([]float32, rows*n))
+	for _, rows := range lengths {
+		b.Run(fmt.Sprint(rows), func(b *testing.B) {
+			run := func() {
+				r, err := (metal.Backend{}).NewDecodeRecorder()
+				if err != nil {
+					b.Fatal(err)
+				}
+				r.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+				for _, w := range weights {
+					if err = r.QMatMulResident(x, w, y, rows); err != nil {
+						break
 					}
-					run() // Compile this width's Metal pipeline before timing.
-					for b.Loop() {
-						run()
-					}
-				})
+				}
+				if err == nil {
+					err = r.Finish()
+				}
+				r.Free()
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			run() // Compile this width's Metal pipeline before timing.
+			for b.Loop() {
+				run()
 			}
 		})
 	}
@@ -396,7 +418,7 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 	requireMetalProfile(t)
 	// Exercise both output grids in one process. Their pipeline keys
 	// must distinguish compact slices from 16-row slices for the same input.
-	for _, n := range []int{1031, 4097, 1024, 4096} {
+	for _, n := range []int{1031, 3073, 4097, 1024, 2048, 4096} {
 		t.Run(fmt.Sprintf("outputs=%d", n), func(t *testing.T) {
 			checkMappedPrefillPack(t, n)
 		})
@@ -479,7 +501,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				wantPacks := 1
 				// Aligned products above 128 share a padded pack.
 				// Ragged products still split into separate packs.
-				if !aligned && m > 128 || m > 64 && m <= 128 && (m+7)/8%2 != 0 {
+				if !aligned && m > 128 || n >= 4096 && m > 64 && m <= 128 && (m+7)/8%2 != 0 {
 					limit := 32
 					if n >= 4096 || m <= 128 {
 						limit = 64
@@ -543,7 +565,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				// These widths also qualify for row-major expansion.
 				// Check both output grids at the direct crossover.
 				for _, rows := range []int{
-					25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 128,
+					25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 64, 65, 72, 73, 80, 81, 96, 97, 112, 113, 127, 128,
 					129, 144, 145, 168, 169, 192, 193, 224, 225, 255, 256,
 					257, 280, 281, 320, 321, 336, 337, 384, 385, 392, 393, 448,
 					449, 457, 465, 473, 481, 489, 497, 511,

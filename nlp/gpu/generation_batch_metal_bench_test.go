@@ -139,6 +139,12 @@ func BenchmarkMetalMatchedPrefillGrid(b *testing.B) {
 	benchmarkMetalMatchedPrefill(b, 1280, lengths)
 }
 
+// BenchmarkMetalMatchedPrefillSlices crosses odd and even tile counts
+// on two-slice projections. The 64-token case is a dispatch control.
+func BenchmarkMetalMatchedPrefillSlices(b *testing.B) {
+	benchmarkMetalMatchedPrefill(b, 1280, []int{64, 65, 72, 80, 81, 88, 96, 97, 104, 112, 113, 120, 128})
+}
+
 func benchmarkMetalMatchedPrefill(b *testing.B, capacity int, lengths []int) {
 	b.Helper()
 	path := os.Getenv("GOAI_BENCH_PREFILL_GGUF")
