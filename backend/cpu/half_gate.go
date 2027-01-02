@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/half"
@@ -44,7 +45,9 @@ func (k halfGate) run(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs
 		return nil, err
 	}
 	out := tensor.NewOn(ctx.Device(), x.Dtype(), x.Shape())
-	k.write(out, x, g)
+	if err := k.write(out, x, g); err != nil {
+		return nil, err
+	}
 	return []*tensor.Tensor{out}, nil
 }
 
@@ -64,8 +67,7 @@ func (k halfGate) into(ctx *backend.Context, in, outputs []*tensor.Tensor, _ bac
 	if g != nil && g.Dtype() == x.Dtype() {
 		g = binarySource(out, g)
 	}
-	k.write(out, x, g)
-	return nil
+	return k.write(out, x, g)
 }
 
 func gateValue(dt tensor.Dtype, w uint16) float64 {
@@ -96,7 +98,8 @@ func (k halfGate) scalar(x, g float64) float64 {
 	}
 }
 
-func (k halfGate) scalarWrite(out, x, g *tensor.Tensor) {
+func (k halfGate) scalarWrite(out, x, g *tensor.Tensor) bool {
+	var replay atomic.Bool
 	dt := x.Dtype()
 	src, dst := halfInput(x), out.Storage().U16()[:x.Numel()]
 	var grad []uint16
@@ -111,9 +114,14 @@ func (k halfGate) scalarWrite(out, x, g *tensor.Tensor) {
 			} else if g != nil {
 				v = g.AtF64(tensor.Unravel(i, g.Shape())...)
 			}
-			dst[i] = gateWord(dt, k.scalar(gateValue(dt, src[i]), v))
+			value := gateValue(dt, src[i])
+			if math.IsNaN(v) && !(math.Abs(value) <= math.MaxFloat64) {
+				replay.Store(true)
+			}
+			dst[i] = gateWord(dt, k.scalar(value, v))
 		}
 	})
+	return replay.Load()
 }
 
 // Every input encoding is a direct index, including subnormals, signed
@@ -169,11 +177,30 @@ func makeGateTables(dt tensor.Dtype) gateTables {
 var f16Gates = makeGateTables(tensor.F16)
 var bf16Gates = makeGateTables(tensor.BF16)
 
-func (k halfGate) write(out, x, g *tensor.Tensor) {
+// Two NaNs can have opposite signs or different payloads. Compilers
+// may choose different operand registers between scalar, table and
+// race builds. Replay these rare cases with the actual reference kernel.
+func (k halfGate) write(out, x, g *tensor.Tensor) error {
+	if !k.compute(out, x, g) {
+		return nil
+	}
+	ref := backend.Reference()
+	if ref == nil {
+		k.scalarWrite(out, x, g)
+		return nil
+	}
+	values, err := backend.Execute(backend.NewContext().WithBackend(ref), k.op, []*tensor.Tensor{x, g}, nil)
+	if err != nil {
+		return err
+	}
+	copy(out.Storage().U16()[:out.Numel()], values[0].Storage().U16())
+	return nil
+}
+
+func (k halfGate) compute(out, x, g *tensor.Tensor) bool {
 	dt := x.Dtype()
 	if x.Numel() < 512 || g != nil && g.Dtype() != dt {
-		k.scalarWrite(out, x, g)
-		return
+		return k.scalarWrite(out, x, g)
 	}
 	tables := &f16Gates
 	if dt == tensor.BF16 {
@@ -191,7 +218,7 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 				dst[i] = table[src[i]]
 			}
 		})
-		return
+		return false
 	}
 	grad := halfInput(g)
 	var silu *[halfCodes]siluFactors
@@ -201,6 +228,7 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 	} else {
 		gelu = tables.geluGrad()
 	}
+	var replay atomic.Bool
 	parallelWork(len(src), 2, func(lo, hi int) {
 		var buf [1024]float32
 		for i := lo; i < hi; i += len(buf) {
@@ -216,18 +244,19 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 				// Match (g * sigmoid) * correction, with no intermediate narrowing.
 				for j, w := range words {
 					f := silu[w]
-					v[j] = float32(float64(v[j]) * f.sigmoid * f.correction)
+					upstream := float64(v[j])
+					if math.IsNaN(upstream) && math.IsNaN(f.correction) {
+						replay.Store(true)
+					}
+					v[j] = float32(upstream * f.sigmoid * f.correction)
 				}
 			} else {
 				for j, w := range words {
 					factor, upstream := gelu[w], float64(v[j])
-					// When both factors are NaNs, operand placement can select
-					// a different sign or payload. Replay the scalar expression.
-					if math.IsNaN(factor) && math.IsNaN(upstream) {
-						v[j] = float32(geluGradF64(gateValue(dt, w), upstream))
-					} else {
-						v[j] = float32(upstream * factor)
+					if math.IsNaN(upstream) && math.IsNaN(factor) {
+						replay.Store(true)
 					}
+					v[j] = float32(upstream * factor)
 				}
 			}
 			if dt == tensor.F16 {
@@ -237,4 +266,5 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 			}
 		}
 	})
+	return replay.Load()
 }

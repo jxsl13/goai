@@ -45,6 +45,10 @@ func TestHalfGateCodes(t *testing.T) {
 				}
 				inputs := []*tensor.Tensor{x}
 				if op == backend.OpSiLUBackward || op == backend.OpGELUBackward {
+					// Exercise every table entry with finite gradients as well
+					// as the permutation containing opposite-sign NaN pairs.
+					finite := tensor.Full(dt, x.Shape(), .75)
+					checkHalfGateWords(t, op, run(t, cpu, op, x, finite), run(t, ref, op, x, finite))
 					inputs = append(inputs, g)
 				}
 				want := run(t, ref, op, inputs...)
