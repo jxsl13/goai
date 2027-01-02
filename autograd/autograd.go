@@ -242,6 +242,24 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 				}
 				return t.accumulate(a, bcastReduce(gout, a.Shape()))
 			}
+		case backend.OpMul:
+			// A constant dropout mask or frozen scale needs no product
+			// or broadcast reduction. A requested ancestor still does.
+			a, b := n.inputs[0], n.inputs[1]
+			needA, needB := firstUse[a].needed, firstUse[b].needed
+			if !needA && !needB {
+				return nil
+			}
+			if needA != needB {
+				if needB {
+					a, b = b, a
+				}
+				g, err := exec1(t.exec, backend.OpMul, gout, b)
+				if err != nil {
+					return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
+				}
+				return t.accumulate(a, bcastReduce(g, a.Shape()))
+			}
 		case backend.OpMatMul:
 			needA := firstUse[n.inputs[0]].needed
 			needB := firstUse[n.inputs[1]].needed

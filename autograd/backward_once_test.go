@@ -258,3 +258,75 @@ func TestBackwardOnceFrozenPrefix(t *testing.T) {
 		})
 	}
 }
+
+type countingProduct struct {
+	backend.Backend
+	calls int
+}
+
+func (b *countingProduct) Name() backend.Name { return "countingProduct" }
+func (b *countingProduct) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) {
+	k, ok := b.Backend.Kernel(op, dt)
+	if !ok || op != backend.OpMul {
+		return k, ok
+	}
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		b.calls++
+		return k(ctx, in, attrs)
+	}, true
+}
+
+func TestBackwardOnceProducts(t *testing.T) {
+	a := tensor.FromFloat64(tensor.Shape{2, 2}, []float64{1, 2, 3, 4})
+	b := tensor.FromFloat64(tensor.Shape{2}, []float64{5, 7})
+	for _, tc := range []struct {
+		name   string
+		inputs []*tensor.Tensor
+		calls  int
+	}{
+		{"activation", []*tensor.Tensor{a}, 1}, {"scale", []*tensor.Tensor{b}, 1},
+		{"both", []*tensor.Tensor{a, b}, 2}, {"neither", nil, 0},
+		{"hook", []*tensor.Tensor{a}, 2}, {"anomaly", []*tensor.Tensor{a}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counter := &countingProduct{Backend: backend.Default()}
+			var opts []autograd.TapeOption
+			if tc.name == "anomaly" {
+				opts = append(opts, autograd.WithAnomalyDetection())
+			}
+			tape := autograd.NewTapeOn(counter, opts...)
+			fired := false
+			if tc.name == "hook" {
+				tape.RegisterGradHook(b, func(g *tensor.Tensor) *tensor.Tensor { fired = true; return g })
+			}
+			y := mustExec(t, tape.Context(), backend.OpMul, a, b)
+			counter.calls = 0
+			seed := tensor.FromFloat64(a.Shape(), []float64{1, -2, 3, -4})
+			if err := tape.BackwardOnceGrad(y, seed, tc.inputs); err != nil {
+				t.Fatal(err)
+			}
+			if counter.calls != tc.calls || fired != (tc.name == "hook") {
+				t.Fatalf("calls=%d hook=%v", counter.calls, fired)
+			}
+			for _, p := range tc.inputs {
+				want := []float64{5, -14, 15, -28}
+				if p == b {
+					want = []float64{10, -20}
+				}
+				if !slices.Equal(tape.Grad(p).Storage().F64(), want) {
+					t.Fatalf("wrong gradient for %v", p.Shape())
+				}
+			}
+		})
+	}
+	// A shared producer still receives both contributions.
+	tape := autograd.NewTape()
+	y := mustExec(t, tape.Context(), backend.OpMul, a, b)
+	z := mustExec(t, tape.Context(), backend.OpMul, y, y)
+	if err := tape.BackwardOnce(z, []*tensor.Tensor{b}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tape.Grad(b).Storage().F64(), []float64{100, 280}) {
+		t.Fatal("lost shared ancestor contribution")
+	}
+}
