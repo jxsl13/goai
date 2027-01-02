@@ -836,3 +836,91 @@ against llama.cpp rose from 0.15354 to 0.154139, above the 0.10
 comparison threshold. Against the CPU it was 0.007858. The
 revised model matched 27 of 28 llama.cpp top IDs and 9 of 10
 CPU checks. Investigate the four-token discrepancy separately.
+
+## Gemma projection grids
+
+On M2 Pro, the 1152 inputs of Gemma 3 1B IT divide into 36
+independent Q5_0 blocks. A projection kernel that traverses
+eight blocks at a time cannot cover this width. Process pairs of
+32-input blocks instead. For wide Q5_0 and Q5_1 projections
+with widths divisible by 64 but not 256, pack the activations once
+and retain the half result rounding of the previous MPS path.
+Between 65 and 128 rows, pad an odd number of eight-row tiles
+to an even count for the two groups. Above 512 rows, limit the
+input width to 8192 to keep packed storage within 16 MiB.
+
+For FP32 Q5 batches from 128 rows, let groups share weights
+across four token tiles even on narrow outputs. For narrow
+FP32 Q8_0 products, schedule 16 tokens over eight adjacent
+channels per threadgroup. Each thread still computes its
+scalar dot product in the original order.
+
+### Separate dispatch from arithmetic
+
+Capture the recorder configured by the model, including its
+precision policy. At 512 tokens, the first direct Q5 trial
+spent 25.3 ms in Q8_0 across layers. The recorder omitted
+26 MPS products, so use synchronized full-model measurements
+to compare alternatives. A Q8 matrix implementation retained
+the top token but failed the mixed-length window check at
+position 32 with cosine 0.9999864 against a 0.99999 minimum.
+The new Q8 layout alone preserved all 75 score vectors from
+the Q5-only trial byte for byte. The combined build passed
+the CPU, contiguous and paged window checks.
+
+Check Q8 outputs against the flat grid using one extra output
+channel to force the fallback. For Q5, activate one input
+position per row, vary the position, compare every channel
+with independently decoded and rounded weights and guard
+the suffix. Include odd block-pair counts, incomplete output
+groups and 1024 rows.
+
+### Matched runs
+
+Follow the [Gemma FP32 protocol](#reproduce-the-matched-comparison)
+using parent `2593ad962`, Go 1.27.5 cgo SIMD and
+[llama.cpp b13909](https://github.com/ggml-org/llama.cpp/releases/tag/b13909).
+Use the same Gemma 3 1B IT Q4_K_M file, 1280 positions,
+identical token IDs, final scores only, and the same host copy
+boundary. Run parent, candidate, llama.cpp and the reverse
+order. Average four timed calls per engine and length after
+one warm-up per process. Copy the benchmark to the parent
+for the control.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/metal -run '^Test(LegacyQ5BandPairs|NarrowQ8FloatGrid)$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^TestGemma3Metal(RealGGUF|BatchWindow)$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkMetalMatchedPrefillBands$' -benchtime=2x
+```
+
+| Tokens | Parent ms | Revised ms | Speedup | llama.cpp ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 27.50 | 27.60 | 0.996× | 21.19 |
+| 33 | 39.12 | 31.90 | 1.226× | 30.71 |
+| 48 | 36.40 | 31.03 | 1.173× | 30.65 |
+| 65 | 55.96 | 44.22 | 1.265× | 40.98 |
+| 80 | 59.13 | 44.79 | 1.320× | 40.86 |
+| 128 | 62.48 | 56.01 | 1.115× | 51.40 |
+| 129 | 79.37 | 62.90 | 1.262× | 60.89 |
+| 255 | 110.56 | 95.87 | 1.153× | 96.56 |
+| 256 | 108.88 | 94.83 | 1.148× | 94.69 |
+| 512 | 223.61 | 195.08 | 1.146× | 183.03 |
+| 1024 | 430.34 | 377.73 | 1.139× | 367.89 |
+
+All 24 tested lengths from 33 to 1024 improved over the parent.
+Median speedup was 1.151×. The 32-token control was 0.4% slower.
+Across the 24 lengths, median latency was about 5% above llama.cpp
+by paired ratio. The small lead at 255 tokens was under 1%.
+
+The 25 final rows and 50 fixed continuation rows kept the
+parent top ID, with minimum cosine 0.9999739 and maximum
+softmax total variation 0.020053. All 25 prompt top IDs
+agreed with llama.cpp. Check unseen text separately. Use the
+first 8192 bytes of the parent README, `docs/benchmarking.md`
+and `nlp/gpu/decoder.go`, tokenized by llama.cpp with
+`--no-bos --no-parse-special`. Test prefixes of 48, 65, 129,
+255 and 512 tokens plus two fixed continuations in GoAI.
+All 45 GoAI top IDs matched the parent. All 15 prompt top IDs
+matched llama.cpp. These results do not cover the previously
+reported four-token discrepancy.

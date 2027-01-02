@@ -2537,6 +2537,15 @@ Compare complete output and response time in both cases.
      references and repeat the comparison on fixed continuations.
      [Gemma 3 FP32 projections](perf-notes-quant-prefill.md#gemma-3-fp32-projections).
 
+250. Separate arithmetic changes from thread layout. First profile
+     a decoder with the production precision settings and check which
+     matrix products the profiler omits. Compare alternate reductions
+     with an unchanged dot product scheduled across neighboring rows.
+     Require bitwise parity for layout-only changes. Test the same
+     sequence alone and in a mixed-length batch with both contiguous
+     and paged caches. A matching top token can hide a cache mismatch.
+     [Gemma projection grids](perf-notes-quant-prefill.md#gemma-projection-grids).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

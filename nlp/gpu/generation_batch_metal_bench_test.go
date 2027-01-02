@@ -120,6 +120,15 @@ func BenchmarkMetalMatchedPrefillPrecision(b *testing.B) {
 	})
 }
 
+// BenchmarkMetalMatchedPrefillBands covers the transition to direct Q5
+// products and the narrow Q8 grid with an unchanged 32-token control.
+func BenchmarkMetalMatchedPrefillBands(b *testing.B) {
+	benchmarkMetalMatchedPrefill(b, 1280, []int{
+		32, 33, 40, 48, 56, 64, 65, 80, 96, 112, 128, 129, 160, 192, 224,
+		255, 256, 257, 320, 384, 448, 511, 512, 768, 1024,
+	})
+}
+
 func benchmarkMetalMatchedPrefill(b *testing.B, capacity int, lengths []int) {
 	b.Helper()
 	path := os.Getenv("GOAI_BENCH_PREFILL_GGUF")

@@ -274,3 +274,80 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 		})
 	}
 }
+
+// One extra output forces the flat Q8 grid without changing any input,
+// weight or reduction in the shared columns.
+func TestNarrowQ8FloatGrid(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	const k, n = 1152, 264
+	rng := rand.New(rand.NewPCG(2363, 8))
+	raw := make([]byte, (n+1)*(k/32)*34)
+	for i := range raw {
+		raw[i] = byte(rng.Uint32())
+	}
+	for i := 0; i < len(raw); i += 34 {
+		binary.LittleEndian.PutUint16(raw[i:], 0x2000+uint16(rng.IntN(1024)))
+	}
+	input := make([]float32, 1025*k)
+	for i := range input {
+		input[i] = rng.Float32() - 0.5
+	}
+	x, err := NewDeviceBufferF32(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Release()
+	for _, rows := range []int{64, 65, 127, 513, 1024, 1025} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			project := func(width int) []float32 {
+				t.Helper()
+				w, err := UploadQWeightQ8_0(raw[:width*(k/32)*34], width, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+				values := make([]float32, rows*width+1)
+				values[rows*width] = -1234567
+				out, err := NewDeviceBufferF32(values)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer out.Release()
+				rec, err := NewProfilingRecorder(8)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				if err := rec.recordResidentProjection(x, w, out, rows, false, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				trace, err := rec.Profile()
+				if err != nil {
+					t.Fatal(err)
+				}
+				narrow := slices.ContainsFunc(trace.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.q8_0.narrow" })
+				if narrow != (width == n && rows > 64 && rows <= 1024) {
+					t.Fatalf("unexpected dispatch at width %d: %v", width, trace.Events)
+				}
+				if err := out.DownloadF32(values); err != nil {
+					t.Fatal(err)
+				}
+				if values[rows*width] != -1234567 {
+					t.Fatal("overwrote output guard")
+				}
+				return values
+			}
+			got, want := project(n), project(n+1)
+			for i := range rows {
+				if !slices.Equal(got[i*n:][:n], want[i*(n+1):][:n]) {
+					t.Fatalf("row %d differs from flat grid", i)
+				}
+			}
+		})
+	}
+}

@@ -578,3 +578,104 @@ func TestMLX4TailSchedule(t *testing.T) {
 		}
 	}
 }
+
+// A Q5 row can end halfway through a 256-input superblock. Use a single
+// nonzero activation per row to check every output and both half roundings.
+func TestLegacyQ5BandPairs(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	for _, tc := range []struct {
+		qt    gguf.QuantType
+		k, n  int
+		label string
+	}{
+		{gguf.Q5_0, 1152, 4096, "qmatmul.short.q5_0"},
+		{gguf.Q5_1, 576, 4097, "qmatmul.short.q5_1"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			k, n := tc.k, tc.n
+			rng := rand.New(rand.NewPCG(2363, uint64(tc.qt)))
+			values := make([]float32, k*n)
+			for i := range values {
+				values[i] = rng.Float32() - 0.5
+			}
+			raw, err := gguf.Quantize(tensor.WrapFloat32(tensor.Shape{n, k}, values), tc.qt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matrix, err := gguf.Dequantize(raw, tc.qt, n*k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tensor.RoundToHalfF32(values, matrix.Storage().F32(), tensor.F16)
+			w, err := uploadResident(raw, uint32(tc.qt), n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			const maxRows = 1024
+			input := make([]float32, maxRows*k)
+			for i := range maxRows {
+				input[i*k+k-1-i*37%k] = 0.7331
+			}
+			x, err := NewDeviceBufferF32(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer x.Release()
+			tensor.RoundToHalfF32(input, input, tensor.F16)
+			for _, rows := range []int{33, 64, 65, 81, 120, 128, 129, 257, 511, 512, 513, 1024} {
+				t.Run(fmt.Sprint(rows), func(t *testing.T) {
+					const guard = -1234567
+					got := make([]float32, (rows+1)*n)
+					for i := range got {
+						got[i] = guard
+					}
+					out, err := NewDeviceBufferF32(got)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer out.Release()
+					r, err := NewProfilingRecorder(8)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer r.Free()
+					if err = r.QMatMulResident(x, w, out, rows); err != nil {
+						t.Fatal(err)
+					}
+					if err = r.Finish(); err != nil {
+						t.Fatal(err)
+					}
+					trace, err := r.Profile()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.ContainsFunc(trace.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == tc.label }) {
+						t.Fatalf("missing direct projection: %v", trace.Events)
+					}
+					if err = out.DownloadF32(got); err != nil {
+						t.Fatal(err)
+					}
+					want := make([]float32, n)
+					for i := range rows {
+						h := k - 1 - i*37%k
+						for j := range n {
+							want[j] = input[i*k+h] * values[j*k+h]
+						}
+						tensor.RoundToHalfF32(want, want, tensor.F16)
+						if !slices.Equal(got[i*n:(i+1)*n], want) {
+							t.Fatalf("projection differs at row %d input %d", i, h)
+						}
+					}
+					for _, v := range got[rows*n:] {
+						if v != guard {
+							t.Fatal("overwrote output guard")
+						}
+					}
+				})
+			}
+		})
+	}
+}
