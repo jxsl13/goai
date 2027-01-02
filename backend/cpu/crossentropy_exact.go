@@ -48,7 +48,9 @@ func crossEntropyExactCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	}
 	out := tensor.NewOn(ctx.Device(), z.Dtype(), shape)
 	storage, offset, stride := crossEntropyLogitsRows(z)
-	if z.Dtype() == tensor.F64 {
+	if z.Dtype().IsFloat16() {
+		halfCrossEntropyRows(out, storage.U16()[offset:], targets, classes, stride, kept, pa, nil)
+	} else if z.Dtype() == tensor.F64 {
 		crossEntropyExactRows(out.Storage().F64(), storage.F64()[offset:], targets, classes, stride, kept, pa)
 	} else {
 		crossEntropyExactRows(out.Storage().F32(), storage.F32()[offset:], targets, classes, stride, kept, pa)
@@ -176,7 +178,9 @@ func crossEntropyBackwardExactCPU(ctx *backend.Context, in []*tensor.Tensor, att
 		return []*tensor.Tensor{dz}, nil
 	}
 	storage, offset, stride := crossEntropyLogitsRows(z)
-	if z.Dtype() == tensor.F64 {
+	if z.Dtype().IsFloat16() {
+		halfCrossEntropyRows(dz, storage.U16()[offset:], targets, classes, stride, kept, pa, &halfCEGradient{rows: rowGrad, scalar: scalarGrad, divisor: divisor})
+	} else if z.Dtype() == tensor.F64 {
 		dzs := dz.Storage().F64()
 		crossEntropyExactGradRows(dzs, storage.F64()[offset:], dzs, targets, rowGrad, nil, classes, stride, scalarGrad, divisor, pa)
 	} else {

@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/linalg"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -106,6 +107,21 @@ func fillGen(t *tensor.Tensor, gen func() float64) {
 	n := t.Numel()
 	if t.IsContiguous() && t.Offset() == 0 {
 		switch t.Dtype() {
+		case tensor.F16, tensor.BF16:
+			dst := t.Storage().U16()[:n]
+			var block [256]float32
+			for i := 0; i < n; i += len(block) {
+				values := block[:min(n-i, len(block))]
+				for j := range values {
+					values[j] = float32(gen())
+				}
+				if t.Dtype() == tensor.F16 {
+					half.NarrowF16Words(dst[i:], values)
+				} else {
+					half.NarrowBF16Words(dst[i:], values)
+				}
+			}
+			return
 		case tensor.F64:
 			d := t.Storage().F64()
 			for i := range n {
@@ -119,8 +135,6 @@ func fillGen(t *tensor.Tensor, gen func() float64) {
 			}
 			return
 		}
-		// F16/BF16 and any future dtype fall through to the general path, whose
-		// SetF64 carries the correct half-float rounding.
 	}
 	shape := t.Shape()
 	for i := range n {
