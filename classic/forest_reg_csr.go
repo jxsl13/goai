@@ -46,7 +46,7 @@ func (m *RandomForestRegressor) PredictCSR(x CSR) ([]float64, error) {
 		return nil, err
 	}
 	out := make([]float64, len(x.RowPtr)-1)
-	if len(out) == 0 {
+	if len(out) == 0 || m.trees.predictCSRBlocks(x, nil, nil, out) {
 		return out, nil
 	}
 	work := func(lo, hi int) {
