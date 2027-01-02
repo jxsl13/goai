@@ -153,3 +153,39 @@ func TestQuantGenerateStepLimits(t *testing.T) {
 		t.Fatal("accepted overlong prompt")
 	}
 }
+
+func TestQuantMambaPromptTiles(t *testing.T) {
+	q, err := nlp.QuantizeMamba(newQuantTestMamba(), gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	ctx := backend.NewContext()
+	for _, size := range []int{2, 3, 4, 5, 31, 32, 33, 63, 64, 65} {
+		prompt := make([]int, size)
+		for i := range prompt {
+			prompt[i] = (7*i + 1) % q.Config.Vocab
+		}
+		st := q.NewDecodeState()
+		pos := 0
+		sampler := stepSampler(func(scores []float64, history []int) int {
+			var want *tensor.Tensor
+			for ; pos < len(history); pos++ {
+				var err error
+				want, err = q.DecodeStep(ctx, st, history[pos])
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for j, v := range scores {
+				if math.Float64bits(v) != math.Float64bits(want.AtF64(0, j)) {
+					t.Fatalf("prefix %d position %d column %d differs", size, pos, j)
+				}
+			}
+			return 1
+		})
+		if _, err := q.Generate(prompt, 3, sampler); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

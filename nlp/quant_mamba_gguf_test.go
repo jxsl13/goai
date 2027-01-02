@@ -15,9 +15,9 @@ import (
 
 // newQuantTestMamba builds a float Mamba with Q8_0-block-compatible geometry: every
 // quantized projection's inner dim is a multiple of the 32-element block — DModel 32
-// (ssm_in), d_inner 64 (ssm_x, ssm_out) and DtRank 32 (ssm_dt; real checkpoints use
-// ceil(d_model/16), which is a block multiple for the released sizes, e.g. 48 for
-// mamba-130m's 768). The SSM semantics stay anchored to the HF golden by the float-path
+// (ssm_in), d_inner 64 (ssm_x, ssm_out) and DtRank 32 (ssm_dt). A checkpoint
+// with DtRank 48 cannot use row-aligned Q8_0 for its delta up-projection.
+// The SSM semantics stay anchored to the HF golden by the float-path
 // tests; these tests anchor the quantized path to the float path. §B68 nonzero
 // convention-critical values: conv bias, Δ bias and D-skip are non-zero (a zero vector
 // is invariant under every load transform and could never gate a dropped tensor —

@@ -12,8 +12,12 @@ import (
 
 func TestQMatMulDecodeRows(t *testing.T) {
 	rng := rand.New(rand.NewPCG(2363, 35))
-	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K} {
-		for _, k := range []int{256, 768, 2048, 6144} {
+	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K, Q8_0} {
+		widths := []int{256, 768, 2048, 6144}
+		if qt == Q8_0 {
+			widths = append(widths, 32, 96, 544)
+		}
+		for _, k := range widths {
 			const n = 37
 			w := tensor.New(tensor.F32, tensor.Shape{n, k})
 			for i := range w.Storage().F32() {
@@ -89,7 +93,7 @@ func TestQMatMulDecodeRowsTileEdges(t *testing.T) {
 
 func BenchmarkQMatMulDecodeRows(b *testing.B) {
 	const n, k = 2048, 2048
-	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K} {
+	for _, qt := range []QuantType{Q4_K, Q5_K, Q6_K, Q8_0} {
 		w := tensor.WrapFloat32(tensor.Shape{n, k}, benchF32(n*k))
 		raw, err := Quantize(w, qt)
 		if err != nil {
