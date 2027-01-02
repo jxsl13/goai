@@ -1859,8 +1859,8 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		}
 		return firstErr(e, recordBarrier(r), d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
 	}
-	// Complete prefill tiles can keep all three projections in half precision.
-	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && rows%32 == 0 && !d.postNorm && !d.sandwich && b.gFFN2 == nil && d.residualWeights == nil {
+	// Metal can pad private tiles while keeping the residual at its logical length.
+	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && !d.postNorm && !d.sandwich && b.gFFN2 == nil && d.residualWeights == nil {
 		gate, gateQuant := b.wG.(quantLinear)
 		up, upQuant := b.wU.(quantLinear)
 		down, downQuant := b.wD.(quantLinear)

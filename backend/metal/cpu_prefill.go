@@ -116,7 +116,7 @@ func (w *mappedDecodeWeight) lastRows(n int) gguf.QuantTensor {
 // sharedGatedFFNAdd records a gated FFN whose last gate and up channels
 // come from the CPU. It reports false if the GPU should compute all of it.
 func (r *Recorder) sharedGatedFFNAdd(x *DeviceBuffer, gate, up, down *mappedDecodeWeight, residual *DeviceBuffer, rows int) (bool, error) {
-	if r.cpu == nil || rows < cpuPrefillRows || gate.qt != qtQ4_K || up.qt != qtQ4_K || gate.k%256 != 0 || gate.n%256 != 0 {
+	if r.cpu == nil || rows < cpuPrefillRows || rows%32 != 0 || gate.qt != qtQ4_K || up.qt != qtQ4_K || gate.k%256 != 0 || gate.n%256 != 0 {
 		return false, nil
 	}
 	if r.share == nil {

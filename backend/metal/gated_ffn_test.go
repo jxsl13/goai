@@ -19,7 +19,13 @@ func TestMappedGatedFFNAdd(t *testing.T) {
 	if !Available() || DeviceName() != "Apple M2 Pro" || !SupportsPackedSwiGLU() {
 		t.Skip("requires the M2 Pro half-precision prefill kernels")
 	}
-	const rows, width, hidden = 512, 2048, 2048
+	for _, hidden := range []int{2048, 2304} {
+		t.Run(fmt.Sprint(hidden), func(t *testing.T) { testMappedGatedFFNAdd(t, hidden) })
+	}
+}
+
+func testMappedGatedFFNAdd(t *testing.T, hidden int) {
+	const rows, width = 512, 2048
 	rng := rand.New(rand.NewPCG(13, 31))
 	values := func(n int) []float32 {
 		v := make([]float32, n)
@@ -110,6 +116,33 @@ func TestMappedGatedFFNAdd(t *testing.T) {
 			if !(math.Sqrt(squaredError/squaredReference) <= .002 && peakError <= .01*peak) {
 				t.Fatalf("FFN relative RMS error %g, peak error %g, peak reference %g",
 					math.Sqrt(squaredError/squaredReference), peakError, peak)
+			}
+
+			// A partial tile must produce exactly the same live rows as a
+			// complete tile and leave the rest of the residual untouched.
+			const fullRows = 544
+			input := values(fullRows * width)
+			paddedX := buf(input)
+			run := func(n int) []float32 {
+				t.Helper()
+				residual := buf(input)
+				r, err := NewRecorder()
+				check(err)
+				defer r.Free()
+				if used, err := r.mappedGatedFFNAdd(paddedX, gate, up, down, residual, n); err != nil || !used {
+					t.Fatalf("%d rows: used=%v error=%v", n, used, err)
+				}
+				check(r.Finish())
+				out := make([]float32, len(input))
+				check(residual.DownloadF32(out))
+				return out
+			}
+			full := run(fullRows)
+			for _, n := range []int{513, 543} {
+				out := run(n)
+				if !slices.Equal(out[:n*width], full[:n*width]) || !slices.Equal(out[n*width:], input[n*width:]) {
+					t.Fatalf("%d rows: FFN result or residual guard differs", n)
+				}
 			}
 		})
 	}

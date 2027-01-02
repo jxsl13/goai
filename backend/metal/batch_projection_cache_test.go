@@ -27,7 +27,7 @@ func TestMappedBatchProjectionCacheTail(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires Apple M2 Pro")
 	}
-	for _, rows := range []int{257, 288, 319, 420, 511} {
+	for _, rows := range []int{257, 288, 319, 420, 511, 513, 544, 1023} {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
 			t.Run("cached", func(t *testing.T) { testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand", true) })
 			t.Run("scratch", func(t *testing.T) { testMappedBatchProjectionCache(t, rows, 512, "qmatmul.wide.expand", false) })

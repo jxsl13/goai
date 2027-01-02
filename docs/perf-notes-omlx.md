@@ -8414,3 +8414,104 @@ quality equivalence.
 GOEXPERIMENT=simd go test -tags goai_iq4q8 -race -cpu=1,4 ./backend/cpuq8k
 GOEXPERIMENT=simd go test -tags goai_iq4q8 ./backend/cpuq8k -bench BenchmarkIQ4XSChannelTiles -run '^TestIQ4XS'
 ```
+
+## Uneven cold prompts on M2 Pro
+
+One extra token at 512 rows disabled two different paths. The
+mapped Q4_K and Q6_K projections stopped peeling the last partial
+64-row tile. The mapped feed-forward layer required a multiple
+of 32 rows to keep the intermediates in half precision. At 544
+rows only the first restriction applied.
+
+For eligible projections above 256 and through 1024 rows, let MPS process whole tiles
+and send the remaining rows through the direct quantized kernel.
+For the fused feed-forward layer, round only its private matrix
+buffers up to 32 rows. Zero the extra input rows before each
+product because SwiGLU changes the stride. Conversion, activation
+and residual addition still use the real row count. The optional
+CPU split still requires complete tiles.
+
+### Cold prefill measurement
+
+Use the same Qwen3.5 Q4_K_M GGUF files on M2 Pro with Go 1.27.5,
+cgo and SIMD. Copy the benchmark to parent `e2e6265d5` for the
+baseline. Set `GOAI_BENCH_QWEN35_GGUF` to each checkpoint. Run
+baseline, candidate, candidate, baseline in fresh processes.
+
+```sh
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkQwen35ColdPrefillTiles$' -benchtime=2x -count=1
+GOEXPERIMENT=simd go test ./backend/metal \
+  -run '^TestMapped(BatchProjectionCacheTail|GatedFFNAdd)$' -count=1
+```
+
+The timing harness warmed each length once, then averaged four
+synchronized calls per version across two processes. Reuse the
+decoder with prefix reuse disabled and start at position zero.
+Time through the last vocabulary row download. Model loading
+and tokenization are outside the timer.
+
+For context, run [llama.cpp b13895](https://github.com/ggml-org/llama.cpp/releases/tag/b13895)
+separately on the same weights. Use mean prompt time from three
+repetitions with the default 512-row microbatch. The harnesses
+use different input IDs and result handling. Compare these as
+prompt processing measurements only.
+
+```sh
+llama-bench -m "$GOAI_BENCH_QWEN35_GGUF" -n 0 -r 3 -o json \
+  -p 512,513,543,544,641,777,897,1023,1024
+```
+
+| Model | Rows | Baseline ms | Candidate ms | Speedup | llama.cpp ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2B | 512 | 329.59 | 329.7 | 1.0× | 357.46 |
+| 2B | 513 | 442.65 | 353.65 | 1.252× | 364.25 |
+| 2B | 543 | 446.18 | 357.88 | 1.247× | 391.32 |
+| 2B | 544 | 369.38 | 357.61 | 1.033× | 392.69 |
+| 2B | 641 | 527.2 | 420.21 | 1.255× | 474.33 |
+| 2B | 777 | 603.4 | 488.34 | 1.236× | 560.93 |
+| 2B | 897 | 688.52 | 558.66 | 1.232× | 647.5 |
+| 2B | 1023 | 703.32 | 603.69 | 1.165× | 717.2 |
+| 2B | 1024 | 605.03 | 605.1 | 1.0× | 715.45 |
+| 9B | 512 | 1455.33 | 1459.26 | 0.997× | 1639.72 |
+| 9B | 513 | 1826.61 | 1549.45 | 1.179× | 1669.83 |
+| 9B | 543 | 1836.05 | 1554.84 | 1.181× | 1772.3 |
+| 9B | 544 | 1581.25 | 1552.47 | 1.019× | 1776.2 |
+| 9B | 641 | 2189.86 | 1852.99 | 1.182× | 2169.21 |
+| 9B | 777 | 2555.35 | 2168.16 | 1.179× | 2574.65 |
+| 9B | 897 | 2916.3 | 2493.6 | 1.17× | 2971.65 |
+| 9B | 1023 | 3122.68 | 2721.04 | 1.148× | 3298.13 |
+| 9B | 1024 | 2729.49 | 2726.92 | 1.001× | 3284.45 |
+
+### Isolating the two changes
+
+In separate single-process screens at 641 rows, the projection
+change alone took 437 ms on 2B and 2186 ms on 9B. The feed-forward
+change alone took 437 and 1891 ms. The combined version took 420
+and 1853 ms in the balanced runs. The two savings overlap because
+the fused feed-forward path replaces three standalone projections.
+
+Reject a feed-forward-only build if the 544-row logits differ from
+the parent. The first temporary Go overlay produced the combined
+result even on this control. Recompile the native source directly,
+check the clang invocation with `go test -x` and confirm byte-for-byte
+agreement on both models before using the isolation timings.
+
+### Numerical controls
+
+Compare each final vocabulary vector with the parent build on the
+same token IDs. All 18 top tokens matched, with minimum cosine
+0.999944 and maximum softmax total variation 0.03855 (9B at 544
+rows). At 513, 543, 641, 777, 897 and 1023 rows, feed four further
+source tokens to each decoder. All 48 continuation rows kept the
+same top token. Across these histories including the prompt, maximum
+total variation was 0.00769 or less. These are numerical comparisons.
+Half precision changes individual logits.
+
+Test mapped feed-forward layers with 2048 input columns and 2048
+or 2304 hidden columns. Compare 513 and 543 live outputs against
+the same rows of a 544-row call exactly and check the untouched
+residual suffix for Q4_K, Q5_K, Q6_K and Q8_0. For the projection
+split, compare each 64-row block and the last partial block with
+the CPU reference, requiring NRMSE at most 0.001. Check the output
+guard, dispatch counts and cache fills with retention on and off.
