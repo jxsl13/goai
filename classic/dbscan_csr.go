@@ -232,6 +232,9 @@ func (p *csrRadius) candidates(i int, s *csrCandidates) []int {
 }
 
 func (m *DBSCAN) fitCSR(x CSR, labels []int) {
+	if m.fitSets(x, labels) {
+		return
+	}
 	n := len(labels)
 	p := newCSRRadius(x, m.cfg.eps, m.cfg.metric == DBSCANManhattan)
 	workers := min(8, (n+511)/512)
