@@ -11,20 +11,38 @@ import (
 // finite and k must be smaller than the number of rows. Duplicate rows
 // remain eligible, with ties resolved by original training index.
 func (m *KNNClassifier) LeaveOneOut(x [][]float64, y []int) ([]int, error) {
-	if err := m.cfg.validateLOO(x, len(y)); err != nil {
+	csr, err := m.cfg.prepareLOO(x, len(y))
+	if err != nil {
 		return nil, err
 	}
+	if csr != nil {
+		defer releaseCompressedRows(csr)
+	}
+	return m.folds(x, csr, y), nil
+}
+
+// LeaveOneOutCSR predicts each compressed row from all other rows.
+// Equal distances use the original row order. The input is borrowed
+// only for the call and the fitted model is unchanged.
+func (m *KNNClassifier) LeaveOneOutCSR(x CSR, y []int) ([]int, error) {
+	if err := m.cfg.validateLOOCSR(x, len(y)); err != nil {
+		return nil, err
+	}
+	return m.folds(nil, &x, y), nil
+}
+
+func (m *KNNClassifier) folds(x [][]float64, csr *CSR, y []int) []int {
 	classes, yi := encodeLabels(y)
 	counts := make([]int, len(classes))
 	for _, c := range yi {
 		counts[c]++
 	}
-	if m.cfg.weights == KNNUniform && m.cfg.k == len(x)-1 {
-		return allOtherVotes(classes, yi, counts), nil
+	if m.cfg.weights == KNNUniform && m.cfg.k == len(y)-1 {
+		return allOtherVotes(classes, yi, counts)
 	}
 	model := KNNClassifier{cfg: m.cfg, classes: classes, yi: yi}
-	out := make([]int, len(x))
-	m.cfg.otherRows(x, func(i int, nb []neighbour, s *knnScratch) {
+	out := make([]int, len(y))
+	m.cfg.otherRows(x, csr, func(i int, nb []neighbour, s *knnScratch) {
 		// Overflow can make every inverse distance zero. The first
 		// surviving class then wins, even if it has no neighbor.
 		if m.cfg.weights != KNNUniform && math.IsInf(nb[0].dist, 1) && yi[i] == 0 && counts[0] == 1 {
@@ -33,7 +51,7 @@ func (m *KNNClassifier) LeaveOneOut(x [][]float64, y []int) ([]int, error) {
 		}
 		out[i] = model.vote(nb, s)
 	})
-	return out, nil
+	return out
 }
 
 // With all other rows voting, only removal from the leading class
@@ -69,45 +87,89 @@ func allOtherVotes(classes, yi, counts []int) []int {
 // With uniform weights and k = n-1, a compensated sum replaces distance
 // sorting. Results can differ from individual fits by rounding.
 func (m *KNNRegressor) LeaveOneOut(x [][]float64, y []float64) ([]float64, error) {
-	if err := m.cfg.validateLOO(x, len(y)); err != nil {
+	csr, err := m.cfg.prepareLOO(x, len(y))
+	if err != nil {
 		return nil, err
 	}
-	if m.cfg.weights == KNNUniform && m.cfg.k == len(x)-1 {
+	if csr != nil {
+		defer releaseCompressedRows(csr)
+	}
+	return m.folds(x, csr, y), nil
+}
+
+// LeaveOneOutCSR predicts each compressed row from all other rows.
+// The input is borrowed only for the call and the fitted model is
+// unchanged. The all-neighbor rounding rule of [KNNRegressor.LeaveOneOut]
+// also applies here.
+func (m *KNNRegressor) LeaveOneOutCSR(x CSR, y []float64) ([]float64, error) {
+	if err := m.cfg.validateLOOCSR(x, len(y)); err != nil {
+		return nil, err
+	}
+	return m.folds(nil, &x, y), nil
+}
+
+func (c knnConfig) validateLOOCSR(x CSR, n int) error {
+	if x.Cols < 1 || len(x.RowPtr)-1 != n || c.k < 1 || c.k >= n {
+		return fmt.Errorf("classic: invalid CSR nearest-neighbor leave-one-out dimensions or k")
+	}
+	_, err := x.validate()
+	return err
+}
+
+func (m *KNNRegressor) folds(x [][]float64, csr *CSR, y []float64) []float64 {
+	if m.cfg.weights == KNNUniform && m.cfg.k == len(y)-1 {
 		if out := allOtherMeans(y); out != nil {
-			return out, nil
+			return out
 		}
 	}
 	model := KNNRegressor{cfg: m.cfg, y: y}
-	out := make([]float64, len(x))
-	m.cfg.otherRows(x, func(i int, nb []neighbour, s *knnScratch) {
+	out := make([]float64, len(y))
+	m.cfg.otherRows(x, csr, func(i int, nb []neighbour, s *knnScratch) {
 		out[i] = model.average(nb, s)
 	})
-	return out, nil
+	return out
 }
 
-func (c knnConfig) validateLOO(x [][]float64, n int) error {
+func (c knnConfig) prepareLOO(x [][]float64, n int) (*CSR, error) {
 	if _, err := validateXY(x, len(x), n); err != nil {
-		return err
+		return nil, err
 	}
 	if c.k < 1 || c.k >= n {
-		return fmt.Errorf("classic: knn leave-one-out needs 1 <= k < %d, got %d", n, c.k)
+		return nil, fmt.Errorf("classic: knn leave-one-out needs 1 <= k < %d, got %d", n, c.k)
+	}
+	// Compression checks every entry for finiteness. Reuse those
+	// validated rows as queries and avoid another full feature scan.
+	// The compressor stores feature indices in uint16.
+	if n >= 256 && c.k <= 64 && len(x[0]) >= 256 && len(x[0]) <= 1<<16 {
+		if a := compressSparseRows(x); a != nil {
+			if unitEntries(a.Values) || !repeatedQueries(x) {
+				return a, nil
+			}
+			// Keep the duplicate grouping shortcut on real-valued rows.
+			releaseCompressedRows(a)
+			return nil, nil
+		}
 	}
 	for i, row := range x {
 		for _, v := range row {
 			if !(math.Abs(v) <= math.MaxFloat64) {
-				return fmt.Errorf("classic: knn leave-one-out row %d has nonfinite features", i)
+				return nil, fmt.Errorf("classic: knn leave-one-out row %d has nonfinite features", i)
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // Deleting a training row keeps the relative order of every other
 // index. The first k+1 neighbors therefore contain the k for this
 // fold, even when duplicate observations push self out of the list.
-func (c knnConfig) otherRows(x [][]float64, body func(int, []neighbour, *knnScratch)) {
+func (c knnConfig) otherRows(x [][]float64, csr *CSR, body func(int, []neighbour, *knnScratch)) {
 	k := c.k
 	c.k++
+	if csr != nil {
+		newCSRNeighbors(*csr, c).csrRows(*csr, func(i int, nb []neighbour, s *knnScratch) { excludeNeighbor(i, nb, k, s, body) })
+		return
+	}
 	if len(x) >= 256 && k <= 64 && repeatedQueries(x) {
 		queries, heads, next, unique := groupQueries(x)
 		if unique && completeGroups(queries, heads, next, k, c.metric) {
