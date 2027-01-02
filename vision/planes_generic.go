@@ -13,3 +13,5 @@ var (
 	transpose32 func(*float32, *float32, int, int, float32, float32)
 	transpose64 func(*float64, *float64, int, int, float64, float64)
 )
+
+func chromaPrefix(_, _, _ []byte, _, _ int, _ []byte, _, _, _ []float32) int { return 0 }

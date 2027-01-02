@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/vision"
@@ -79,7 +80,7 @@ func TestExportVisionPreprocess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, kind := range []string{"rgba", "gray", "nrgba"} {
+	for _, kind := range []string{"rgba", "gray", "nrgba", "ycbcr"} {
 		im := preprocessingImage(kind, 1280, 720)
 		switch m := im.(type) {
 		case *image.RGBA:
@@ -88,6 +89,8 @@ func TestExportVisionPreprocess(t *testing.T) {
 			write(kind+".raw", m.Pix)
 		case *image.Gray:
 			write(kind+".raw", m.Pix)
+		case *image.YCbCr:
+			write(kind+".raw", append(append(slices.Clone(m.Y), m.Cb...), m.Cr...))
 		}
 		pix, err := vision.ResizeRGB(im, image.Pt(224, 224))
 		if err != nil {

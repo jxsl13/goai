@@ -1,0 +1,216 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/tensor               1248             83696 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/resize               1094            108640 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/tensor               2316             52140 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize               2954             41177 ns/op          213216 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/tensor               848            140628 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize              1323             90640 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/tensor               260            460193 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize               292            409397 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor               103           1152519 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/resize                21           5446460 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor               184            651810 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/resize                63           1869031 ns/op          371456 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor               48           2180493 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/resize               22           5264388 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor               13           8440426 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/resize                8          12901672 ns/op          705024 B/op         12 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/tensor               45           2601144 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/resize               10          11024625 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/tensor               67           1584535 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/resize               31           3884495 ns/op          470672 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor              21           4833710 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/resize              10          10377192 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/tensor               6          18643243 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/resize               4          27552052 ns/op          961936 B/op         12 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionInto/rgba/224x224/reuse              1982             53989 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/224x224/reuse              4653             25751 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/224x224/reuse             1118            107016 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/224x224/reuse              866            138545 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/rgba/1280x720/reuse              117           1006322 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/1280x720/reuse              235            508050 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/1280x720/reuse              58           1999483 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/1280x720/reuse              46           2521424 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/rgba/1920x1080/reuse              51           2247215 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/1920x1080/reuse              93           1521315 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/1920x1080/reuse             26           4464720 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/1920x1080/reuse             20           5651033 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/tensor       1527             80171 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/resize       1128            106596 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/tensor       2332             52504 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize       2930             41094 ns/op          213216 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/tensor       878            140135 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize      1310             91183 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/tensor       724            165441 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize       874            137124 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor        99           1177770 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/resize        21           5451766 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor       181            678405 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/resize        62           1906310 ns/op          371456 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor                       55           2150429 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/resize                       22           5196917 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor                       43           2687862 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/resize                       15           7557017 ns/op          705024 B/op         12 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/tensor                       44           2613109 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/resize                       10          10985612 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/tensor                       73           1611947 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/resize                       31           3891891 ns/op          470672 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor                      21           4883657 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/resize                      10          10374000 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/tensor                      18           6080454 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/resize                       7          15750565 ns/op          961936 B/op         12 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionInto/rgba/224x224/reuse              2220             52591 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/224x224/reuse              4684             25631 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/224x224/reuse             1119            107176 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/224x224/reuse              866            138656 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/rgba/1280x720/reuse              118           1003356 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/1280x720/reuse              234            510730 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/1280x720/reuse              57           1995107 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/1280x720/reuse              46           2519778 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/rgba/1920x1080/reuse              51           2249632 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/1920x1080/reuse              92           1402835 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/1920x1080/reuse             26           4457643 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/1920x1080/reuse             20           5642869 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/tensor       1519             82237 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/resize       1086            109849 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/tensor       2161             53529 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize       2865             41831 ns/op          213216 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/tensor       874            139263 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize      1236             93395 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/tensor       712            167342 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize       873            137286 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor        99           1188032 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/resize        21           5476766 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor       180            658041 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/resize        64           1887466 ns/op          371456 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor                       49           2149663 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/resize                       22           5188972 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor                       40           2679788 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/resize                       15           7549947 ns/op          705024 B/op         12 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/tensor                       46           2538973 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/resize                       10          10920117 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/tensor                       64           1588334 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/resize                       31           3871852 ns/op          470672 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor                      21           4831044 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/resize                      10          10383525 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/tensor                      19           6183583 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/resize                       7          16007470 ns/op          961936 B/op         12 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/tensor               1438             82612 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/resize               1105            109200 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/tensor               2130             56339 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize               2760             43244 ns/op          213216 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/tensor               842            143642 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize              1298             92809 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/tensor               253            471790 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize               286            415001 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor               102           1161468 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/resize                21           5431204 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor               180            654111 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/resize                64           1842176 ns/op          371456 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor               50           2146418 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/resize               22           5217326 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor               13           8317356 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/resize                8          12923995 ns/op          705024 B/op         12 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/tensor               45           2572639 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/resize               10          10999229 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/tensor               74           1590256 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/resize               31           3894328 ns/op          470672 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor              22           4836180 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/resize              10          10390888 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/tensor               6          18722500 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/resize               4          27774573 ns/op          961936 B/op         12 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/tensor               1434             81172 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/resize               1123            107288 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/tensor               2188             55112 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize               2905             42106 ns/op          213216 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/tensor               855            139602 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize              1329             90568 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/tensor               259            460406 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize               292            409600 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor                99           1207592 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/resize                21           5483335 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor               182            655184 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/resize                64           1843073 ns/op          371456 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor               51           2149034 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/resize               22           5198155 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor               14           8259408 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/resize                8          12860500 ns/op          705024 B/op         12 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/tensor               44           2635273 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/resize               10          11050304 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/tensor               73           1606066 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/resize               30           3898426 ns/op          470672 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor              22           4810820 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/resize              10          10390367 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/tensor               6          18854820 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/resize               4          27904000 ns/op          961936 B/op         12 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionInto/rgba/224x224/reuse              2236             52599 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/224x224/reuse              4680             26326 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/224x224/reuse             1066            108936 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/224x224/reuse              867            138842 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/rgba/1280x720/reuse              118           1008056 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/1280x720/reuse              235            508486 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/1280x720/reuse              58           2003674 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/1280x720/reuse              46           2520569 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/rgba/1920x1080/reuse              52           2238290 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/gray/1920x1080/reuse              97           1143281 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/nrgba/1920x1080/reuse             26           4453681 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionInto/ycbcr/1920x1080/reuse             20           5639412 ns/op             352 B/op          4 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/tensor       1545             78288 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/224x224/resize       1131            106596 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/tensor       2317             52824 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize       2961             42041 ns/op          213216 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/tensor       854            139732 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize      1317             91360 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/tensor       715            168145 ns/op          606560 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize       871            137675 ns/op          155872 B/op          2 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/tensor       103           1154778 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1280x720/resize        21           5453073 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/tensor       180            659144 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1280x720/resize        64           1885398 ns/op          371456 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/tensor                       46           2320517 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1280x720/resize                       21           5217452 ns/op          700928 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/tensor                       40           2684716 ns/op        11059552 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1280x720/resize                       15           7564206 ns/op          705024 B/op         12 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/tensor                       46           2548931 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/rgba/1920x1080/resize                       10          10920262 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/tensor                       64           1599641 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/gray/1920x1080/resize                       31           3876530 ns/op          470672 B/op         11 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/tensor                      21           4835774 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/nrgba/1920x1080/resize                      10          10444158 ns/op          955792 B/op         11 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/tensor                      18           6047546 ns/op        24887648 B/op          5 allocs/op
+BenchmarkVisionPreprocess/ycbcr/1920x1080/resize                       7          15715732 ns/op          961936 B/op         12 allocs/op
+PASS

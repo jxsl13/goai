@@ -325,20 +325,46 @@ func resampleTaps(src, dst int, filter resampleFilter, align int) []bicubicTap {
 func bicubicByte(sum int32) uint8 { return uint8(max(0, min(255, sum>>22))) }
 
 // ycbcrRow emits either interleaved RGB bytes or planar float32 samples.
-// Adjacent samples share chroma in typical JPEG rows. Use COffset for
-// odd origins, negative coordinates, other layouts and the final odd pixel.
+// Chroma covers one, two or four luma samples horizontally. COffset
+// supplies the correct vertical offset even for subsampled crops.
 func ycbcrRow(src *image.YCbCr, y int, rgb []byte, r, g, b []float32) {
 	x0 := src.Rect.Min.X
 	yi := src.YOffset(x0, y)
 	row := src.Y[yi:][:src.Rect.Dx()]
+	step := 1
+	switch src.SubsampleRatio {
+	case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
+		step = 2
+	case image.YCbCrSubsampleRatio410, image.YCbCrSubsampleRatio411:
+		step = 4
+	}
+	// Integer division truncates toward zero for negative origins.
+	// Peel the irregular prefix using the original coordinates.
 	x := 0
-	if x0 >= 0 && x0%2 == 0 && (src.SubsampleRatio == image.YCbCrSubsampleRatio420 || src.SubsampleRatio == image.YCbCrSubsampleRatio422) {
-		ci := src.COffset(x0, y)
+	if step > 1 {
+		for x < len(row) && (x0+x < 0 || (x0+x)&(step-1) != 0) {
+			j := src.COffset(x0+x, y)
+			red, green, blue := color.YCbCrToRGB(row[x], src.Cb[j], src.Cr[j])
+			if rgb != nil {
+				rgb[x*3], rgb[x*3+1], rgb[x*3+2] = red, green, blue
+			} else {
+				r[x], g[x], b[x] = imageUnit[red], imageUnit[green], imageUnit[blue]
+			}
+			x++
+		}
+	}
+	if x == len(row) {
+		return
+	}
+	ci := src.COffset(x0+x, y)
+	n := chromaPrefix(row[x:], src.Cb[ci:], src.Cr[ci:], step, x, rgb, r, g, b)
+	x += n
+	ci += n / step
+	if step == 2 {
 		for ; x+1 < len(row); x += 2 {
-			cb, cr := int32(src.Cb[ci])-128, int32(src.Cr[ci])-128
+			u, v := int32(src.Cb[ci])-128, int32(src.Cr[ci])-128
 			ci++
-			// Same integer coefficients and rounding as color.YCbCrToRGB.
-			dr, dg, db := 91881*cr, -22554*cb-46802*cr, 116130*cb
+			dr, dg, db := 91881*v, -22554*u-46802*v, 116130*u
 			r0, g0, b0 := jpegRGB(row[x], dr, dg, db)
 			r1, g1, b1 := jpegRGB(row[x+1], dr, dg, db)
 			if rgb != nil {
@@ -350,18 +376,30 @@ func ycbcrRow(src *image.YCbCr, y int, rgb []byte, r, g, b []float32) {
 			}
 		}
 	}
+
 	for ; x < len(row); x++ {
-		j := src.COffset(x0+x, y)
-		red, green, blue := color.YCbCrToRGB(row[x], src.Cb[j], src.Cr[j])
+		u, v := int32(src.Cb[ci])-128, int32(src.Cr[ci])-128
+		red, green, blue := jpegRGB(row[x], 91881*v, -22554*u-46802*v, 116130*u)
 		if rgb != nil {
 			rgb[x*3], rgb[x*3+1], rgb[x*3+2] = red, green, blue
 		} else {
 			r[x], g[x], b[x] = imageUnit[red], imageUnit[green], imageUnit[blue]
+		}
+		if (x0+x)&(step-1) == step-1 {
+			ci++
 		}
 	}
 }
 
 func jpegRGB(y byte, dr, dg, db int32) (byte, byte, byte) {
 	yy := int32(y) * 0x10101
-	return byte(max(0, min(255, (yy+dr)>>16))), byte(max(0, min(255, (yy+dg)>>16))), byte(max(0, min(255, (yy+db)>>16)))
+	return jpegChannel(yy + dr), jpegChannel(yy + dg), jpegChannel(yy + db)
+}
+
+// The high half is a signed value in [-227, 480]. Clear negative
+// values, then set all low bits when the positive value exceeds 255.
+func jpegChannel(v int32) byte {
+	v >>= 16
+	v &^= v >> 31
+	return byte(v | ((255 - v) >> 31))
 }

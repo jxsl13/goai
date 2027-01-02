@@ -62,3 +62,21 @@ func transpose32(dst, src *float32, width, stride int, m, d float32)
 
 //go:noescape
 func transpose64(dst, src *float64, width, stride int, m, d float64)
+
+//go:noescape
+func chroma16(y, cb, cr, rgb *byte, r, green, b *float32, n, step int)
+
+func chromaPrefix(y, cb, cr []byte, step, offset int, rgb []byte, r, g, b []float32) int {
+	n := len(y) &^ 15
+	if n == 0 {
+		return 0
+	}
+	_ = cb[n/step-1]
+	_ = cr[n/step-1]
+	if rgb != nil {
+		chroma16(&y[0], &cb[0], &cr[0], &rgb[offset*3], nil, nil, nil, n, step)
+	} else {
+		chroma16(&y[0], &cb[0], &cr[0], nil, &r[offset], &g[offset], &b[offset], n, step)
+	}
+	return n
+}

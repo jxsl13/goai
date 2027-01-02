@@ -1,0 +1,14 @@
+input,operation,workers,go_ns,reference,reference_ns
+rgba,tensor,1,386000.0,NumPy,1082416
+rgba,resize,1,1915889.0,Pillow,4224833
+rgba,reuse,1,238639.0,NumPy,1097958
+gray,tensor,1,336478.0,NumPy,522292
+gray,resize,1,500307.0,Pillow,993250
+gray,reuse,1,192920.0,NumPy,585500
+nrgba,tensor,1,507371.0,NumPy,12883125
+nrgba,resize,1,1640398.0,Pillow,4210834
+nrgba,reuse,1,358938.0,NumPy,12886708
+ycbcr,reuse,1,445844.0,C++,531125.0
+ycbcr,tensor,1,584177.0,NumPy,4798083
+ycbcr,resize,1,1894973.0,NumPy+Pillow,9248417
+ycbcr,reuse,1,445844.0,NumPy,4750875
