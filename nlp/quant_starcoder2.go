@@ -236,15 +236,6 @@ func (m *QuantStarCoder2) NewCache() *StarCoder2Cache {
 	return &StarCoder2Cache{K: make([]*tensor.Tensor, len(m.Blocks)), V: make([]*tensor.Tensor, len(m.Blocks))}
 }
 
-// embedOne returns the f32 embedding row [1, dim] of a single token (StarCoder2 has no
-// embedding scale).
-func (m *QuantStarCoder2) embedOne(token int) (*tensor.Tensor, error) {
-	if token < 0 || token >= m.Config.Vocab {
-		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
-	}
-	return embedRow(m.TokEmb, token, m.Config.Dim), nil
-}
-
 // DecodeStep advances the quantized StarCoder2 by one token at absolute position pos,
 // appending its post-bias, post-RoPE K/V to the cache and returning the next-token
 // logits [1, vocab]. It mirrors StarCoder2.DecodeStep exactly — single-token embedding,
@@ -253,16 +244,16 @@ func (m *QuantStarCoder2) embedOne(token int) (*tensor.Tensor, error) {
 // a KV-cache decode matches the full Forward (same kernel sequence per row).
 // Inference-only, like the rest of the type.
 func (m *QuantStarCoder2) DecodeStep(ctx *backend.Context, cache *StarCoder2Cache, token, pos int) (*tensor.Tensor, error) {
-	return m.decodeStep(ctx, cache, token, pos, true)
+	return m.decodeRows(ctx, cache, []int{token}, pos, true)
 }
 
-func (m *QuantStarCoder2) decodeStep(ctx *backend.Context, cache *StarCoder2Cache, token, pos int, wantLogits bool) (*tensor.Tensor, error) {
-	if pos < 0 || pos >= m.Config.Ctx {
-		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
+func (m *QuantStarCoder2) decodeRows(ctx *backend.Context, cache *StarCoder2Cache, tokens []int, pos int, wantLogits bool) (*tensor.Tensor, error) {
+	if err := validateDecodePositions(pos, len(tokens), m.Config.Ctx); err != nil {
+		return nil, err
 	}
 	cfg := m.Config
 	kv := cfg.kvHeads()
-	x, err := m.embedOne(token)
+	x, err := embedDecodeRows(m.TokEmb, tokens, cfg.Dim, cfg.Vocab)
 	if err != nil {
 		return nil, err
 	}
@@ -271,15 +262,15 @@ func (m *QuantStarCoder2) decodeStep(ctx *backend.Context, cache *StarCoder2Cach
 		if err != nil {
 			return nil, err
 		}
-		q, err := quantProjBias(ctx, xn, b.Wq, b.Bq)
+		q, err := decodeProjectionBias(ctx, xn, b.Wq, b.Bq)
 		if err != nil {
 			return nil, err
 		}
-		k, err := quantProjBias(ctx, xn, b.Wk, b.Bk)
+		k, err := decodeProjectionBias(ctx, xn, b.Wk, b.Bk)
 		if err != nil {
 			return nil, err
 		}
-		v, err := quantProjBias(ctx, xn, b.Wv, b.Bv)
+		v, err := decodeProjectionBias(ctx, xn, b.Wv, b.Bv)
 		if err != nil {
 			return nil, err
 		}
@@ -293,16 +284,19 @@ func (m *QuantStarCoder2) decodeStep(ctx *backend.Context, cache *StarCoder2Cach
 		}
 		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
+		// All keys and values are live. Only the final query feeds the sampler.
 		if !wantLogits && l == len(m.Blocks)-1 {
 			return nil, nil
 		}
-		// single query attends to all cached keys → no causal mask
-		//perfscan:ignore PS6016,PS6017 resource-only 1-alloc hoist; MHA attrs, matmul-dominated | resource-only 1-alloc/call; unbenchmarked decode pa
-		a, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}, q, kNew, vNew)
+		if l == len(m.Blocks)-1 && len(tokens) > 1 {
+			x = rowCopy(x, len(tokens)-1)
+			q = rowCopy(q, len(tokens)-1)
+		}
+		a, err := decodeAttentionRows(ctx, backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}, q, kNew, vNew)
 		if err != nil {
 			return nil, err
 		}
-		if a, err = quantProjBias(ctx, a, b.Wo, b.Bo); err != nil {
+		if a, err = decodeProjectionBias(ctx, a, b.Wo, b.Bo); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6017 resource-only 1-alloc/call; unbenchmarked decode path
@@ -313,7 +307,7 @@ func (m *QuantStarCoder2) decodeStep(ctx *backend.Context, cache *StarCoder2Cach
 		if err != nil {
 			return nil, err
 		}
-		f, err := m.mlp(ctx, b, xn2)
+		f, err := decodeGELURows(ctx, xn2, b.Wfc, b.Wproj, b.Bfc, b.Bproj)
 		if err != nil {
 			return nil, err
 		}
@@ -328,12 +322,12 @@ func (m *QuantStarCoder2) decodeStep(ctx *backend.Context, cache *StarCoder2Cach
 	return m.Out.Forward(ctx, x)
 }
 
-// Generate autoregressively decodes up to maxNew tokens after the prompt on the
-// quantized model, using the KV-cache (each step is one token, not a full re-forward),
-// and returns prompt+new. The sampler s selects each token (Greedy() for deterministic
-// argmax). Stops at the context limit. The same shape as [QuantLlama.Generate].
+// Generate returns the prompt and up to maxNew sampled tokens within the
+// context limit. ARM64 CPU prefill batches projections while each query
+// attends only to its own prefix.
 func (m *QuantStarCoder2) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	return generateQuantSteps(prompt, min(maxNew, m.Config.Ctx-len(prompt)), m.Config.Vocab, s, opts, m.NewCache, m.decodeStep)
+	return generateQuantBatches(prompt, min(maxNew, m.Config.Ctx-len(prompt)), m.Config.Vocab, s, opts,
+		m.NewCache, quantPromptWidth(m.TokEmb), m.decodeRows)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized

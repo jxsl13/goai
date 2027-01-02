@@ -216,15 +216,6 @@ func (m *QuantFalcon) NewCache() *FalconCache {
 	return &FalconCache{K: make([]*tensor.Tensor, len(m.Blocks)), V: make([]*tensor.Tensor, len(m.Blocks))}
 }
 
-// embedOne returns the f32 embedding row [1, dim] of a single token (Falcon has no
-// embedding scale).
-func (m *QuantFalcon) embedOne(token int) (*tensor.Tensor, error) {
-	if token < 0 || token >= m.Config.Vocab {
-		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
-	}
-	return embedRow(m.TokEmb, token, m.Config.Dim), nil
-}
-
 // DecodeStep advances the quantized Falcon by one token at absolute position pos,
 // appending its post-RoPE single-head K and raw single-head V (MQA) to the cache and
 // returning the next-token logits [1, vocab]. It mirrors Falcon.DecodeStep exactly —
@@ -234,16 +225,16 @@ func (m *QuantFalcon) embedOne(token int) (*tensor.Tensor, error) {
 // residual, final LayerNorm, head — so a KV-cache decode matches the full Forward
 // (same kernel sequence per row). Inference-only, like the rest of the type.
 func (m *QuantFalcon) DecodeStep(ctx *backend.Context, cache *FalconCache, token, pos int) (*tensor.Tensor, error) {
-	return m.decodeStep(ctx, cache, token, pos, true)
+	return m.decodeRows(ctx, cache, []int{token}, pos, true)
 }
 
-func (m *QuantFalcon) decodeStep(ctx *backend.Context, cache *FalconCache, token, pos int, wantLogits bool) (*tensor.Tensor, error) {
-	if pos < 0 || pos >= m.Config.Ctx {
-		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
+func (m *QuantFalcon) decodeRows(ctx *backend.Context, cache *FalconCache, tokens []int, pos int, wantLogits bool) (*tensor.Tensor, error) {
+	if err := validateDecodePositions(pos, len(tokens), m.Config.Ctx); err != nil {
+		return nil, err
 	}
 	cfg := m.Config
 	kv := cfg.kvHeads()
-	x, err := m.embedOne(token)
+	x, err := embedDecodeRows(m.TokEmb, tokens, cfg.Dim, cfg.Vocab)
 	if err != nil {
 		return nil, err
 	}
@@ -253,15 +244,15 @@ func (m *QuantFalcon) decodeStep(ctx *backend.Context, cache *FalconCache, token
 		if err != nil {
 			return nil, err
 		}
-		q, err := b.Wq.Forward(ctx, xn)
+		q, err := projectDecodeRows(ctx, b.Wq, xn)
 		if err != nil {
 			return nil, err
 		}
-		k, err := b.Wk.Forward(ctx, xn)
+		k, err := projectDecodeRows(ctx, b.Wk, xn)
 		if err != nil {
 			return nil, err
 		}
-		v, err := b.Wv.Forward(ctx, xn)
+		v, err := projectDecodeRows(ctx, b.Wv, xn)
 		if err != nil {
 			return nil, err
 		}
@@ -276,19 +267,23 @@ func (m *QuantFalcon) decodeStep(ctx *backend.Context, cache *FalconCache, token
 		}
 		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
+		// All keys and values are live. Only the final query feeds the sampler.
 		if !wantLogits && l == len(m.Blocks)-1 {
 			return nil, nil
 		}
-		// single query attends all cached keys → no causal mask; MQA via KVHeads=1
-		//perfscan:ignore PS6016,PS6017 OpMHA dispatch; attention matmul-dominated, no host loop | OpMHA dispatch; attention matmul-dominated orchestr
-		a, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}, q, kNew, vNew)
+		if l == len(m.Blocks)-1 && len(tokens) > 1 {
+			x = rowCopy(x, len(tokens)-1)
+			q = rowCopy(q, len(tokens)-1)
+			xn = rowCopy(xn, len(tokens)-1)
+		}
+		a, err := decodeAttentionRows(ctx, backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}, q, kNew, vNew)
 		if err != nil {
 			return nil, err
 		}
-		if a, err = b.Wo.Forward(ctx, a); err != nil {
+		if a, err = projectDecodeRows(ctx, b.Wo, a); err != nil {
 			return nil, err
 		}
-		f, err := m.mlp(ctx, b, xn)
+		f, err := decodeGELURows(ctx, xn, b.Wh, b.Wout, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -308,13 +303,12 @@ func (m *QuantFalcon) decodeStep(ctx *backend.Context, cache *FalconCache, token
 	return m.Out.Forward(ctx, x)
 }
 
-// Generate autoregressively decodes up to maxNew tokens after the prompt on the
-// quantized model, using the KV-cache (each step is one token, not a full
-// re-forward), and returns prompt+new. The sampler s selects each token (Greedy() for
-// deterministic argmax). Stops at the context limit. The same shape as
-// [QuantStarCoder2.Generate].
+// Generate returns the prompt and up to maxNew sampled tokens within the
+// context limit. ARM64 CPU prefill batches projections while each query
+// attends only to its own prefix.
 func (m *QuantFalcon) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	return generateQuantSteps(prompt, min(maxNew, m.Config.Ctx-len(prompt)), m.Config.Vocab, s, opts, m.NewCache, m.decodeStep)
+	return generateQuantBatches(prompt, min(maxNew, m.Config.Ctx-len(prompt)), m.Config.Vocab, s, opts,
+		m.NewCache, quantPromptWidth(m.TokEmb), m.decodeRows)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized

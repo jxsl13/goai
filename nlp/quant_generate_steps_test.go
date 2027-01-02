@@ -189,3 +189,51 @@ func TestQuantMambaPromptTiles(t *testing.T) {
 		}
 	}
 }
+
+func TestQuantAttentionPromptTiles(t *testing.T) {
+	for _, qt := range []gguf.QuantType{gguf.Q8_0, gguf.Q4_0} {
+		for _, size := range []int{2, 7, 31, 32, 33, 65} {
+			neo, falcon, star := newQuantTestGPTNeoX(), newQuantTestFalcon(), newQuantTestStarCoder2()
+			neo.Config.Ctx, falcon.Config.Ctx, star.Config.Ctx = 80, 80, 80
+			for _, f := range []quantStepFixture{
+				cachedFixture(nlp.QuantizeGPTNeoX(neo, qt)),
+				cachedFixture(nlp.QuantizeFalcon(falcon, qt)),
+				cachedFixture(nlp.QuantizeStarCoder2(star, qt)),
+			} {
+				t.Run(fmt.Sprintf("%T/%v/%d", f.model, qt, size), func(t *testing.T) {
+					if f.err != nil {
+						t.Fatal(f.err)
+					}
+					defer f.model.Close()
+					prompt := make([]int, size)
+					for i := range prompt {
+						prompt[i] = (7*i + 1) % 12
+					}
+					pos := 0
+					sampler := stepSampler(func(scores []float64, history []int) int {
+						var want *tensor.Tensor
+						for ; pos < len(history); pos++ {
+							var err error
+							want, err = f.step(history[pos], pos)
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						for j, v := range scores {
+							if math.Float64bits(v) != math.Float64bits(want.AtF64(0, j)) {
+								t.Fatalf("position %d score %d differs", pos, j)
+							}
+						}
+						return 1
+					})
+					if _, err := f.model.Generate(prompt, 3, sampler); err != nil {
+						t.Fatal(err)
+					}
+					if pos != size+2 {
+						t.Fatalf("advanced %d steps, want %d", pos, size+2)
+					}
+				})
+			}
+		}
+	}
+}
