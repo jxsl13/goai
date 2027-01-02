@@ -15,6 +15,8 @@ type csrKNN struct {
 	direct          bool
 	binary          bool
 	rowNorm, posted []float64
+	lastFirst       int
+	minFirst        float64
 }
 
 func (s *knnScratch) release() {
@@ -25,9 +27,19 @@ func (s *knnScratch) release() {
 
 func newCSRNeighbors(x CSR, cfg knnConfig) knnIndex {
 	p := &csrKNN{x: x, cfg: cfg, csrPostings: indexCSR(x), norms: make([]neighbour, len(x.RowPtr)-1)}
+	l1 := cfg.metric == KNNManhattan
+	p.minFirst = math.Inf(1)
 	for i := range p.norms {
 		row := x.row(i)
 		p.longest = max(p.longest, len(row.cols))
+		if l1 {
+			if len(row.cols) == 0 {
+				p.minFirst = 0
+			} else {
+				p.lastFirst = max(p.lastFirst, row.cols[0])
+				p.minFirst = min(p.minFirst, math.Abs(row.vals[0]))
+			}
+		}
 		p.norms[i] = neighbour{csrDistance(row, csrRow{}, cfg.metric == KNNManhattan, math.Inf(1)), i}
 	}
 	// A sorted array is also a min-heap for ordinary real queries.
@@ -105,7 +117,13 @@ func (p *csrKNN) nearest(q csrRow, s *knnScratch) []neighbour {
 	}
 	limit := math.Inf(1)
 	visit := func(i int) {
-		cost := csrDistance(p.x.row(i), q, l1, limit)
+		r := p.x.row(i)
+		var cost float64
+		if len(r.cols) > 0 && len(q.cols) > 0 && len(r.cols) <= 8 && len(q.cols) <= 8 && r.cols[0] == q.cols[0] {
+			cost = knnShortCost(r, q, l1)
+		} else {
+			cost = csrDistance(r, q, l1, limit)
+		}
 		if cost > limit {
 			return
 		}
@@ -148,6 +166,13 @@ func (p *csrKNN) nearest(q csrRow, s *knnScratch) []neighbour {
 			cost := math.Abs(v)
 			if !l1 {
 				cost = v * v
+			} else if pivot == 0 && (len(q.cols) == 1 || q.cols[1] > p.lastFirst) {
+				// Every unvisited row omits the pivot, and its own
+				// leading column precedes the rest of the query. The two
+				// unmatched magnitudes lower-bound the ordered sum even
+				// with intervening nonnegative terms. Empty rows set
+				// minFirst to zero.
+				cost += p.minFirst
 			}
 			if cost > limit {
 				return h.ranked()

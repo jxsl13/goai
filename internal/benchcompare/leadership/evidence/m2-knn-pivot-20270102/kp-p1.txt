@@ -1,0 +1,378 @@
+prior
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               448            305271 ns/op            2243 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                496            287470 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  532            270249 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                286            504533 ns/op            2255 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 272            524558 ns/op           16977 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   286            501206 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                      62           2151184 ns/op            8841 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                       62           2195775 ns/op           84818 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                         63           2104314 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                  120           1249336 ns/op            8441 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                   123           1154663 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                     123           1161122 ns/op            8369 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     100           1301400 ns/op            8456 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      100           1313961 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        100           1289098 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  254            556960 ns/op            2290 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                    64           2018710 ns/op         8395390 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     261            570834 ns/op            2224 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1467             99376 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  499            286463 ns/op            2241 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1327             99002 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   286            499692 ns/op            2255 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1442            108167 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   499            283075 ns/op            2241 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1389            102273 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 399            356703 ns/op            2246 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       784            193479 ns/op          731728 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    68           2044790 ns/op            4523 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1424            106042 ns/op          421456 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              226            635211 ns/op            2353 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1264            114631 ns/op          421440 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                440            317675 ns/op            2244 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1686             95468 ns/op          366912 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              654            218760 ns/op            1753 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2311             58923 ns/op          244048 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1261315 ns/op            1374 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               482            297294 ns/op            2306 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                494            288979 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  495            288167 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                270            528918 ns/op            2320 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 279            510299 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   284            508195 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                     847            169336 ns/op            8505 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                      789            170565 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                        894            158157 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 2101             69624 ns/op            8452 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  2061             75308 ns/op           68466 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    2078             67173 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     205            692061 ns/op            8636 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      201            704597 ns/op           68466 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        216            657270 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  255            554857 ns/op            2354 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   200            742812 ns/op         8395506 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     260            553096 ns/op            2256 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1382             99180 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  477            292986 ns/op            2306 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1478             98743 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   278            515475 ns/op            2319 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1394            101157 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   486            289259 ns/op            2306 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1352            100669 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 393            367378 ns/op            2310 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       775            182866 ns/op          731728 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    67           2102326 ns/op            4591 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1326            107418 ns/op          421456 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              224            632908 ns/op            2418 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1180            114737 ns/op          421440 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                430            332775 ns/op            2308 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1645             88753 ns/op          366912 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              627            222402 ns/op            1819 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2367             60684 ns/op          244048 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1272690 ns/op            1438 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               615            227287 ns/op            2302 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                654            210324 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  714            201964 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                636            215529 ns/op            2301 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 686            206728 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   690            207604 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                     835            166479 ns/op            8506 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                      862            167014 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                        903            165858 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 3296             42587 ns/op            8444 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  3019             49540 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    3565             40788 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     273            527416 ns/op            8585 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      270            534151 ns/op           68467 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        278            514733 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  318            446692 ns/op            2341 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   235            593716 ns/op         8395494 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     327            431173 ns/op            2256 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1435             98513 ns/op          367712 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  658            214956 ns/op            2301 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1372            102484 ns/op          367712 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   655            219291 ns/op            2301 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1332            104187 ns/op          381280 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   670            203199 ns/op            2301 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1411            102694 ns/op          381280 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 693            204966 ns/op            2300 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       759            187289 ns/op          731760 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    78           1641903 ns/op            4555 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1428            101923 ns/op          421488 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              225            637675 ns/op            2418 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1245            114104 ns/op          421472 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                610            231892 ns/op            2302 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1578             90346 ns/op          366944 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              681            198428 ns/op            1816 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2290             61229 ns/op          244080 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1260094 ns/op            1438 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               639            219172 ns/op            2301 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                679            215422 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  664            211366 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                604            228418 ns/op            2302 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 650            218383 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   705            205607 ns/op            2268 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                     832            170444 ns/op            8506 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                      799            171111 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                        822            167688 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 3343             41022 ns/op            8444 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  3062             50101 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    3684             40550 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     280            515302 ns/op            8581 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      273            521226 ns/op           68467 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        283            501646 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  325            438097 ns/op            2340 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   235            590735 ns/op         8395494 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     336            425417 ns/op            2256 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1436             99333 ns/op          367712 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  680            210272 ns/op            2301 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1465             96573 ns/op          367712 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   687            214380 ns/op            2300 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1456             98603 ns/op          381280 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   697            202425 ns/op            2300 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1399            100955 ns/op          381280 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 710            202960 ns/op            2300 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       744            191315 ns/op          731760 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    85           1611646 ns/op            4537 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1383            101001 ns/op          421488 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              229            626796 ns/op            2416 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1321            108107 ns/op          421472 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                620            228370 ns/op            2302 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1586             89273 ns/op          366944 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              744            188595 ns/op            1812 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2341             59797 ns/op          244080 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1242893 ns/op            1438 B/op          4 allocs/op
+PASS
+prior
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               500            285723 ns/op            2241 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                500            291290 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  490            285926 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                272            523491 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 278            518521 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   280            509203 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                      64           2082242 ns/op            8826 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                       66           2067117 ns/op           84818 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                         63           2042757 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                  124           1150630 ns/op            8439 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                   122           1164423 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                     127           1123272 ns/op            8369 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     100           1301917 ns/op            8456 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      100           1352029 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        100           1269432 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  264            548089 ns/op            2288 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                    62           1993445 ns/op         8395392 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     265            538917 ns/op            2224 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1489            101459 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  499            281912 ns/op            2241 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1524             99605 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   280            508841 ns/op            2255 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1449             97467 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   513            282703 ns/op            2241 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1357            106303 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 386            363590 ns/op            2246 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       774            197625 ns/op          731728 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    63           2086395 ns/op            4543 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1382            102224 ns/op          421456 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              224            636177 ns/op            2354 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1266            111981 ns/op          421440 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                435            321069 ns/op            2244 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1606             88042 ns/op          366912 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              624            222457 ns/op            1755 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2416             62779 ns/op          244048 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1226690 ns/op            1374 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               481            290851 ns/op            2306 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                510            282145 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  512            279941 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                279            511116 ns/op            2319 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 285            504689 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   285            500497 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                     858            162548 ns/op            8504 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                      830            173063 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                        861            163331 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 2066             66103 ns/op            8452 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  2083             70274 ns/op           68466 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    2264             63000 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     208            685871 ns/op            8633 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      210            680131 ns/op           68468 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        216            662811 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  253            574464 ns/op            2355 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   187            731210 ns/op         8395512 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     261            545369 ns/op            2256 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1521            104763 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  447            316758 ns/op            2307 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1354            104310 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   256            557829 ns/op            2322 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1304            108548 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   448            312951 ns/op            2307 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1273            108099 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 386            370197 ns/op            2310 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       747            189592 ns/op          731728 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    63           2226507 ns/op            4607 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1398            100228 ns/op          421456 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              225            658777 ns/op            2418 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1288            111111 ns/op          421440 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                427            328844 ns/op            2308 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1638             86728 ns/op          366912 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              625            224390 ns/op            1819 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2277             59545 ns/op          244048 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1286584 ns/op            1438 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               445            298064 ns/op            2307 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                513            280648 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  518            282687 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                262            547375 ns/op            2321 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 265            542996 ns/op           17009 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   268            534052 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                     837            167998 ns/op            8506 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                      806            178258 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                        860            167094 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 1995             69418 ns/op            8453 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  1880             79993 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    2080             71628 ns/op            8420 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     187            761891 ns/op            8655 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      196            705467 ns/op           68466 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        218            657357 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  254            555456 ns/op            2354 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   181            779659 ns/op         8395515 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     262            538894 ns/op            2256 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1335            108890 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  486            283103 ns/op            2306 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1320            107109 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   288            498496 ns/op            2318 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1322            108536 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   507            278542 ns/op            2305 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1275            108178 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 394            358636 ns/op            2310 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       657            206298 ns/op          731728 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    69           2112249 ns/op            4584 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1209            116866 ns/op          421456 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              224            635621 ns/op            2418 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1189            121674 ns/op          421440 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                429            328293 ns/op            2308 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1449             98436 ns/op          366912 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              630            222394 ns/op            1819 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2113             63408 ns/op          244048 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict               99           1291369 ns/op            1440 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               614            229296 ns/op            2302 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                645            225273 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  672            213912 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                609            234058 ns/op            2302 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 631            225185 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   651            224836 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                     770            181556 ns/op            8512 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                      794            183368 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                        799            170581 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 3086             45686 ns/op            8445 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  2767             53028 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    3267             44515 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     250            571006 ns/op            8599 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      252            564576 ns/op           68467 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                        259            552159 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  302            472798 ns/op            2344 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   222            634487 ns/op         8395498 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     309            460872 ns/op            2256 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1315            106913 ns/op          367712 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  624            229207 ns/op            2302 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1336            108133 ns/op          367712 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   600            230777 ns/op            2302 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1273            110505 ns/op          381280 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   633            219178 ns/op            2301 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1248            110680 ns/op          381280 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 618            223496 ns/op            2302 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       687            205814 ns/op          731760 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    74           1783288 ns/op            4567 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1257            112333 ns/op          421488 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              205            693842 ns/op            2431 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1171            120186 ns/op          421472 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                574            248971 ns/op            2303 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1472             95358 ns/op          366944 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              674            206377 ns/op            1816 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2157             64724 ns/op          244080 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1336474 ns/op            1438 B/op          4 allocs/op
+PASS
+prior
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/local/labels               457            309166 ns/op            2243 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                456            312175 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/local/reg                  490            295540 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                258            557288 ns/op            2258 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 254            564375 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/reg                   259            549831 ns/op            2258 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                      57           2296621 ns/op            8882 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                       58           2327911 ns/op           84818 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/reg                         61           2276254 ns/op            8371 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                   97           1283364 ns/op            8459 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                   100           1280210 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                     100           1254044 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                      91           1443933 ns/op            8465 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                       97           1456206 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/reg                         97           1418746 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  236            606428 ns/op            2296 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                    56           2208781 ns/op         8395392 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     238            597587 ns/op            2224 B/op          4 allocs/op
+BenchmarkCSRNeighbors/local/fit                     1242            106682 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/local/predict                  462            310745 ns/op            2243 B/op          4 allocs/op
+BenchmarkCSRNeighbors/taxi/fit                      1335            105885 ns/op          367680 B/op         10 allocs/op
+BenchmarkCSRNeighbors/taxi/predict                   254            563149 ns/op            2258 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wide/fit                      1285            109883 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wide/predict                   458            307878 ns/op            2243 B/op          4 allocs/op
+BenchmarkCSRNeighbors/wideL1/fit                    1304            109913 ns/op          381248 B/op         10 allocs/op
+BenchmarkCSRNeighbors/wideL1/predict                 367            389879 ns/op            2248 B/op          4 allocs/op
+BenchmarkCSRNeighbors/many/fit                       702            200510 ns/op          731728 B/op         10 allocs/op
+BenchmarkCSRNeighbors/many/predict                    61           2263669 ns/op            4552 B/op          4 allocs/op
+BenchmarkCSRNeighbors/scattered/fit                 1206            112019 ns/op          421456 B/op         11 allocs/op
+BenchmarkCSRNeighbors/scattered/predict              204            703431 ns/op            2367 B/op          4 allocs/op
+BenchmarkCSRNeighbors/popular/fit                   1173            120618 ns/op          421440 B/op         10 allocs/op
+BenchmarkCSRNeighbors/popular/predict                409            350268 ns/op            2245 B/op          4 allocs/op
+BenchmarkCSRNeighbors/smallNorm/fit                 1498             95459 ns/op          366912 B/op         11 allocs/op
+BenchmarkCSRNeighbors/smallNorm/predict              585            240953 ns/op            1758 B/op          4 allocs/op
+BenchmarkCSRNeighbors/neighbors/fit                 2178             63859 ns/op          244048 B/op         11 allocs/op
+BenchmarkCSRNeighbors/neighbors/predict              100           1361011 ns/op            1374 B/op          4 allocs/op
+PASS
