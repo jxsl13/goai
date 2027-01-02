@@ -6,7 +6,6 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -613,6 +612,10 @@ func quantJambaMixerStep(ctx *backend.Context, jm *QuantJambaMixer, ls *MambaLay
 // logits match a full [QuantJamba.Forward] over the same prefix bit-for-bit.
 // Inference-only, like the rest of the type.
 func (m *QuantJamba) DecodeStep(ctx *backend.Context, st *JambaDecodeState, token int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, st, token, 0, true)
+}
+
+func (m *QuantJamba) decodeStep(ctx *backend.Context, st *JambaDecodeState, token, _ int, wantLogits bool) (*tensor.Tensor, error) {
 	if len(st.Mamba) != len(m.Layers) || len(st.K) != len(m.Layers) {
 		return nil, fmt.Errorf("nlp: Jamba decode state has %d/%d layers, model has %d", len(st.Mamba), len(st.K), len(m.Layers))
 	}
@@ -660,6 +663,9 @@ func (m *QuantJamba) DecodeStep(ctx *backend.Context, st *JambaDecodeState, toke
 				return nil, err
 			}
 		}
+		if !wantLogits && l == len(m.Layers)-1 {
+			return nil, nil
+		}
 		//perfscan:ignore PS6017 exec1-pooling resource-only: 1 alloc/8, ~1-2% ceiling, no wallclock
 		if x, err = exec1(ctx, backend.OpAdd, nil, x, mix); err != nil {
 			return nil, err
@@ -690,40 +696,13 @@ func (m *QuantJamba) DecodeStep(ctx *backend.Context, st *JambaDecodeState, toke
 }
 
 // Generate autoregressively decodes up to maxNew tokens after the prompt on the
-// quantized model, running the hybrid state (one DecodeStep per prompt and generated
-// token) and returns prompt+new. The sampler s selects each token (Greedy() for
+// quantized model, advancing the hybrid state one token at a time.
+// It returns the prompt and sampled tokens. The sampler s selects each token (Greedy() for
 // deterministic argmax). Jamba's attention is NoPE and its position sense lives in
 // the Mamba recurrences, so there is no context-length ceiling; memory grows only
 // through the attention layers' KV rows.
 func (m *QuantJamba) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	gc := generation.Resolve(opts)
-	if len(prompt) == 0 {
-		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
-	}
-	ctx := backend.NewContext()
-	st := m.NewDecodeState()
-	out := append([]int(nil), prompt...)
-	var logits *tensor.Tensor
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, st, tok)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-	}
-	for range maxNew {
-		next := sampleToken(s, logits, out)
-		out = append(out, next)
-		if gc.Stop(next, s) {
-			break
-		}
-		l, err := m.DecodeStep(ctx, st, next)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-	}
-	return out, nil
+	return generateQuantSteps(prompt, maxNew, m.Config.Vocab, s, opts, m.NewDecodeState, m.decodeStep)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized

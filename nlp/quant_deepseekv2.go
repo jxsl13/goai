@@ -6,7 +6,6 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -668,6 +667,10 @@ func (c *QuantDeepSeekV2Cache) Len() int {
 // so the logits match a full Forward over the same prefix bit for bit.
 // Inference-only (no tape).
 func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV2Cache, token, pos int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, cache, token, pos, true)
+}
+
+func (m *QuantDeepSeekV2) decodeStep(ctx *backend.Context, cache *QuantDeepSeekV2Cache, token, pos int, wantLogits bool) (*tensor.Tensor, error) {
 	cfg := m.Config
 	if pos < 0 || pos >= cfg.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, cfg.Ctx)
@@ -701,6 +704,10 @@ func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV
 		if err != nil {
 			return nil, err
 		}
+
+		if !wantLogits && l == len(m.Blocks)-1 {
+			return nil, nil
+		}
 		//perfscan:ignore PS6017 elementwise residual OpAdd decode, matmul-dominated
 		if x, err = exec1(ctx, backend.OpAdd, nil, x, a); err != nil {
 			return nil, err
@@ -730,42 +737,9 @@ func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV
 }
 
 // Generate autoregressively decodes up to maxNew tokens after the prompt with
-// the sampler s (one [QuantDeepSeekV2.DecodeStep] per prompt and generated
-// token), returning prompt+generated. Runs on backend.Default().
+// the sampler s, returning the prompt and generated tokens. Runs on backend.Default().
 func (m *QuantDeepSeekV2) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	gc := generation.Resolve(opts)
-	if len(prompt) == 0 {
-		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
-	}
-	ctx := backend.NewContext()
-	cache := m.NewCache()
-	out := append([]int(nil), prompt...)
-	var logits *tensor.Tensor
-	for pos, tok := range prompt {
-		l, err := m.DecodeStep(ctx, cache, tok, pos)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-	}
-	pos := len(prompt)
-	for range maxNew {
-		if pos >= m.Config.Ctx {
-			break
-		}
-		next := sampleToken(s, logits, out)
-		out = append(out, next)
-		if gc.Stop(next, s) {
-			break
-		}
-		l, err := m.DecodeStep(ctx, cache, next, pos)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-		pos++
-	}
-	return out, nil
+	return generateQuantSteps(prompt, min(maxNew, m.Config.Ctx-len(prompt)), m.Config.Vocab, s, opts, m.NewCache, m.decodeStep)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized

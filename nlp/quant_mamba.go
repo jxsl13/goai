@@ -6,7 +6,6 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -472,6 +471,10 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 // logits match a full [QuantMamba.Forward] over the same prefix bit-for-bit.
 // Inference-only, like the rest of the type.
 func (m *QuantMamba) DecodeStep(ctx *backend.Context, st *MambaDecodeState, token int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, st, token, 0, true)
+}
+
+func (m *QuantMamba) decodeStep(ctx *backend.Context, st *MambaDecodeState, token, _ int, wantLogits bool) (*tensor.Tensor, error) {
 	if len(st.Layers) != len(m.Layers) {
 		return nil, fmt.Errorf("nlp: Mamba decode state has %d layers, model has %d", len(st.Layers), len(m.Layers))
 	}
@@ -494,6 +497,9 @@ func (m *QuantMamba) DecodeStep(ctx *backend.Context, st *MambaDecodeState, toke
 			return nil, err
 		}
 	}
+	if !wantLogits {
+		return nil, nil
+	}
 	if x, err = m.Norm.Forward(ctx, x); err != nil {
 		return nil, err
 	}
@@ -501,39 +507,12 @@ func (m *QuantMamba) DecodeStep(ctx *backend.Context, st *MambaDecodeState, toke
 }
 
 // Generate autoregressively decodes up to maxNew tokens after the prompt on the
-// quantized model, running the O(1) recurrent state (one DecodeStep per token,
-// no KV-cache) and returns prompt+new. The sampler s selects each token
+// quantized model, running the O(1) recurrent state without
+// a KV-cache and returns prompt+new. The sampler s selects each token
 // (Greedy() for deterministic argmax). Unlike the attention twins there is no
 // context-length ceiling — the state is constant-size at any sequence length.
 func (m *QuantMamba) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	gc := generation.Resolve(opts)
-	if len(prompt) == 0 {
-		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
-	}
-	ctx := backend.NewContext()
-	st := m.NewDecodeState()
-	out := append([]int(nil), prompt...)
-	var logits *tensor.Tensor
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, st, tok)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-	}
-	for range maxNew {
-		next := sampleToken(s, logits, out)
-		out = append(out, next)
-		if gc.Stop(next, s) {
-			break
-		}
-		l, err := m.DecodeStep(ctx, st, next)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-	}
-	return out, nil
+	return generateQuantSteps(prompt, maxNew, m.Config.Vocab, s, opts, m.NewDecodeState, m.decodeStep)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized
