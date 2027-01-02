@@ -82,6 +82,8 @@ func matmulKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 }
 
 func init() {
+	std.add(backend.OpMatMul, tensor.F16, matmulKernel)
+	std.add(backend.OpMatMul, tensor.BF16, matmulKernel)
 	std.add(backend.OpMatMul, tensor.F32, matmulKernel)
 	std.add(backend.OpMatMul, tensor.F64, matmulKernel)
 	std.add(backend.OpTiedProjection, tensor.F32, tiedProjectionKernel)

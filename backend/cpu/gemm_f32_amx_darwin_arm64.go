@@ -152,12 +152,6 @@ func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, p
 	return true
 }
 
-//go:noescape
-func packWidenedAMXRows(dst *float64, src *float32, width, features, stride int)
-
-//go:noescape
-func narrowAMXTileF32(dst *float32, src *float64, stride, rows int)
-
 func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, stride int, featureMajor bool) {
 	if featureMajor {
 		packWidenedAMXRows(&dst[0], &src[start], width, features, stride)
