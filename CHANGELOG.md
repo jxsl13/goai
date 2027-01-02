@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated EMA and SWA updates, initialization and export. Eight-worker BF16 EMA updates for 524,288 weights fell from 2.78 ms to 58 µs on M2 Pro. [Weight averaging measurements](docs/benchmarking.md#weight-averaging-on-apple-m2-pro-2027-01-02)
+
 - Accelerated Fisher and MAS importance estimation for continual fine-tuning. Eight-worker BF16 Fisher estimation over eight samples of 524,288 weights fell from 46.09 to 0.30 ms on M2 Pro. [Importance measurements](docs/benchmarking.md#fisher-and-mas-importance-on-apple-m2-pro-2027-01-02)
 
 - Reduced Synaptic Intelligence state by 20% and accelerated mixed-precision continual fine-tuning. On eight M2 Pro workers a BF16 update for 524,288 weights fell from 3.77 ms to 90 µs. [SI measurements](docs/benchmarking.md#synaptic-intelligence-on-apple-m2-pro-2027-01-02)

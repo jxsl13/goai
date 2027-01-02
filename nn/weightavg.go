@@ -47,35 +47,7 @@ func (s *SWA) Update() error {
 		if p.Numel() != len(s.avg[pi]) {
 			return fmt.Errorf("nn: SWA param %d size changed: %d != %d", pi, p.Numel(), len(s.avg[pi]))
 		}
-		avg := s.avg[pi]
-		// Contiguous fast path: read the raw parameter slice in a tight loop
-		// instead of readGen's per-element closure (the same arithmetic, so
-		// bit-identical to the general path). denom is loop-invariant (s.n is
-		// bumped only after all params), matching the closure's / float64(s.n+1).
-		if p.IsContiguous() && p.Offset() == 0 {
-			switch p.Dtype() {
-			case tensor.F64:
-				d := p.Storage().F64()
-				//perfscan:ignore PS5001 SWA fast-path streaming divide, memory-bound
-				for i := range avg {
-					avg[i] += (d[i] - avg[i]) / denom
-				}
-				continue
-			case tensor.F32:
-				d := p.Storage().F32()
-				//perfscan:ignore PS5001 SWA F32 fast-path divide, memory-bound rare update
-				for i := range avg {
-					avg[i] += (float64(d[i]) - avg[i]) / denom
-				}
-				continue
-			}
-		}
-		idx := 0
-		//perfscan:ignore PS1002 readGen non-contiguous fallback; contiguous fast path exists above
-		readGen(p, func(w float64) {
-			avg[idx] += (w - avg[idx]) / denom
-			idx++
-		})
+		foldWeights(p, s.avg[pi], foldSWA, denom)
 	}
 	s.n++
 	return nil
@@ -99,18 +71,7 @@ type EMA struct {
 // NewEMA builds a weight EMA over params with the given decay, initialized to the current parameter
 // values (so the average tracks from the starting weights).
 func NewEMA(params []*tensor.Tensor, decay float64) *EMA {
-	e := &EMA{Params: params, Decay: decay, avg: make([][]float64, len(params))}
-	for i, p := range params {
-		avg := make([]float64, p.Numel())
-		idx := 0
-		//perfscan:ignore PS1002 NewEMA init closure, one-time construction
-		readGen(p, func(w float64) {
-			avg[idx] = w
-			idx++
-		})
-		e.avg[i] = avg
-	}
-	return e
+	return &EMA{Params: params, Decay: decay, avg: snapshot(params)}
 }
 
 // Update folds the current parameters into the exponential moving average:
@@ -120,31 +81,7 @@ func (e *EMA) Update() error {
 		if p.Numel() != len(e.avg[pi]) {
 			return fmt.Errorf("nn: EMA param %d size changed: %d != %d", pi, p.Numel(), len(e.avg[pi]))
 		}
-		avg := e.avg[pi]
-		// Contiguous fast path: raw slice loop, no per-element closure — the same
-		// decay update, so bit-identical to the general readGen path.
-		if p.IsContiguous() && p.Offset() == 0 {
-			switch p.Dtype() {
-			case tensor.F64:
-				d := p.Storage().F64()
-				for i := range avg {
-					avg[i] = float64(e.Decay*avg[i]) + float64((1-e.Decay)*d[i])
-				}
-				continue
-			case tensor.F32:
-				d := p.Storage().F32()
-				for i := range avg {
-					avg[i] = float64(e.Decay*avg[i]) + float64((1-e.Decay)*float64(d[i]))
-				}
-				continue
-			}
-		}
-		idx := 0
-		//perfscan:ignore PS1002 EMA readGen fallback branch; fast path above
-		readGen(p, func(w float64) {
-			avg[idx] = float64(e.Decay*avg[idx]) + float64((1-e.Decay)*w)
-			idx++
-		})
+		foldWeights(p, e.avg[pi], foldEMA, e.Decay)
 	}
 	return nil
 }
@@ -158,14 +95,24 @@ func materialize(ref []*tensor.Tensor, avg [][]float64) []*tensor.Tensor {
 	out := make([]*tensor.Tensor, len(ref))
 	for pi, p := range ref {
 		t := tensor.New(p.Dtype(), p.Shape())
-		a := avg[pi]
-		idx := 0
-		//perfscan:ignore PS1002 fillGen in materialize, infrequent eval-time only
-		fillGen(t, func() float64 {
-			v := a[idx]
-			idx++
-			return v
-		})
+		a := avg[pi][:p.Numel()]
+		if dst := flatF64(t); dst != nil {
+			copy(dst, a)
+		} else {
+			parStep(len(a), func(lo, hi int) {
+				if dst := flatF32(t); dst != nil {
+					accumMeanF32(dst[lo:hi], a[lo:hi], 1)
+					return
+				}
+				var buf [stepTile]float32
+				for i := lo; i < hi; i += stepTile {
+					end := min(i+stepTile, hi)
+					x := buf[:end-i]
+					accumMeanF32(x, a[i:end], 1)
+					storeStepTile(t, i, end, x)
+				}
+			})
+		}
 		out[pi] = t
 	}
 	return out

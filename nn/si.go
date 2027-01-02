@@ -171,43 +171,6 @@ func (s *SI) Importance() []*tensor.Tensor { return materialize(s.Params, s.bigO
 // tensors — pass them as the refParams argument of nn.EWCPenalty.
 func (s *SI) RefParams() []*tensor.Tensor { return materialize(s.Params, s.ref) }
 
-// snapshot copies params into a float64 master ([][]float64 by flat index).
-func snapshot(params []*tensor.Tensor) [][]float64 {
-	out := make([][]float64, len(params))
-	for pi, p := range params {
-		n := p.Numel()
-		//perfscan:ignore PS2008 snapshot per-param alloc, task-boundary resource-only
-		o := make([]float64, n)
-		out[pi] = o
-		// Contiguous F64/F32 read the typed backing slice directly (F64 is a plain
-		// copy) instead of the per-element AtF64(Unravel) dispatch; bit-identical.
-		if pf := flatF64(p); pf != nil {
-			copy(o, pf)
-			continue
-		}
-		if pf := flatF32(p); pf != nil {
-			for i := range o {
-				o[i] = float64(pf[i])
-			}
-			continue
-		}
-		if p.IsContiguous() {
-			var buf [stepTile]float32
-			for i := 0; i < n; i += stepTile {
-				end := min(i+stepTile, n)
-				for j, x := range loadStepTile(p, i, end, buf[:end-i]) {
-					o[i+j] = float64(x)
-				}
-			}
-			continue
-		}
-		for i := range n {
-			o[i] = p.AtF64(tensor.Unravel(i, p.Shape())...)
-		}
-	}
-	return out
-}
-
 // zeroLike allocates a float64 master of zeros matching params.
 func zeroLike(params []*tensor.Tensor) [][]float64 {
 	out := make([][]float64, len(params))
