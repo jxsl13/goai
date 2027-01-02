@@ -89,7 +89,11 @@ func solveCholFactor(l, b *tensor.Tensor, n, band int) *tensor.Tensor {
 			out[i] = (v / d) / d
 		}
 	} else if cols == 1 {
-		for i := range n {
+		first := 0
+		if band == n-1 && n >= 64 {
+			first = cholForward4(out, lf, n)
+		}
+		for i := first; i < n; i++ {
 			s := out[i]
 			for k := max(0, i-band); k < i; k++ {
 				s -= lf[i*step+k] * out[k]
@@ -350,9 +354,16 @@ func finishCholesky(l *tensor.Tensor, n, band int) (*tensor.Tensor, int, error) 
 	return l, band, nil
 }
 
-// cholDense solves a full-width panel in groups of four rows. Each
-// group below the diagonal depends only on completed pivots and its
-// own row prefixes, so workers need to synchronize once per panel.
+// A block row publishes the number of complete panels. Its own
+// diagonal counts as one panel. Workers claim rows in increasing
+// order within each panel, so both dependencies are always earlier
+// claims, even if the caller runs the entire job alone.
+type cholProgress struct {
+	next atomic.Int64
+	done atomic.Int64
+	_    [112]byte
+}
+
 func cholDense(l []float64, n int) error {
 	if n <= 80 {
 		return cholDiagonalPanel(l, n, 0, n)
@@ -361,60 +372,68 @@ func cholDense(l []float64, n int) error {
 	if workers == 1 || n < 224 {
 		return cholSerial(l, n)
 	}
-	const block = 40
-	end := block
-	if err := cholDiagonalPanel(l, n, 0, end); err != nil {
+	// Shorter panels benefit from limiting contention for the next row.
+	// Keep the panel width a multiple of four for the dot-product lanes.
+	if cholPanelNative && n < 896 {
+		workers = min(workers, max(4, n/112+1))
+	}
+	return cholPipeline(l, n, workers, 16)
+}
+
+func cholPipeline(l []float64, n, workers, block int) error {
+	if err := cholDiagonalPanel(l, n, 0, block); err != nil {
 		return err
 	}
-	// A parallel panel has a full successor block. Part zero updates its
-	// rows and factors it while other parts solve independent rows below.
-	// The next dispatch waits for both tasks before reading those pivots.
-	var panel struct {
-		first, end, groups, parts int
-		err                       error
-	}
-	run := func(lo, hi int) {
-		const lead = block / 4
-		for part := lo; part < hi; part++ {
-			start, stop := 0, lead
-			if part != 0 {
-				rest := panel.groups - lead
-				start = lead + rest*(part-1)/(panel.parts-1)
-				stop = lead + rest*part/(panel.parts-1)
-			}
-			for g := start; g < stop; g++ {
-				cholPanel(l, n, panel.first, panel.end, panel.end+4*g)
-			}
-			if part == 0 {
-				panel.err = cholDiagonalPanel(l, n, panel.end, panel.end+block)
+	count := (n + block - 1) / block
+	progress := make([]cholProgress, count)
+	progress[0].done.Store(1)
+	var failed atomic.Bool
+	var failure error
+	parallel.Rows(workers, func(_, _ int) {
+		for panel := 0; panel < count-1; panel++ {
+			p := &progress[panel]
+			first := panel * block
+			end := first + block
+			for {
+				row := panel + int(p.next.Add(1))
+				if row >= count {
+					break
+				}
+				current := &progress[row]
+				for spins := 0; p.done.Load() <= int64(panel) || current.done.Load() < int64(panel); spins++ {
+					if failed.Load() {
+						return
+					}
+					if spins == 2047 {
+						runtime.Gosched()
+						spins = 0
+					}
+				}
+				start := row * block
+				stop := min(start+block, n)
+				i := start
+				for ; i+4 <= stop; i += 4 {
+					cholPanel(l, n, first, end, i)
+				}
+				if i < stop {
+					cholPanelTail(l, n, first, end, i)
+				}
+				done := panel + 1
+				if row == done {
+					// Only this worker can advance the diagonal. Later
+					// panels wait for the extra completion below.
+					if err := cholDiagonalPanel(l, n, start, stop); err != nil {
+						failure = err
+						failed.Store(true)
+						return
+					}
+					done++
+				}
+				current.done.Store(int64(done))
 			}
 		}
-	}
-	for first := 0; end < n; first += block {
-		next := min(end+block, n)
-		groups := (n - end) / 4
-		concurrent := groups > block/4 && (n-end)*block*end >= 1<<19
-		if concurrent {
-			panel.first, panel.end, panel.groups = first, end, groups
-			panel.parts = min(workers, groups-block/4+1)
-			parallel.Rows(panel.parts, run)
-			if panel.err != nil {
-				return panel.err
-			}
-		} else {
-			for g := 0; g < groups; g++ {
-				cholPanel(l, n, first, end, end+4*g)
-			}
-		}
-		cholPanelTail(l, n, first, end, end+4*groups)
-		if !concurrent {
-			if err := cholDiagonalPanel(l, n, end, next); err != nil {
-				return err
-			}
-		}
-		end = next
-	}
-	return nil
+	})
+	return failure
 }
 
 // Without competing workers use wider panels and avoid dispatch state.
@@ -691,4 +710,34 @@ func copySymmetric(dst, src []float64, n, stride int) bool {
 		run(0, strips)
 	}
 	return !invalid.Load()
+}
+
+// Four consecutive forward solves share the same prefix of the
+// solution. Keep each subtraction chain in increasing column order,
+// then finish the four-by-four triangular system in dependency order.
+func cholForward4(out, l []float64, n int) int {
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		x0, x1, x2, x3 := l[i*n:][:i+1], l[(i+1)*n:][:i+2], l[(i+2)*n:][:i+3], l[(i+3)*n:][:i+4]
+		y := out[i:][:4]
+		a, b, c, d := y[0], y[1], y[2], y[3]
+		for k, v := range out[:i] {
+			a -= x0[k] * v
+			b -= x1[k] * v
+			c -= x2[k] * v
+			d -= x3[k] * v
+		}
+		a /= x0[i]
+		b -= x1[i] * a
+		c -= x2[i] * a
+		d -= x3[i] * a
+		b /= x1[i+1]
+		c -= x2[i+1] * b
+		d -= x3[i+1] * b
+		c /= x2[i+2]
+		d -= x3[i+2] * c
+		d /= x3[i+3]
+		y[0], y[1], y[2], y[3] = a, b, c, d
+	}
+	return i
 }
