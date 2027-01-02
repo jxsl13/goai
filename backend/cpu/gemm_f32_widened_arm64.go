@@ -14,13 +14,24 @@ type widenedGemmOperand struct {
 }
 
 func matmulWidenedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
+	// Give the narrow matrix tile first choice only for longer
+	// adapter gradients. The short head kernel wins on short batches.
+	tryFirst := narrowGradientAMX(a, b, m, k, n)
+	if tryFirst && matmulWidenedF32AMX(a, b, out, m, k, n) {
+		return true
+	}
 	if (k <= 12 || n == 8 || n == 16) && shortHeadGradient(a, b, out, m, k, n) {
 		return true
 	}
-	if matmulWidenedF32AMX(a, b, out, m, k, n) {
+	if !tryFirst && matmulWidenedF32AMX(a, b, out, m, k, n) {
 		return true
 	}
 	return matmulWidenedF32NEON(a, b, out, m, k, n)
+}
+
+func narrowGradientAMX(a, b *tensor.Tensor, m, k, n int) bool {
+	return (n == 16 || n == 8 && k == 128) && m >= 256 && m <= 512 && m%16 == 0 && k >= 64 && k <= 128 &&
+		a.Strides()[0] == 1 && b.Strides()[1] == 1
 }
 
 // matmulWidenedF32NEON widens each input once and runs the float64 tile in

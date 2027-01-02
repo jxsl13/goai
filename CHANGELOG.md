@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added narrow M2 matrix tiles for rank-8 and rank-16 adapter training. Single-worker pure Go rank-8 dense updates fell from 89.75 to 70.44 µs. [Narrow adapter measurements](docs/benchmarking.md#narrow-adapter-products-on-apple-m2-pro-2027-01-02)
+
 - Vectorized FP32 LoRA and QLoRA workspace output and gradient scaling on ARM64. Prepared rank-16 dense updates with Accelerate fell from 51.93 to 32.34 µs on M2 Pro. [Adapter update measurements](docs/benchmarking.md#arm64-adapter-updates-on-apple-m2-pro-2027-01-02)
 
 - Added prepared LoRA and QLoRA batches for repeated adapter training on fixed inputs. Eight-worker rank-8 NF4 updates including AdamW fell from 216 to 42 µs with Accelerate after preparing the frozen projection. [Adapter measurements](docs/benchmarking.md#prepared-lora-and-qlora-updates-on-apple-m2-pro-2027-01-02)

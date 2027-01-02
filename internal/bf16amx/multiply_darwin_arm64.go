@@ -44,7 +44,7 @@ func PackTransposeF64(dst, src *float64, width, features, stride int) {
 func TransposeBlockF64(dst, src *float64, width, features, stride, dstStride int)
 
 // PackTransposeF32 widens a strided FP32 panel into feature-major FP64
-// storage for TileF64. Width must be 16 or 32, features a positive
+// storage for TileF64. Width must be 8, 16 or 32, features a positive
 // multiple of four and stride the source row pitch in elements.
 //
 //go:noescape
@@ -332,3 +332,10 @@ func Dequantized(input, output []float32, m, n, k int,
 }
 
 var dequantizedRows = sync.Pool{New: func() any { return new([]float32) }}
+
+// NarrowF64 stores one contiguous 16 by 8 or 16 by 16 tile. Input
+// panels are feature-major and aligned to their row sizes, with 16
+// activations and width weights per feature. k must be positive.
+//
+//go:noescape
+func NarrowF64(activation, weights, output *float64, k, width int)

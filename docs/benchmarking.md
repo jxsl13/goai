@@ -15,6 +15,60 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Narrow adapter products on Apple M2 Pro, 2027-01-02
+
+The default CPU build can now pack one 8- or 16-column right panel
+and reuse it across 16-row output tiles on physical M2 systems.
+Each product widens FP32 operands to FP64, visits features in order
+and converts the finished tile back to FP32. The kernel uses only
+the live matrix banks, avoiding a padded 32-column result. Tests
+compare all cells with ordered fused multiply-add, check both sides
+of the output buffer, and cover padded and transposed views and NaNs.
+
+The [first sweep](../internal/benchcompare/leadership/evidence/m2-adapter-panels-20270102/timings.csv)
+compared a transposed-product pilot with direct narrow tiles.
+The direct path reduced the 32 × 1024 × 16 adapter input-gradient
+product from 61.22 to 15.43 µs on one worker. It also slowed the
+1024 × 16 × 8 weight gradient on eight workers from 5.01 to 20.41 µs.
+That short gradient stays on NEON. The final choice keeps the existing
+transposed rank-16 path for shapes where it was already effective.
+A separate experiment delaying output conversion gave inconsistent
+results and was dropped.
+
+The [control](../internal/benchcompare/leadership/evidence/m2-adapter-panels-20270102/control.csv)
+compares the final dispatch against `e146361fb` and the unrestricted
+pilot. Median microseconds per prepared FP32 update include forward,
+both adapter gradients and AdamW, excluding input gradients and
+one-time preparation. GoAI and PyTorch 2.12.1 eager CPU both cache
+the frozen projection. PyTorch uses native FP32 products and fused
+AdamW. The [prepared adapter procedure](#prepared-lora-and-qlora-updates-on-apple-m2-pro-2027-01-02)
+describes the shared NF4, token and weight fixtures.
+
+| Workers | Base | Rows × width × rank | Before | After | PyTorch |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 1 | Dense | 16 × 1024 × 8 | 89.75 | 70.44 | 92.29 |
+| 1 | NF4 | 16 × 1024 × 8 | 89.79 | 70.33 | 90.43 |
+| 1 | Dense | 64 × 512 × 16 | 134.46 | 116.35 | 94.37 |
+| 1 | NF4 | 64 × 512 × 16 | 136.34 | 118.36 | 93.46 |
+| 8 | Dense | 16 × 1024 × 8 | 85.47 | 73.93 | 190.84 |
+| 8 | NF4 | 16 × 1024 × 8 | 85.68 | 74.11 | 191.07 |
+| 8 | Dense | 64 × 512 × 16 | 126.11 | 115.72 | 184.53 |
+| 8 | NF4 | 64 × 512 × 16 | 128.09 | 115.78 | 188.18 |
+
+All eight GoAI update medians improved by 1.09–1.28×. PyTorch still
+won both single-worker rank-16 cases. The largest isolated improvement
+in the control was 4.04× for the 32 × 1024 × 16 input gradient.
+The previously slower short weight gradient took 5.25 µs versus 5.15 µs
+on the same NEON path.
+
+Copy `nn/lora_products_bench_test.go` to the base revision, then use
+Go 1.27.5 to build both revisions with
+`CGO_ENABLED=0 go test -c -o /tmp/binary ./nn` using distinct paths.
+With the exported NF4 files, run
+`python internal/benchcompare/adapter_products.py /tmp/adapter-nf4 /tmp/before /tmp/after`.
+An optional fourth argument supplies a pilot binary. Each of eight
+alternating rounds measures 128 warm calls at one and eight workers.
+
 ## ARM64 adapter updates on Apple M2 Pro, 2027-01-02
 
 A single-worker profile of prepared FP32 LoRA updates put 14% of

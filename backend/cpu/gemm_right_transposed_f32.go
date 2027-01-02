@@ -51,7 +51,8 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	}
 	// Full tiles also handle the frozen projection's input gradient.
 	fullTiles := m >= 16 && m%16 == 0 && k >= 32 && k <= 2048 && n >= 64 && n <= 2048
-	if (fullTiles || m >= 8 && n >= 8192 || compactProjection(m, k, n)) && matmulWidenedF32AMX(a, b, out, m, k, n) {
+	adapter := m >= 16 && (n == 8 || n == 16)
+	if (fullTiles || adapter || m >= 8 && n >= 8192 || compactProjection(m, k, n)) && matmulWidenedF32AMX(a, b, out, m, k, n) {
 		return true
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()

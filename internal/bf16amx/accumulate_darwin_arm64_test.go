@@ -132,3 +132,44 @@ func TestTransposePanelStride(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowF64(t *testing.T) {
+	if !Available() {
+		t.Skip("physical M2 AMX unavailable")
+	}
+	for _, width := range []int{8, 16} {
+		for _, k := range []int{1, 3, 64, 127, 1024} {
+			aligned := func(n int) []float64 {
+				data := make([]float64, n+32)
+				return alignBF16AMXF64(data, 256)[:n]
+			}
+			a, b := aligned(16*k), aligned(width*k)
+			for i := range a {
+				a[i] = math.Sin(float64(i) * 0.71)
+			}
+			for i := range b {
+				b[i] = math.Cos(float64(i) * 0.37)
+			}
+			buf := aligned(16*width + 64)
+			for i := range buf {
+				buf[i] = 123
+			}
+			dst := buf[32:][:16*width]
+			NarrowF64(&a[0], &b[0], &dst[0], k, width)
+			for i := range 32 {
+				if buf[i] != 123 || buf[len(buf)-1-i] != 123 {
+					t.Fatalf("width %d k %d overran output", width, k)
+				}
+			}
+			for i, v := range dst {
+				var want float64
+				for p := range k {
+					want = math.FMA(a[p*16+i/width], b[p*width+i%width], want)
+				}
+				if math.Float64bits(v) != math.Float64bits(want) {
+					t.Fatalf("width %d k %d cell %d got %g want %g", width, k, i, v, want)
+				}
+			}
+		}
+	}
+}

@@ -1,7 +1,7 @@
 #include "textflag.h"
 
 // Pack contiguous groups of output rows or columns into F64 feature rows.
-// width is 16 or 32 and features is positive.
+// width is 8, 16 or 32 and features is positive.
 TEXT ·packWidenedAMXRows(SB), NOSPLIT, $0-40
 	MOVD dst+0(FP), R0
 	MOVD src+8(FP), R1
