@@ -111,3 +111,47 @@ func TestExportBoostQueryDeep(t *testing.T) {
 	}
 	writeBoostExport(t, dir, tc, x, q, y, z, l, truth, pred, prob, reg, cls)
 }
+
+// Compare split reuse at larger ensemble sizes. The mixed control
+// populates all five signal coordinates on every query.
+func BenchmarkBoostQueryRounds(b *testing.B) {
+	tc := sparseBoostCases[2]
+	x, y, l, q, _, _ := tc.input()
+	train := regTreeCSR(x)
+	mixed := gmmRows(len(q), tc.d)
+	for i, row := range mixed {
+		copy(row, q[i])
+		for j := range 5 {
+			row[j] = float64((i+j)%101+1) / 50
+		}
+	}
+	for _, rounds := range []int{32, 96, 192} {
+		tc.rounds = rounds
+		reg, cls := NewGradientBoostingRegressor(tc.opts(false)...), NewGradientBoostingClassifier(tc.opts(false)...)
+		if err := reg.FitCSR(train, y); err != nil {
+			b.Fatal(err)
+		}
+		if err := cls.FitCSR(train, l); err != nil {
+			b.Fatal(err)
+		}
+		for i, rows := range [][][]float64{q, mixed} {
+			checkBoostQueries(b, reg, cls, rows)
+			query := regTreeCSR(rows)
+			name := fmt.Sprintf("%d/%s", rounds, []string{"sparse", "mixed"}[i])
+			b.Run(name+"/reg", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := reg.PredictCSR(query); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run(name+"/cls", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := cls.PredictProbaCSR(query); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
