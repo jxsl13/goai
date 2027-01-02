@@ -21,6 +21,19 @@ var sparseRegForestCases = []sparseRegForestCase{
 	{sparseRegCase{"offset", 1024, 128, 5, 8}, 8, 0},
 	{sparseRegCase{"all", 1024, 128, 6, 8}, 8, 128},
 	{sparseRegCase{"control", 1024, 64, 0, 9}, 8, 0},
+	{sparseRegCase{"allQuantized", 1024, 128, 6, 8}, 8, 128},
+	{sparseRegCase{"allOffset", 1024, 128, 6, 8}, 8, 128},
+	{sparseRegCase{"allWide", 1024, 512, 5, 8}, 12, 512},
+}
+
+func (tc sparseRegForestCase) data() ([][]float64, []float64, [][]float64, []float64) {
+	switch tc.name {
+	case "allQuantized":
+		tc.name = "quantized"
+	case "allOffset":
+		tc.name = "offset"
+	}
+	return tc.sparseRegCase.data()
 }
 
 func (tc sparseRegForestCase) model() *RandomForestRegressor {

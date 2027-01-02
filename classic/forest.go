@@ -100,8 +100,7 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 		n = len(yf)
 		if csr == nil {
 			codes = regressionCodes(x)
-			if codes == nil && n >= 128 && n <= 1<<24 && d >= 64 && d <= binaryMaxFeatures && nt >= 4 &&
-				(cfg.tree.maxFeatures < d || screenRegressionTargets(yf)) {
+			if codes == nil && n >= 128 && n <= 1<<24 && d >= 64 && d <= binaryMaxFeatures && nt >= 4 {
 				csr = compressSparseRows(x)
 				if csr != nil {
 					defer releaseCompressedRows(csr)
@@ -124,6 +123,7 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 	}
 	var ranks *forestRanks
 	var columns *forestColumns
+	var bootstrap *bootstrapRanks
 	if csr != nil {
 		if !regression || cfg.tree.maxFeatures < d {
 			columns = newForestColumns(*csr)
@@ -135,6 +135,11 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 				if !forestNegativeZero(x) {
 					x = nil
 				}
+			}
+		} else if nt >= 2 && n >= treeRadixCutoff {
+			bootstrap = rankBootstrap(*csr)
+			if x != nil && !forestNegativeZero(x) {
+				x = nil
 			}
 		}
 	} else if binary == nil && codes == nil {
@@ -153,7 +158,10 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 		gb.sample = grownTo(gb.sample, n)
 		var sparse *sparseForestBuilder
 		var reg *sparseRegForest
-		if columns != nil && regression {
+		var all *bootstrapWorker
+		if bootstrap != nil {
+			all = bootstrap.worker(n, cfg.tree, x != nil)
+		} else if columns != nil && regression {
 			reg = columns.regBuilder(cfg.tree, x, yf, *csr)
 			defer reg.release()
 		} else if columns != nil {
@@ -175,7 +183,9 @@ func (cfg forestConfig) fitTrees(x [][]float64, csr *CSR, yi []int, yf []float64
 			mu.Unlock()
 
 			if regression && csr != nil {
-				if reg != nil {
+				if all != nil {
+					trees[t] = all.build(bootstrap, *csr, x, yf, gb.sample)
+				} else if reg != nil {
 					trees[t] = reg.build(gb.sample, seed)
 				} else {
 					trees[t] = bootstrapRegTree(*csr, x, yf, gb.sample, cfg.tree)

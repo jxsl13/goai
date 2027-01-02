@@ -78,7 +78,6 @@ type sparseRegForest struct {
 	*sparseForestBuilder
 	replay sparseRegressionTree
 	source CSR
-	masked []float64
 	active []int
 	single []cartEntry
 	epoch  int

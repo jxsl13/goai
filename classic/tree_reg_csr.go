@@ -85,6 +85,7 @@ type sparseRegressionTree struct {
 	order    []cartEntry
 	tmp      []cartEntry
 	negative map[uint32][]int
+	masked   []float64
 }
 
 func (b *cartBuilder) buildSparseRegression(x CSR) *cartNode {
@@ -220,7 +221,7 @@ func (r *sparseRegressionTree) grow(idx []int, data []cartEntry, depth int) *car
 			continue
 		}
 		if !(margin < variance) {
-			r.exactSplit(r.ordered(idx, col, col[0].feature), col, &best)
+			r.replaySplit(idx, col, &best)
 			continue
 		}
 		estimate := r.estimate(col, n, sum, sq)
@@ -235,7 +236,7 @@ func (r *sparseRegressionTree) grow(idx []int, data []cartEntry, depth int) *car
 			continue
 		}
 		col := candidate.col
-		r.exactSplit(r.ordered(idx, col, col[0].feature), col, &best)
+		r.replaySplit(idx, col, &best)
 	}
 	if best.col == nil {
 		return node
@@ -408,4 +409,18 @@ func orderedCartEntries(x CSR) []cartEntry {
 		i = j
 	}
 	return data
+}
+
+func (r *sparseRegressionTree) replaySplit(idx []int, col []cartEntry, best *cartSparseSplit) {
+	f := col[0].feature
+	if r.tiny == nil && len(idx) >= treeRadixCutoff && len(r.negative[f]) == 0 {
+		split := 0
+		for split < len(col) && col[split].value < 0 {
+			split++
+		}
+		if r.orderedNonzero(idx, col, col, split, best) {
+			return
+		}
+	}
+	r.exactSplit(r.ordered(idx, col, f), col, best)
 }

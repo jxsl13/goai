@@ -40,6 +40,12 @@ func (r *sparseRegForest) replayColumn(idx []int, col []cartEntry, best *cartSpa
 	if len(nz) == 0 {
 		return true
 	}
+	return r.replay.orderedNonzero(idx, nz, col, split, best)
+}
+
+// A standalone sparse tree also has the nonzero draws in stable
+// order. Use the same prefix calculation for its exact candidates.
+func (r *sparseRegressionTree) orderedNonzero(idx []int, nz, col []cartEntry, split int, best *cartSparseSplit) bool {
 	zeros := len(idx) - len(nz)
 	var sum, sq float64
 	for _, e := range nz[:split] {
