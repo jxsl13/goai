@@ -13,6 +13,8 @@ type nbZero struct{ score, magnitude float64 }
 
 func (m *GaussianNB) prepareZeros() {
 	m.zero = nil
+	m.exclusive = nil
+	m.zeroBound = 0
 	if m.nFeat < 96 || m.nFeat > 1<<20 {
 		return
 	}
@@ -34,12 +36,75 @@ func (m *GaussianNB) prepareZeros() {
 		z[c] = nbZero{score, mag}
 	}
 	m.zero = z
+	if len(z) < 4 || !(m.epsilon > 0) {
+		return
+	}
+	// Store a one-based candidate for a feature only if every other
+	// class has zero mean and variance equal to smoothing alone.
+	for _, base := range z {
+		m.zeroBound = max(m.zeroBound, base.magnitude)
+	}
+	for j := range m.nFeat {
+		owner := 0
+		for c, row := range m.theta {
+			if row[j] == 0 && m.sigma[c][j] == m.epsilon {
+				continue
+			}
+			if owner != 0 {
+				owner = 0
+				break
+			}
+			owner = c + 1
+		}
+		if owner != 0 {
+			if m.exclusive == nil {
+				m.exclusive = make([]int, m.nFeat)
+			}
+			m.exclusive[j] = owner
+		}
+	}
+}
+
+// For an exclusive coordinate all rivals pay at least the same
+// quadratic loss. Bound their remaining positive terms by zeroBound
+// and the candidate's negative terms by its zero magnitude plus its
+// stored-coordinate losses. The factor of two covers rounding with
+// ample slack for at most 2^20 features. A gap above 750 also makes
+// every losing exponential round to zero.
+func nbExclusiveWinner[I int | uint16](m *GaussianNB, cols []I, values []float64) int {
+	for i, index := range cols {
+		c := m.exclusive[index] - 1
+		if c < 0 {
+			continue
+		}
+		x := values[i]
+		loss := .5 * x * x * (1 / m.epsilon)
+		if !(loss > 2*(m.zeroBound+750) && loss < 1e280) {
+			continue
+		}
+		bound := m.zero[c].magnitude
+		theta, inv := m.theta[c], m.invSigma[c]
+		for p, j := range cols {
+			delta := values[p] - theta[j]
+			bound += .5 * delta * delta * inv[j]
+		}
+		if loss > 2*(m.zeroBound+bound+750) {
+			return c
+		}
+		break
+	}
+	return -1
 }
 
 // Replace only the quadratic losses of stored features. The dense
 // and sparse sums have different rounding, so accept only when the
 // largest two scores remain separated under either evaluation order.
 func nbSparseWinner[I int | uint16](m *GaussianNB, cols []I, values []float64, proba bool) int {
+	if m.exclusive != nil {
+		if c := nbExclusiveWinner(m, cols, values); c >= 0 {
+			return c
+		}
+	}
 	best, second := math.Inf(-1), math.Inf(-1)
 	winner := -1
 	var bound float64
@@ -104,6 +169,7 @@ func (m *GaussianNB) sparseBatch(x [][]float64, rows []float64, labels []int, pr
 		}
 	}
 	work := func(lo, hi int) {
+		var replay nbReplay
 		for i := lo; i < hi; i++ {
 			c := m.probeSparse(x[i], proba)
 			if labels != nil {
@@ -115,6 +181,10 @@ func (m *GaussianNB) sparseBatch(x [][]float64, rows []float64, labels []int, pr
 			} else {
 				dst := rows[i*k:][:k]
 				if c < 0 {
+					if k >= 8 && k <= 512 && d <= nbWideFeatures {
+						replay.add(m, x[i], dst)
+						continue
+					}
 					m.jointInto(x[i], dst)
 					nbNormalize(dst)
 				} else {
@@ -123,6 +193,7 @@ func (m *GaussianNB) sparseBatch(x [][]float64, rows []float64, labels []int, pr
 				}
 			}
 		}
+		replay.finish(m)
 	}
 	if len(x)*(d+16*k) >= 1<<17 && runtime.GOMAXPROCS(0) > 1 {
 		parallel.Rows(len(x), work)
@@ -130,4 +201,47 @@ func (m *GaussianNB) sparseBatch(x [][]float64, rows []float64, labels []int, pr
 		work(0, len(x))
 	}
 	return true
+}
+
+// Group unresolved posteriors even when separated by confident
+// predictions. Only the exact ordered scoring kernel writes their
+// probabilities. Keep row references local to this worker.
+type nbReplay struct {
+	src, dst [16][]float64
+	count    int
+	scores   *nbBuffer
+}
+
+func (r *nbReplay) add(m *GaussianNB, src, dst []float64) {
+	r.src[r.count], r.dst[r.count] = src, dst
+	r.count++
+	if r.count == len(r.src) {
+		r.flush(m)
+	}
+}
+
+func (r *nbReplay) flush(m *GaussianNB) {
+	k := len(m.classes)
+	if r.scores == nil {
+		r.scores = nbScratch(k)
+	}
+	out := r.scores.packed[:r.count*k]
+	m.scoreRange(r.src[:r.count], out, nil, true, 16, 0, 1, nil)
+	for i, dst := range r.dst[:r.count] {
+		copy(dst, out[i*k:][:k])
+	}
+	r.count = 0
+}
+
+func (r *nbReplay) finish(m *GaussianNB) {
+	if r.count >= 4 {
+		r.flush(m)
+	}
+	for i, dst := range r.dst[:r.count] {
+		m.jointInto(r.src[i], dst)
+		nbNormalize(dst)
+	}
+	if r.scores != nil {
+		r.scores.release()
+	}
 }
