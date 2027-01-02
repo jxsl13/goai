@@ -38,6 +38,10 @@ func (m *QuantMixtral) embedOne(token int) (*tensor.Tensor, error) {
 // for Mixtral's k=2 of E=8). Because Forward runs the identical sparse kernel sequence,
 // a KV-cache decode matches the full Forward up to f32 reassociation. Inference-only.
 func (m *QuantMixtral) DecodeStep(ctx *backend.Context, cache *MixtralCache, token, pos int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, cache, token, pos, true)
+}
+
+func (m *QuantMixtral) decodeStep(ctx *backend.Context, cache *MixtralCache, token, pos int, wantLogits bool) (*tensor.Tensor, error) {
 	if pos < 0 || pos >= m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
@@ -77,6 +81,9 @@ func (m *QuantMixtral) DecodeStep(ctx *backend.Context, cache *MixtralCache, tok
 		}
 		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
+		if !wantLogits && l == len(m.Blocks)-1 {
+			return nil, nil
+		}
 		// single query at the last position attends to all cached keys → no causal mask
 		//perfscan:ignore PS6016,PS6017 MHA attrs-literal dispatch, kernel-dominated | MHA op dispatch, kernel dominates, no lever
 		a, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}, q, kNew, vNew)
@@ -158,7 +165,7 @@ func (m *QuantMixtral) Generate(prompt []int, maxNew int, s TokenSampler, opts .
 		logits, err = m.prefillLastLogits(ctx, cache, prompt, maxNew)
 	} else {
 		for i, token := range prompt {
-			logits, err = m.DecodeStep(ctx, cache, token, i)
+			logits, err = m.decodeStep(ctx, cache, token, i, i == pos-1)
 			if err != nil {
 				break
 			}

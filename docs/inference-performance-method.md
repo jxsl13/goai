@@ -5,6 +5,22 @@ extension of a conversation, a request to score every input token and a single
 generated token can exercise four different paths in the same decoder. Pick
 one, record its output, and change one variable at a time.
 
+## Generalize the optimization
+
+When a benchmark reveals a win at one shape, identify the property
+that makes it safe. Search sibling kernels and model loops for
+that same property. Share the decision where possible and keep
+model-specific state updates local. A measured dimension is a test
+case. Use it as a dispatch condition only when the hardware,
+layout or a measured crossover requires it.
+
+Test the smallest legal input, uneven tails, both sides of any
+threshold and a substantially different shape. Include a second
+architecture or layout that shares the property and a control
+that should keep its old behavior. Record exclusions and
+regressions. Recheck the end-to-end request after broadening
+the dispatch.
+
 ## Establish the baseline
 
 Record the Go revision and toolchain, device, model revision and file hash,
@@ -2390,6 +2406,12 @@ Compare complete output and response time in both cases.
      both versions and compare full distributions and held-out
      token losses. Report these separately from latency.
      [IQ4_XS with Q8_K inputs](perf-notes-omlx.md#optional-q8_k-activations-for-iq4_xs).
+237. Count the rows that actually feed a sampler. Trace the last
+     state update in each decoder and skip later operations for
+     unobserved prompt rows. Check the last generated token too.
+     Compare complete score vectors at every sampling point with
+     public single-token decoding, including the first continuation.
+     [Quantized generation across 14 models](perf-notes-quant-generation.md).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

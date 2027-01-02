@@ -5,7 +5,6 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -235,6 +234,10 @@ func (m *QuantFalcon) embedOne(token int) (*tensor.Tensor, error) {
 // residual, final LayerNorm, head — so a KV-cache decode matches the full Forward
 // (same kernel sequence per row). Inference-only, like the rest of the type.
 func (m *QuantFalcon) DecodeStep(ctx *backend.Context, cache *FalconCache, token, pos int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, cache, token, pos, true)
+}
+
+func (m *QuantFalcon) decodeStep(ctx *backend.Context, cache *FalconCache, token, pos int, wantLogits bool) (*tensor.Tensor, error) {
 	if pos < 0 || pos >= m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
@@ -273,6 +276,9 @@ func (m *QuantFalcon) DecodeStep(ctx *backend.Context, cache *FalconCache, token
 		}
 		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
+		if !wantLogits && l == len(m.Blocks)-1 {
+			return nil, nil
+		}
 		// single query attends all cached keys → no causal mask; MQA via KVHeads=1
 		//perfscan:ignore PS6016,PS6017 OpMHA dispatch; attention matmul-dominated, no host loop | OpMHA dispatch; attention matmul-dominated orchestr
 		a, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}, q, kNew, vNew)
@@ -308,40 +314,7 @@ func (m *QuantFalcon) DecodeStep(ctx *backend.Context, cache *FalconCache, token
 // deterministic argmax). Stops at the context limit. The same shape as
 // [QuantStarCoder2.Generate].
 func (m *QuantFalcon) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	gc := generation.Resolve(opts)
-	if len(prompt) == 0 {
-		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
-	}
-	ctx := backend.NewContext()
-	cache := m.NewCache()
-	out := append([]int(nil), prompt...)
-	var logits *tensor.Tensor
-	pos := 0
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, cache, tok, pos)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-		pos++
-	}
-	for range maxNew {
-		if pos >= m.Config.Ctx {
-			break
-		}
-		next := sampleToken(s, logits, out)
-		out = append(out, next)
-		if gc.Stop(next, s) {
-			break
-		}
-		l, err := m.DecodeStep(ctx, cache, next, pos)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-		pos++
-	}
-	return out, nil
+	return generateQuantSteps(prompt, min(maxNew, m.Config.Ctx-len(prompt)), m.Config.Vocab, s, opts, m.NewCache, m.decodeStep)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized
