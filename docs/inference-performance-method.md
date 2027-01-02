@@ -2527,6 +2527,16 @@ Compare complete output and response time in both cases.
      engine so existing differences are visible.
      [Matched Metal prompts](perf-notes-omlx.md#matched-metal-prompts).
 
+249. Check precision and weight formats per projection. A model
+     labeled Q4_K_M can spend much of its time in Q5_0. Compare
+     lengths on either side of the precision switch. Count how
+     often each group decodes a weight, then test reuse within
+     the original reduction and with matrix instructions. Verify
+     the actual context capacity in each engine's logs. When the
+     leading token changes, check both scores against independent
+     references and repeat the comparison on fixed continuations.
+     [Gemma 3 FP32 projections](perf-notes-quant-prefill.md#gemma-3-fp32-projections).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

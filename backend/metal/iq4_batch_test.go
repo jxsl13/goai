@@ -124,8 +124,63 @@ func TestLowKBatch(t *testing.T) {
 	}
 }
 
+func TestLegacyQ5FloatBatch(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	for _, format := range []struct {
+		typ   gguf.QuantType
+		name  string
+		bytes int
+	}{{gguf.Q5_0, "q5_0", 22}, {gguf.Q5_1, "q5_1", 24}} {
+		for _, shape := range []struct{ k, n int }{
+			{480, 256}, {512, 256}, {1152, 1024}, {1152, 1055}, {544, 4096},
+		} {
+			k, n := shape.k, shape.n
+			t.Run(fmt.Sprintf("%s/K%d_N%d", format.name, k, n), func(t *testing.T) {
+				// Randomize the nibbles and fifth-bit mask independently.
+				// An odd block count alternates Q5_0 row alignment.
+				rng := rand.New(rand.NewPCG(uint64(format.typ), 2363))
+				raw := make([]byte, (n+1)*(k/32)*format.bytes)
+				for i := range raw {
+					raw[i] = byte(rng.Uint32())
+				}
+				for i := 0; i < len(raw); i += format.bytes {
+					binary.LittleEndian.PutUint16(raw[i:], 0x2000+uint16(rng.IntN(1024)))
+					if format.typ == gguf.Q5_1 {
+						binary.LittleEndian.PutUint16(raw[i+2:], 0xac00+uint16(rng.IntN(1024)))
+					}
+				}
+				weight, err := uploadResident(raw, uint32(format.typ), n+1, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer weight.Close()
+				weight.n = n
+				weight.offset = 44 // two Q5_0 blocks
+				if format.typ == gguf.Q5_1 {
+					weight.offset = 48
+				}
+				decoded, err := gguf.Dequantize(raw[weight.offset:][:n*(k/32)*format.bytes], format.typ, n*k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkQuantBatch(t, k, n, weight, decoded.Storage().F32(), "qmatmul."+format.name+".batch")
+			})
+		}
+	}
+}
+
 func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float32, label string) {
-	const rows = 31
+	legacy := weight.qt == qtQ5_0 || weight.qt == qtQ5_1
+	counts := []int{2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 24, 25, 31}
+	if legacy {
+		counts = append(counts, 32, 33, 65)
+		if k == 512 && n == 256 {
+			counts = append(counts, 1024, 1025)
+		}
+	}
+	rows := counts[len(counts)-1]
 	rng := rand.New(rand.NewPCG(2363, 31))
 	input := make([]float32, rows*k)
 	for i := range input {
@@ -146,7 +201,7 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 			want[i*n+j] = sum
 		}
 	}
-	for _, m := range []int{2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 24, 25, 31} {
+	for _, m := range counts {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			const guard = 1234567
 			got := make([]float32, (m+1)*n)
@@ -163,7 +218,7 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 				t.Fatal(err)
 			}
 			defer rec.Free()
-			if err := rec.QMatMulResident(x, weight, out, m); err != nil {
+			if err := rec.recordResidentProjection(x, weight, out, m, false, !legacy); err != nil {
 				t.Fatal(err)
 			}
 			if err := rec.Finish(); err != nil {
@@ -190,7 +245,11 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 			case qtQ3_K:
 				eligible = m >= 3 || n >= 1024
 			}
-			if batch != (k >= 2048 && n%32 == 0 && eligible) {
+			expected := k >= 2048 && n%32 == 0 && eligible
+			if legacy {
+				expected = k >= 512 && n >= 256 && n%32 == 0 && m >= 4 && m <= 1024
+			}
+			if batch != expected {
 				t.Fatalf("unexpected dispatch: %v", prof.Events)
 			}
 			if err := out.DownloadF32(got); err != nil {

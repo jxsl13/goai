@@ -714,6 +714,19 @@ inline void project_mlx4_tiles(device const half2 *x, device const uchar *weight
     }
 }
 
+// Two adjacent codes share a nibble position and have adjacent fifth
+// bits in the mask. Read one mask word per 16 inputs, even for Q5_0
+// blocks whose 22-byte stride gives only two-byte alignment.
+inline float2 legacy_q5_pair(device const uchar *block, float2 params, ushort part, ushort offset) {
+    const bool affine = q5Prefill == 7;
+    device const ushort *mask = (device const ushort *)(block + (affine ? 4 : 2));
+    const uint high = uint(mask[part / 2]) >> (8 * (part % 2) + offset);
+    ushort q = *(device const ushort *)(block + (affine ? 8 : 6) + 8 * (part % 2) + offset);
+    q >>= 4 * (part / 2);
+    const float2 v = float2((q & 15) | ((high & 1) << 4), ((q >> 8) & 15) | ((high & 2) << 3));
+    return affine ? params.x * v + params.y : params.x * (v - 16);
+}
+
 // Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit>
@@ -864,16 +877,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         q >>= 4 * (part / 2);
                         pair = half2(params.x * (float2(q & 15, (q >> 8) & 15) - 8));
                     } else if (q5Prefill) {
-                        // Parts 0-1 take the low nibbles, parts 2-3 the high
-                        // nibbles of the same bytes; input i's fifth bit is bit i.
-                        const bool q50 = q5Prefill == 6;
-                        device const uchar *b5 = block + (q50 ? 22 : 24) * band;
-                        device const ushort *mask = (device const ushort *)(b5 + (q50 ? 2 : 4));
-                        const uint high = (uint(mask[1]) << 16 | mask[0]) >> (8 * part + pos.y);
-                        ushort q = *(device const ushort *)(b5 + (q50 ? 6 : 8) + 8 * (part % 2) + pos.y);
-                        q >>= 4 * (part / 2);
-                        const float2 v = float2((q & 15) | ((high & 1) << 4), ((q >> 8) & 15) | ((high & 2) << 3));
-                        pair = half2(q50 ? params.x * (v - 16) : params.x * v + params.y);
+                        pair = half2(legacy_q5_pair(block + (q5Prefill == 6 ? 22 : 24) * band, params, part, pos.y));
                     } else if (gridPrefillOn) {
                         pair = half2(grid_pair(block, grid, band, part, pos.y));
                     } else if (q41Prefill) {
@@ -964,10 +968,12 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
 template <ushort T, ushort C, ushort U = 1>
 inline void quant_batch_f32_tile(device const float *x, device const uchar *w, device float *out,
                              device const uchar4 *grid, constant Shape &s, uint2 g, ushort lane, ushort sg) {
-    uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / 256;
+    const uint bands = q5Prefill ? 1 : 8;
+    uint m = s.tokens, k = s.inputs, n = s.outputs, blocks = k / (bands * 32);
     ushort2 pos = fragment_position(lane);
     uint col = (2 * g.x + sg) * C * 8 + pos.x, first = g.y * 8 * T;
-    const uint bytes = gridPrefillOn ? gridBlockBytes : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 :
+    const uint bytes = q5Prefill == 6 ? 22 : q5Prefill == 7 ? 24 :
+                       gridPrefillOn ? gridBlockBytes : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 :
                        iq4nlPrefill ? 144 : q41Prefill ? 160 : 136;
     uint stride = blocks * bytes;
     simdgroup_float8x8 sum[C][T];
@@ -983,17 +989,17 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
         #pragma clang loop unroll(full)
         for (ushort c = 0; c < C; c++) {
             device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
-            if (gridPrefillOn || lowKPrefill || iq4nlPrefill || q41Prefill) continue;
+            if (q5Prefill || gridPrefillOn || lowKPrefill || iq4nlPrefill || q41Prefill) continue;
             d[c] = float(*(device const half *)p);
             high[c] = *(device const ushort *)(p + 2);
             low[c] = *(device const uint *)(p + 4);
         }
         #pragma clang loop unroll_count(U)
-        for (ushort sub = 0; sub < 8; sub++) {
+        for (ushort sub = 0; sub < bands; sub++) {
             float scale[C], bias[C];
             #pragma clang loop unroll(full)
             for (ushort c = 0; c < C; c++) {
-                if (gridPrefillOn || lowKPrefill) continue;
+                if (q5Prefill || gridPrefillOn || lowKPrefill) continue;
                 if (iq4nlPrefill || q41Prefill) {
                     device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes + sub * (bytes / 8);
                     scale[c] = float(*(device const half *)p);
@@ -1009,6 +1015,14 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
                 #pragma clang loop unroll(full)
                 for (ushort c = 0; c < C; c++) {
                     device const uchar *p = w + ulong(col + c * 8) * stride + i * bytes;
+                    if (q5Prefill) {
+                        const float scale = *(device const half *)p;
+                        const float bias = q5Prefill == 7 ? float(*(device const half *)(p + 2)) : 0;
+                        float2 v = legacy_q5_pair(p, float2(scale, bias), j, pos.y);
+                        a[c].thread_elements()[0] = v.x;
+                        a[c].thread_elements()[1] = v.y;
+                        continue;
+                    }
                     if (gridPrefillOn || lowKPrefill) {
                         float2 pair = gridPrefillOn ? grid_pair(p, grid, sub, j, pos.y)
                                                     : low_k_pair(p, sub, j, pos.y);
@@ -1031,7 +1045,7 @@ inline void quant_batch_f32_tile(device const float *x, device const uchar *w, d
                 for (ushort t = 0; t < T; t++) {
                     simdgroup_float8x8 b;
                     uint token = first + t * 8 + pos.y;
-                    uint off = i * 256 + sub * 32 + j * 8 + pos.x;
+                    uint off = (i * bands + sub) * 32 + j * 8 + pos.x;
                     b.thread_elements()[0] = x[ulong(min(token, m - 1)) * k + off];
                     b.thread_elements()[1] = x[ulong(min(token + 1, m - 1)) * k + off];
                     #pragma clang loop unroll(full)

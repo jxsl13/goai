@@ -108,6 +108,20 @@ func BenchmarkMetalBatchGenerateTTFT(b *testing.B) {
 // BenchmarkMetalMatchedPrefill measures a fresh sequence through the final
 // vocabulary download. Fixed IDs let other engines run the identical prompt.
 func BenchmarkMetalMatchedPrefill(b *testing.B) {
+	benchmarkMetalMatchedPrefill(b, 1024, []int{256, 257, 280, 281, 320, 321, 384, 385, 448, 449, 511, 512})
+}
+
+// BenchmarkMetalMatchedPrefillPrecision covers short FP32 projections and
+// their longer attention-only path with the same token IDs.
+func BenchmarkMetalMatchedPrefillPrecision(b *testing.B) {
+	benchmarkMetalMatchedPrefill(b, 1280, []int{
+		1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17, 20, 24, 28, 31, 32, 33,
+		48, 64, 128, 192, 255, 256, 384, 512, 513, 768, 1024,
+	})
+}
+
+func benchmarkMetalMatchedPrefill(b *testing.B, capacity int, lengths []int) {
+	b.Helper()
 	path := os.Getenv("GOAI_BENCH_PREFILL_GGUF")
 	if path == "" {
 		b.Skip("set GOAI_BENCH_PREFILL_GGUF to a supported GGUF")
@@ -117,12 +131,12 @@ func BenchmarkMetalMatchedPrefill(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer raw.Close()
-	d, err := NewMetalFromGGUF(raw, 1024)
+	d, err := NewMetalFromGGUF(raw, capacity)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer d.Release()
-	tokens := make([]int, 512)
+	tokens := make([]int, slices.Max(lengths))
 	for i := range tokens {
 		tokens[i] = 32 + (101*i+71*(i/13))%4096
 		if tokens[i] >= d.Vocab() {
@@ -130,7 +144,7 @@ func BenchmarkMetalMatchedPrefill(b *testing.B) {
 		}
 	}
 	out := make([]float32, d.Vocab())
-	for _, n := range []int{256, 257, 280, 281, 320, 321, 384, 385, 448, 449, 511, 512} {
+	for _, n := range lengths {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			prompt := tokens[:n]
 			if err := d.StepNLastInto(prompt, 0, out); err != nil {
