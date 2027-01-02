@@ -17,6 +17,7 @@ func (otherBatchSequence) Release()   {}
 func TestBatchedDecoderF16RejectsInvalidSequencesBeforeReservation(t *testing.T) {
 	newDecoder := func() *batchedLlamaF16 {
 		return &batchedLlamaF16{
+			maxSeqs: 2, maxLen: 32, vocab: 64,
 			layers: make([]*b4Layer, 2),
 			pools: []*PagedKVPool{
 				{blockSize: 16, free: []int32{0, 1}},

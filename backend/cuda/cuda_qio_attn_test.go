@@ -5,6 +5,7 @@ package cuda_test
 import (
 	"math"
 	"math/rand"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/cuda"
@@ -101,13 +102,17 @@ func TestPagedDecodeGQAf16QioParity(t *testing.T) {
 	t.Logf("qio (f16 Q-in/O-out) vs f32-IO f16-KV + converts: rel-RMS %.3e — bit-identical", rel)
 }
 
-// hd=128 variants of the qio parity tests — validate the generalized a0..a3 lane
-// packing on the ushort Q-in/O-out convert-elision decode paths (Llama-2/Mistral/Qwen2).
-func TestPagedDecodeGQAQioParityHd128(t *testing.T) {
-	if !cuda.Available() {
-		t.Skip("no gpu")
+// TestPagedDecodeGQAQioHeadWidths verifies the fused half-precision query and
+// output conversions against explicit conversions.
+func TestPagedDecodeGQAQioHeadWidths(t *testing.T) {
+	skipNoGPU(t)
+	for _, hd := range []int{128, 80, 96, 256} {
+		t.Run(strconv.Itoa(hd), func(t *testing.T) { checkPagedDecodeGQAQio(t, hd) })
 	}
-	const qHeads, kvHeads, hd = 8, 2, 128
+}
+
+func checkPagedDecodeGQAQio(t *testing.T, hd int) {
+	const qHeads, kvHeads = 8, 2
 	kvW := kvHeads * hd
 	qW := qHeads * hd
 	rng := rand.New(rand.NewSource(14))
@@ -167,17 +172,21 @@ func TestPagedDecodeGQAQioParityHd128(t *testing.T) {
 		den += float64(a[i]) * float64(a[i])
 	}
 	rel := math.Sqrt(num / den)
-	t.Logf("hd=128 GQA-qio vs f32-IO+convert rel-RMS %.3e", rel)
+	t.Logf("GQA-qio vs f32-IO+convert rel-RMS %.3e", rel)
 	if rel > 1e-6 {
-		t.Fatalf("hd=128 GQA-qio rel-RMS %.3e too high", rel)
+		t.Fatalf("GQA-qio rel-RMS %.3e too high", rel)
 	}
 }
 
-func TestPagedDecodeGQAf16QioParityHd128(t *testing.T) {
-	if !cuda.Available() {
-		t.Skip("no gpu")
+func TestPagedDecodeGQAf16QioHeadWidths(t *testing.T) {
+	skipNoGPU(t)
+	for _, hd := range []int{128, 80, 96, 256} {
+		t.Run(strconv.Itoa(hd), func(t *testing.T) { checkPagedDecodeGQAf16Qio(t, hd) })
 	}
-	const qHeads, kvHeads, hd = 8, 2, 128
+}
+
+func checkPagedDecodeGQAf16Qio(t *testing.T, hd int) {
+	const qHeads, kvHeads = 8, 2
 	kvW := kvHeads * hd
 	qW := qHeads * hd
 	rng := rand.New(rand.NewSource(15))
@@ -242,8 +251,8 @@ func TestPagedDecodeGQAf16QioParityHd128(t *testing.T) {
 		den += float64(a[i]) * float64(a[i])
 	}
 	rel := math.Sqrt(num / den)
-	t.Logf("hd=128 f16-GQA-qio vs f16-IO+convert rel-RMS %.3e", rel)
+	t.Logf("f16-GQA-qio vs f16-IO+convert rel-RMS %.3e", rel)
 	if rel > 1e-6 {
-		t.Fatalf("hd=128 f16-GQA-qio rel-RMS %.3e too high", rel)
+		t.Fatalf("f16-GQA-qio rel-RMS %.3e too high", rel)
 	}
 }

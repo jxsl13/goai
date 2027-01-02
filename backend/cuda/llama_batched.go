@@ -4,6 +4,7 @@ package cuda
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -22,12 +23,14 @@ import (
 // (ragged, mid-stream admit) and TestA1RealGenerateBatched (synchronous, seq-0 == batch-1 reference).
 type batchedLlamaF16 struct {
 	dim, heads, kv, hd, vocab int
-	maxLen                    int
+	maxSeqs, maxLen           int
 	eps                       float32
 	posDiv                    float64
 	emb                       *ResidentB
 	fnorm                     *ResidentVec
-	outW                      *ResidentBF16
+	outW                      batchProjection
+	gatherEmbedding           func([]int32, []float32) error
+	int8KV                    bool
 	layers                    []*b4Layer
 	pools                     []*PagedKVPool
 	invDev                    *DeviceF32
@@ -35,7 +38,13 @@ type batchedLlamaF16 struct {
 
 type b4Layer struct {
 	gA, gF                     *ResidentVec
-	wq, wk, wv, wo, wg, wu, wd *ResidentBF16
+	wq, wk, wv, wo, wg, wu, wd batchProjection
+}
+
+type batchProjection interface {
+	MatMulF16(*DeviceF16) (*DeviceF16, error)
+	MatMulDevice(*DeviceF32) (*DeviceF32, error)
+	Free()
 }
 
 // batchedLlamaSeq is one in-flight sequence: a paged-KV handle per layer. Its position/length is its KV
@@ -56,7 +65,7 @@ func (s *batchedLlamaSeq) Release() {
 }
 
 // NewBatchedLlamaF16 uploads m's weights as f16-resident and allocates one paged-KV pool per layer
-// sized for up to maxSeqs concurrent sequences of up to maxLen tokens. Requires headDim==64.
+// sized for up to maxSeqs concurrent sequences of up to maxLen tokens. Supports head widths of 64, 80, 96, 128, and 256.
 func (Backend) NewBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (gpudecode.BatchedLlama, error) {
 	d, err := newBatchedLlamaF16(m, maxSeqs, maxLen)
 	if err != nil {
@@ -71,16 +80,11 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 	if kv == 0 {
 		kv = heads
 	}
-	hd := dim / heads
-	if hd != 64 {
-		return nil, fmt.Errorf("cuda: batchedLlamaF16 needs headDim==64, got %d", hd)
+	d, err := newBatchedLlamaGeometry(dim, heads, kv, m.Vocab, maxSeqs, maxLen, len(m.Blocks), m.Eps)
+	if err != nil {
+		return nil, err
 	}
 	cast := func(tt *tensor.Tensor) *tensor.Tensor { return tt.Cast(tensor.F32) }
-	d := &batchedLlamaF16{
-		dim: dim, heads: heads, kv: kv, hd: hd, vocab: m.Vocab,
-		eps: float32(m.Eps), maxLen: maxLen,
-	}
-	var err error
 	fail := func(e error) (*batchedLlamaF16, error) { d.Close(); return nil, e }
 	if d.emb, err = NewResidentB(cast(m.TokEmb)); err != nil {
 		return fail(fmt.Errorf("cuda: emb: %w", err))
@@ -88,15 +92,20 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 	if d.fnorm, err = NewResidentVec(cast(m.Norm)); err != nil {
 		return fail(fmt.Errorf("cuda: fnorm: %w", err))
 	}
-	if d.outW, err = NewResidentBF16(cast(m.Out)); err != nil {
+	out, err := NewResidentBF16(cast(m.Out))
+	if err != nil {
 		return fail(fmt.Errorf("cuda: out: %w", err))
 	}
-	mkW := func(tt *tensor.Tensor) *ResidentBF16 {
+	d.outW = out
+	mkW := func(tt *tensor.Tensor) batchProjection {
 		if err != nil {
 			return nil
 		}
 		var r *ResidentBF16
 		r, err = NewResidentBF16(cast(tt))
+		if err != nil {
+			return nil
+		}
 		return r
 	}
 	mkV := func(tt *tensor.Tensor) *ResidentVec {
@@ -107,10 +116,6 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 		r, err = NewResidentVec(cast(tt))
 		return r
 	}
-	kvW := kv * hd
-	blocksPerPool := maxSeqs * (maxLen/16 + 2)
-	d.layers = make([]*b4Layer, len(m.Blocks))
-	d.pools = make([]*PagedKVPool, len(m.Blocks))
 	for i, b := range m.Blocks {
 		d.layers[i] = &b4Layer{
 			gA: mkV(b.AttnNorm), gF: mkV(b.FFNNorm),
@@ -120,23 +125,59 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 		if err != nil {
 			return fail(fmt.Errorf("cuda: layer %d weights: %w", i, err))
 		}
-		if d.pools[i], err = NewPagedKVPool(blocksPerPool, 16, kvW); err != nil {
-			return fail(fmt.Errorf("cuda: layer %d pool: %w", i, err))
-		}
 	}
-	invD, posDiv := backend.RoPEFreqs(hd, backend.RoPEAttrs{Base: m.RopeBase, Heads: heads})
-	d.posDiv = posDiv
-	inv32 := make([]float32, len(invD))
-	for i := range invD {
-		inv32[i] = float32(invD[i])
-	}
-	if d.invDev, err = NewDeviceF32(1, len(inv32)); err != nil {
-		return fail(fmt.Errorf("cuda: inv: %w", err))
-	}
-	if err = d.invDev.UploadF32(inv32); err != nil {
-		return fail(fmt.Errorf("cuda: inv upload: %w", err))
+	if err := d.initKV(maxSeqs, m.RopeBase); err != nil {
+		return fail(err)
 	}
 	return d, nil
+}
+
+func newBatchedLlamaGeometry(dim, heads, kv, vocab, maxSeqs, maxLen, layers int, eps float64) (*batchedLlamaF16, error) {
+	if dim < 1 || heads < 1 || kv < 1 || dim%heads != 0 || heads%kv != 0 ||
+		heads/kv > 8 || vocab < 1 || maxSeqs < 1 || maxLen < 1 || layers < 1 ||
+		!(eps > 0) || eps > math.MaxFloat32 {
+		return nil, fmt.Errorf("cuda: invalid batched Llama geometry")
+	}
+	hd := dim / heads
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: batched Llama does not support head dimension %d", hd)
+	}
+	blocksPerSeq := (maxLen-1)/16 + 1
+	if kv > math.MaxInt32/hd/16 || blocksPerSeq > math.MaxInt32/(kv*hd*16) ||
+		maxSeqs > math.MaxInt32/(blocksPerSeq*kv*hd*16) || maxSeqs > math.MaxInt32/vocab ||
+		maxSeqs > math.MaxInt32/dim {
+		return nil, fmt.Errorf("cuda: batched Llama exceeds device indexing limits")
+	}
+	return &batchedLlamaF16{
+		dim: dim, heads: heads, kv: kv, hd: hd, vocab: vocab, eps: float32(eps), maxSeqs: maxSeqs, maxLen: maxLen,
+		layers: make([]*b4Layer, layers), pools: make([]*PagedKVPool, layers),
+	}, nil
+}
+
+func (d *batchedLlamaF16) initKV(maxSeqs int, ropeBase float64) error {
+	blocks := maxSeqs * ((d.maxLen-1)/16 + 1)
+	for i := range d.pools {
+		var err error
+		if d.int8KV {
+			d.pools[i], err = NewPagedKVPoolI8(blocks, 16, d.kv, d.hd)
+		} else {
+			d.pools[i], err = NewPagedKVPool(blocks, 16, d.kv*d.hd)
+		}
+		if err != nil {
+			return fmt.Errorf("cuda: layer %d pool: %w", i, err)
+		}
+	}
+	invD, posDiv := backend.RoPEFreqs(d.hd, backend.RoPEAttrs{Base: ropeBase, Heads: d.heads})
+	d.posDiv = posDiv
+	inv32 := make([]float32, len(invD))
+	for i := range inv32 {
+		inv32[i] = float32(invD[i])
+	}
+	var err error
+	if d.invDev, err = NewDeviceF32(1, len(inv32)); err != nil {
+		return fmt.Errorf("cuda: inverse rotary table: %w", err)
+	}
+	return d.invDev.UploadF32(inv32)
 }
 
 func (d *batchedLlamaF16) Ctx() int { return d.maxLen }
@@ -173,7 +214,7 @@ func (d *batchedLlamaF16) Close() {
 				v.Free()
 			}
 		}
-		for _, w := range []*ResidentBF16{l.wq, l.wk, l.wv, l.wo, l.wg, l.wu, l.wd} {
+		for _, w := range []batchProjection{l.wq, l.wk, l.wv, l.wo, l.wg, l.wu, l.wd} {
 			if w != nil {
 				w.Free()
 			}
@@ -200,8 +241,8 @@ func (d *batchedLlamaF16) Logits(active []gpudecode.BatchSequence, toks []int32)
 
 func (d *batchedLlamaF16) logits(active []gpudecode.BatchSequence, toks []int32) (*DeviceF32, error) {
 	B := len(active)
-	if B == 0 || len(toks) != B {
-		return nil, fmt.Errorf("cuda: Logits: %d seqs, %d toks", B, len(toks))
+	if B == 0 || B > d.maxSeqs || len(toks) != B {
+		return nil, fmt.Errorf("cuda: Logits: %d sequences and %d tokens for a batch capacity of %d", B, len(toks), d.maxSeqs)
 	}
 	seen := make(map[*SeqKV]struct{}, B)
 	for b, item := range active {
@@ -220,12 +261,15 @@ func (d *batchedLlamaF16) logits(active []gpudecode.BatchSequence, toks []int32)
 			}
 		}
 		first := seq.kv[0]
+		if first.Len() >= d.maxLen || toks[b] < 0 || int(toks[b]) >= d.vocab {
+			return nil, fmt.Errorf("cuda: Logits: token or context out of range at row %d", b)
+		}
 		if _, ok := seen[first]; ok {
 			return nil, fmt.Errorf("cuda: Logits: repeated sequence at row %d", b)
 		}
 		seen[first] = struct{}{}
 	}
-	xf, err := d.emb.Embed(toks)
+	xf, err := d.embed(toks)
 	if err != nil {
 		return nil, fmt.Errorf("cuda: embed: %w", err)
 	}
@@ -304,35 +348,25 @@ func (d *batchedLlamaF16) logits(active []gpudecode.BatchSequence, toks []int32)
 			dkf.Free()
 			return nil, err
 		}
-		err = d.pools[li].AppendBatchedDev(dkf, dvf, view)
+		pool := d.pools[li]
+		if d.int8KV {
+			err = pool.AppendBatchedDevI8(dkf, dvf, view)
+		} else {
+			err = pool.AppendBatchedDev(dkf, dvf, view)
+		}
 		dkf.Free()
 		dvf.Free()
+		if err == nil {
+			err = view.BumpLens(1)
+		}
 		if err != nil {
 			dq.Free()
 			view.Free()
 			return nil, err
 		}
-		// Reserve1 included the append slot in the uploaded page table.
-		// Attention needs only the new per-sequence lengths on the same stream.
-		if err := view.BumpLens(1); err != nil {
-			dq.Free()
-			view.Free()
-			return nil, err
-		}
-		dqf, err := dq.ToF32()
+		da16, err := d.attention(pool, dq, view)
 		dq.Free()
-		if err != nil {
-			view.Free()
-			return nil, err
-		}
-		da, err := d.pools[li].BatchedDecodeAttnViewGQA(dqf, view, d.heads, d.kv)
-		dqf.Free()
 		view.Free()
-		if err != nil {
-			return nil, err
-		}
-		da16, err := F16FromF32(da)
-		da.Free()
 		if err != nil {
 			return nil, err
 		}
@@ -403,6 +437,42 @@ func (d *batchedLlamaF16) logits(active []gpudecode.BatchSequence, toks []int32)
 		}
 	}
 	return lg, nil
+}
+
+func (d *batchedLlamaF16) embed(tokens []int32) (*DeviceF32, error) {
+	if d.gatherEmbedding == nil {
+		return d.emb.Embed(tokens)
+	}
+	input := make([]float32, len(tokens)*d.dim)
+	if err := d.gatherEmbedding(tokens, input); err != nil {
+		return nil, err
+	}
+	x, err := NewDeviceF32(len(tokens), d.dim)
+	if err != nil {
+		return nil, err
+	}
+	if err := x.UploadF32(input); err != nil {
+		x.Free()
+		return nil, err
+	}
+	return x, nil
+}
+
+func (d *batchedLlamaF16) attention(pool *PagedKVPool, q *DeviceF16, view *PagedBatchView) (*DeviceF16, error) {
+	if !d.int8KV {
+		return pool.BatchedDecodeAttnViewGQAQio(q, view, d.heads, d.kv)
+	}
+	query, err := q.ToF32()
+	if err != nil {
+		return nil, err
+	}
+	defer query.Free()
+	out, err := pool.BatchedDecodeAttnViewGQAI8(query, view, d.heads, d.kv)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Free()
+	return F16FromF32(out)
 }
 
 // Decode runs one ragged batched decode step and returns the greedy (argmax) next token for each

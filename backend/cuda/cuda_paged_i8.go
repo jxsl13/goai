@@ -81,8 +81,8 @@ func (p *PagedKVPool) BatchedDecodeAttnViewGQAI8(q *DeviceF32, view *PagedBatchV
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAI8 bad head config q=%d kv=%d width=%d", qHeads, kvHeads, q.cols)
 	}
 	hd := q.cols / qHeads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAI8 requires hd==64 or 128 (got %d)", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAI8 does not support head dimension %d", hd)
 	}
 	if kvHeads != p.i8Heads || kvHeads*hd != p.wkv {
 		return nil, fmt.Errorf("cuda: BatchedDecodeAttnViewGQAI8 head layout kv=%d hd=%d != pool wkv=%d/i8Heads=%d", kvHeads, hd, p.wkv, p.i8Heads)

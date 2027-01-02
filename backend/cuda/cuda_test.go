@@ -4,6 +4,7 @@ package cuda_test
 
 import (
 	"math"
+	"os"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -19,6 +20,9 @@ import (
 func skipNoGPU(t *testing.T) {
 	t.Helper()
 	if !cuda.Available() {
+		if os.Getenv("GOAI_CUDA_REQUIRED") == "1" {
+			t.Fatal("CUDA device is required")
+		}
 		t.Skip("cuda: no CUDA-capable GPU on this machine — skipping (§V4)")
 	}
 }
