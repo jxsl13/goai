@@ -188,7 +188,32 @@ func boostScoresCSR(x CSR, fitted bool, d int, init, lr float64, trees []*gbmTre
 	if n == 0 {
 		return out, nil
 	}
+	var projection *boostProjection
+	count := len(trees) + len(packed)
+	if n >= 64 && d > 2048 && len(x.Values)/n <= 128 && count >= 4 && count <= 256 {
+		p := boostProjectionPool.Get().(*boostProjection)
+		defer boostProjectionPool.Put(p)
+		if p.prepare(trees, packed) {
+			projection = p
+		}
+	}
 	work := func(lo, hi int) {
+		if projection != nil {
+			projection.score(x, lo, hi, out, init, lr)
+			return
+		}
+		// Canonical full rows already occupy contiguous dense storage.
+		if len(x.Values)/n == d {
+			var tile [32][]float64
+			for i := lo; i < hi; i += len(tile) {
+				rows := tile[:min(len(tile), hi-i)]
+				for j := range rows {
+					rows[j] = x.Values[(i+j)*d:][:d:d]
+				}
+				gbmScoreRows(init, lr, trees, packed, rows, out[i:i+len(rows)])
+			}
+			return
+		}
 		if d <= 2048 && hi-lo >= 4 && len(trees)+len(packed) >= 4 {
 			forestSparseTiles(x, out, lo, hi, func(rows [][]float64, dst []float64) { gbmScoreRows(init, lr, trees, packed, rows, dst) })
 			return
