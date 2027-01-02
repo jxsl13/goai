@@ -16,7 +16,7 @@ import (
 // including those replaced with packed rotations in a native plan.
 func TestImageStages(t *testing.T) {
 	rng := rand.New(rand.NewPCG(62, 19))
-	for _, n := range []int{4, 5, 7, 8, 12, 15, 16, 24, 25, 28, 32, 49, 56, 84, 112, 196, 224, 448, 784, 45, 48, 60, 64, 75, 80, 96, 120, 128, 135, 160, 192, 225, 240, 480, 525, 640, 720, 1024} {
+	for _, n := range []int{2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 18, 24, 25, 27, 28, 30, 32, 49, 81, 125, 150, 243, 250, 375, 625, 56, 84, 112, 196, 224, 448, 784, 45, 48, 60, 64, 75, 80, 96, 120, 128, 135, 160, 192, 225, 240, 480, 525, 640, 720, 1024} {
 		plan := newCPUAxis(n)
 		src, got, want := make([]complex128, n), make([]complex128, n), make([]complex128, n)
 		for i := range src {
@@ -169,5 +169,35 @@ func checkFusedColumns(t *testing.T, g Geometry) {
 	}
 	if !match {
 		t.Fatalf("%dx%d dtype=%v inverse=%v norm=%v", h, w, dt, g.Inverse, g.Norm)
+	}
+}
+
+// Compare grouped float64 columns with separate transforms for every
+// packed-width residue. Include multiple planes and both directions.
+func TestFloat64ColumnGroups(t *testing.T) {
+	for _, h := range []int{81, 125, 135, 150, 256} {
+		for _, w := range []int{126, 129, 130, 133} {
+			c := imageCase{"columns", 2, h, w, tensor.F64}
+			f, inv := c.inputs(t)
+			for _, g := range []Geometry{f, inv} {
+				g.Norm = backend.FFTOrtho
+				src := g.Input.Storage().F64()
+				saved := slices.Clone(src)
+				want := make([]float64, g.Output.Numel())
+				plan := imagePlan{cols: cpuPlan(h), rows: cpuPlan(w), pitch: h}
+				if w%2 == 0 {
+					plan.rows = cpuPlan(w / 2)
+					plan.rotations = plan.rows.rotations
+				}
+				tmp := make([]complex128, g.Planes*h*(w/2+1))
+				transformBatch(g, src, want, tmp, plan, false)
+				guard := make([]float64, len(want)+2)
+				guard[0], guard[len(guard)-1] = 7, 9
+				transform(g, src, guard[1:len(guard)-1], true)
+				if guard[0] != 7 || guard[len(guard)-1] != 9 || !slices.Equal(saved, src) || !slices.Equal(guard[1:len(guard)-1], want) {
+					t.Fatalf("grouped columns h=%d w=%d inverse=%v", h, w, g.Inverse)
+				}
+			}
+		}
 	}
 }

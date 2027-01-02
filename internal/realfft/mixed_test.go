@@ -82,7 +82,7 @@ func TestCPUAxisAgainstRadixTwoAndBluestein(t *testing.T) {
 }
 
 func TestImageFFTRoundTrip(t *testing.T) {
-	for _, shape := range []tensor.Shape{{2, 1, 1}, {5, 1, 23}, {4, 32, 1}, {2, 27, 42}, {1, 127, 193}, {2, 128, 64}, {3, 49, 75}, {1, 256, 300}} {
+	for _, shape := range []tensor.Shape{{2, 1, 1}, {5, 1, 23}, {4, 32, 1}, {2, 27, 42}, {1, 127, 193}, {2, 128, 64}, {3, 49, 75}, {1, 256, 300}, {2, 135, 225}, {1, 243, 243}, {1, 125, 125}, {2, 150, 250}} {
 		t.Run(fmt.Sprint(shape), func(t *testing.T) {
 			t.Parallel()
 			rng := rand.New(rand.NewPCG(uint64(shape.Numel()), 19))

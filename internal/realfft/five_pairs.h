@@ -14,12 +14,61 @@
 	ADD R4<<4, R9, R10
 	ADD R4<<4, R10, R11
 	ADD R4<<4, R11, R12
-	// With odd row spacing the caller has already handled bin zero.
-	BIC $1, R4, R4
 	VLD1R.P 8(R3), [V26.D2]
 	VLD1R.P 8(R3), [V27.D2]
 	VLD1R.P 8(R3), [V28.D2]
 	VLD1R (R3), [V29.D2]
+#ifdef IMAGEPASS
+	MOVD R4, R14
+	MOVD R2, R15
+	TBZ $0, R4, pair
+	VFNEG V28.D2, V30.D2
+	VFNEG V29.D2, V31.D2
+	VMOV V28.D[1], V30.D[1]
+	VMOV V29.D[1], V31.D[1]
+imagegroup:
+	// Odd widths have a single unrotated bin before the pairs.
+	// Use a vector per complex value, with signed sine lanes for i.
+	TBZ $0, R4, pair
+	VLD1.P 16(R5), [V1.D2]
+	VLD1.P 16(R6), [V2.D2]
+	VLD1.P 16(R7), [V3.D2]
+	VLD1.P 16(R8), [V4.D2]
+	VLD1.P 16(R1), [V0.D2]
+	VFADD V4.D2, V1.D2, V5.D2
+	VFADD V3.D2, V2.D2, V6.D2
+	VFSUB V4.D2, V1.D2, V7.D2
+	VFSUB V3.D2, V2.D2, V8.D2
+	VEXT $8, V7.B16, V7.B16, V7.B16
+	VEXT $8, V8.B16, V8.B16, V8.B16
+	VFMUL V26.D2, V5.D2, V9.D2
+	VFMUL V27.D2, V5.D2, V10.D2
+	VFMUL V27.D2, V6.D2, V11.D2
+	VFMUL V26.D2, V6.D2, V12.D2
+	VFMUL V30.D2, V7.D2, V13.D2
+	VFMUL V31.D2, V7.D2, V14.D2
+	VFMUL V31.D2, V8.D2, V15.D2
+	VFMUL V30.D2, V8.D2, V16.D2
+	VFADD V5.D2, V0.D2, V17.D2
+	VFADD V9.D2, V0.D2, V9.D2
+	VFADD V10.D2, V0.D2, V10.D2
+	VFADD V6.D2, V17.D2, V17.D2
+	VFADD V11.D2, V9.D2, V9.D2
+	VFADD V12.D2, V10.D2, V10.D2
+	VFADD V15.D2, V13.D2, V13.D2
+	VFSUB V16.D2, V14.D2, V14.D2
+	VST1.P [V17.D2], 16(R0)
+	VFSUB V13.D2, V9.D2, V1.D2
+	VFSUB V14.D2, V10.D2, V2.D2
+	VFADD V14.D2, V10.D2, V3.D2
+	VFADD V13.D2, V9.D2, V4.D2
+	VST1.P [V1.D2], 16(R9)
+	VST1.P [V2.D2], 16(R10)
+	VST1.P [V3.D2], 16(R11)
+	VST1.P [V4.D2], 16(R12)
+	SUBS $1, R4
+	BEQ nextimage
+#endif
 #ifdef SHORTPASS
 	MOVD $5, R14
 shortgroup:
@@ -109,6 +158,20 @@ pair:
 	SUBS $2, R4
 	BNE pair
 
+#ifdef IMAGEPASS
+nextimage:
+	SUBS R14, R13
+	BEQ imagedone
+	MOVD R14, R4
+	MOVD R15, R2
+	MOVD R12, R0
+	ADD R4<<4, R0, R9
+	ADD R4<<4, R9, R10
+	ADD R4<<4, R10, R11
+	ADD R4<<4, R11, R12
+	B imagegroup
+imagedone:
+#endif
 #ifdef SHORTPASS
 	SUBS $1, R14
 	BEQ finished

@@ -22,30 +22,22 @@ func (s *fftStage) prepare() {
 }
 
 func (s *fftStage) five(dst, src []complex128) {
+	if s.width == 1 {
+		// The first stage has only unit roots and reads no pairs.
+		fivePairs(&dst[0], &src[0], nil, &fiveFactors, 1, len(src)/5)
+		return
+	}
 	if s.pairs == nil {
 		s.scalarFive(dst, src)
 		return
 	}
-	stride := len(src) / 5
-	// For odd widths handle k=0 separately. Its four rotations
-	// are all unity, so the scalar butterfly needs no table.
-	first := s.width % 2
-	for i := 0; i < stride; i += s.width {
-		if first != 0 {
-			fiveZero(dst[5*i:], src[i:], s.width, stride)
-		}
-		fivePairs(&dst[5*i+first], &src[i+first], &s.pairs[0], &fiveFactors, s.width, stride)
-	}
+	fivePairs(&dst[0], &src[0], &s.pairs[0], &fiveFactors, s.width, len(src)/5)
 }
 
 //go:noescape
 func twoPairs(dst, src, roots *complex128, width int)
 
 func (s *fftStage) two(dst, src []complex128) {
-	if s.width%2 != 0 {
-		s.scalarTwo(dst, src)
-		return
-	}
 	twoPairs(&dst[0], &src[0], &s.roots[0], s.width)
 }
 
@@ -53,10 +45,6 @@ func (s *fftStage) two(dst, src []complex128) {
 func threePairs(dst, src, roots *complex128, third, width int, sine float64)
 
 func (s *fftStage) three(dst, src []complex128) {
-	if s.width%2 != 0 {
-		s.scalarThree(dst, src)
-		return
-	}
 	threePairs(&dst[0], &src[0], &s.roots[0], len(src)/3, s.width, .8660254037844386)
 }
 
@@ -101,3 +89,21 @@ func conjugatePrefix(src, kernel []complex128) int {
 	}
 	return 4 * groups
 }
+
+//go:noescape
+func threeColumns(dst *[4][]complex128, src *complex128, packed *float64, stride, third int, sine float64)
+
+func startThreeColumns[T float32 | float64](dst *[4][]complex128, temp []complex128, data []T, off, half, h int, inverse bool) bool {
+	if !inverse {
+		threeColumns(dst, &temp[off], nil, half, h/3, .8660254037844386)
+		return true
+	}
+	if x, ok := any(data).([]float64); ok {
+		threeColumns(dst, nil, &x[2*off], half, h/3, .8660254037844386)
+		return true
+	}
+	return false
+}
+
+//go:noescape
+func scatterColumns(dst *complex128, out *float64, src *[4][]complex128, stride, height int, scale float64)
