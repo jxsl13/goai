@@ -78,6 +78,7 @@ type sparseRegForest struct {
 	*sparseForestBuilder
 	replay sparseRegressionTree
 	source CSR
+	masked []float64
 	active []int
 	epoch  int
 }
@@ -262,6 +263,9 @@ func (r *sparseRegForest) estimate(col []cartEntry, n int, sum, sq float64) floa
 
 func (r *sparseRegForest) exact(idx []int, col []cartEntry, best *cartSparseSplit) {
 	f := col[0].feature
+	if len(idx) >= treeRadixCutoff && len(r.columns.negative[f]) == 0 && r.replayColumn(idx, col, best) {
+		return
+	}
 	for _, e := range col {
 		r.keyByID[e.row] = e.value
 	}
