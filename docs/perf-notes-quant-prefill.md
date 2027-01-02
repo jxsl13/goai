@@ -727,3 +727,112 @@ and replay on the real file.
 ```sh
 GOAI_TEST_IQ4_XS_QWEN35_9B="$MODEL" go test ./nlp/gpu -run '^TestDenseIQ4XS(PairedDecode|ShortPrompt)$' -count=1 -v
 ```
+
+## Gemma 3 FP32 projections
+
+The Q4_K_M filename hides the relevant weights. In Gemma 3
+1B IT, all 26 query projections and all 52 feed-forward gate
+and up projections use Q5_0. The input width is 1152, divisible
+by 32 but not 256. Gemma requests FP32 for its attention
+projections and for short feed-forward batches through 32 rows.
+The old path decoded Q5 blocks separately for each input row.
+In a first screen, 32 tokens took 84.7 ms and 48 took 43.2 ms.
+
+### Choose the arithmetic and grid
+
+On M2 Pro, reuse the FP32 matrix path for Q5_0 and Q5_1 when
+the caller disallows half operands. Keep the existing paths
+for 1–3 rows, more than 1024 rows, fewer than 512 inputs,
+fewer than 256 outputs, incompatible strides and in-place
+buffers. Eligible inputs and outputs are multiples of 32.
+A 32-input block supplies one band. Read the two halves of
+the fifth-bit mask separately so a 22-byte Q5_0 block only
+needs two-byte alignment within the weight.
+
+Use one eight-row tile per group below 4096 outputs. At and
+above 4096 outputs, share each unpack across up to four tiles
+and launch additional groups for longer prompts. A four-row
+vector implementation preserved the original reduction order
+and took 52 ms at 32 tokens. Eight rows took 62 ms and sixteen
+took 234 ms in the width sweep. The FP32 matrix version took
+26 ms in a separate screen. Allowing that kernel to replace
+the regular half path was slower than limiting it to FP32
+requests at 512 tokens, 237 versus 223 ms.
+
+### Reproduce the matched comparison
+
+Use Go 1.27.5 cgo SIMD on M2 Pro and the same Gemma 3 1B IT
+Q4_K_M file in both engines. Copy the benchmark to parent
+`8ea3b923d` for the control. Set `GOAI_BENCH_PREFILL_GGUF`
+and `GOAI_TEST_GEMMA3_GGUF` to that file.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/metal -run '^TestLegacyQ5FloatBatch$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^TestGemma3Metal(RealGGUF|BatchWindow)$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkMetalMatchedPrefillPrecision$' -benchtime=2x
+```
+
+Follow the [matched Metal protocol](perf-notes-omlx.md#matched-metal-prompts)
+with [llama.cpp b13908](https://github.com/ggml-org/llama.cpp/releases/tag/b13908).
+Use 1280 context positions in both engines. Check the actual
+capacity in the log because llama.cpp rounded 1040 up to 1280
+in a preliminary run. Verify all 27 layers offloaded. Warm once
+per length and average four synchronized timed calls over two
+processes per build, reversing engine order for the second pass.
+
+| Prompt tokens | Parent ms | Revised ms | Speedup | llama.cpp ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.95 | 9.00 | 0.883× | 8.01 |
+| 4 | 15.31 | 10.49 | 1.460× | 10.15 |
+| 8 | 23.81 | 10.96 | 2.172× | 10.46 |
+| 16 | 49.63 | 21.72 | 2.285× | 15.82 |
+| 24 | 67.00 | 23.44 | 2.858× | 21.41 |
+| 32 | 83.69 | 27.12 | 3.085× | 21.56 |
+| 33 | 43.69 | 39.39 | 1.109× | 31.01 |
+| 48 | 43.78 | 36.83 | 1.189× | 30.68 |
+| 128 | 82.15 | 63.15 | 1.301× | 51.53 |
+| 255 | 150.31 | 111.20 | 1.352× | 96.39 |
+| 512 | 303.26 | 223.83 | 1.355× | 183.52 |
+| 1024 | 589.53 | 429.70 | 1.372× | 368.63 |
+
+Across the 13 tested lengths from 4 through 32 the median
+speedup was 2.19×. Across 12 lengths from 33 through 1024
+it was 1.35×. llama.cpp was faster on all 28 cases in this run.
+Repeat the short controls in parent, revised, revised, parent
+order with 50 timed calls per process. One token took 7.79 ms
+before and 7.69 ms after. Two and three tokens were 0.9% and
+1.4% slower respectively. All three keep the original dispatch.
+At 32 tokens the longer run went from 83.71 to 26.81 ms.
+
+### Check the reduction change
+
+For both formats, compare all outputs against float64 dot
+products of decoded weights. Exercise nonzero offsets, an odd
+number of blocks per row, guards, partial tiles and fallback
+sizes. Check the dispatch labels too. An experimental shader
+with a duplicate function constant index silently fell back
+to the vector path and was discarded.
+
+Changing the order of FP32 additions can change close decisions.
+Use the same fixed input IDs at every length and feed GoAI the
+next two IDs after the prompt. Across 84 parent and revised rows,
+82 top IDs matched, including all 56 continuation rows. Minimum
+cosine was 0.9999626 and maximum softmax total variation was
+0.012819. Within each build every replay was byte-identical.
+Both changed prompt decisions agreed with llama.cpp. Check the
+CPU eager decoder separately for these cases.
+
+| Length | Parent ID | Revised ID | CPU ID | llama.cpp ID |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 208391 | 208391 | 208391 | 123782 |
+| 48 | 236743 | 432 | 432 | 432 |
+| 255 | 236743 | 108 | 236743 | 108 |
+
+At 48 tokens the parent margin was 0.002981 and the revised
+margin was 0.029095. At 255 they were 0.001507 and 0.001378.
+The four-token mismatch predates the change. Its total variation
+against llama.cpp rose from 0.15354 to 0.154139, above the 0.10
+comparison threshold. Against the CPU it was 0.007858. The
+revised model matched 27 of 28 llama.cpp top IDs and 9 of 10
+CPU checks. Investigate the four-token discrepancy separately.

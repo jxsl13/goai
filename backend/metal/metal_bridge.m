@@ -10203,14 +10203,16 @@ static bool encode_quant_prefill_f32(void *rec, void *x, void *w, size_t offset,
     return true;
 }
 
-// Below the 32-row half-precision crossover, share decoded
-// weights across token rows using FP32 matrix instructions. Narrow
-// projections need more independent groups. Low-bit K blocks are
-// expensive enough to amortize a partial tile from three rows.
+// Share decoded weights across token rows using FP32 matrix instructions.
+// Legacy five-bit blocks have their own scale every 32 inputs. They also
+// serve longer projections when the caller requires FP32 throughout.
 static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t offset,
                                    void *out, int m, int k, int n, int qtype) {
-    if (!gDeviceIsM2Pro || !m2Sources[M2Prefill] || m < 2 || m >= 32 || k < 2048 ||
-        k % 256 || n < 512 || n % 32 || offset % 4 || x == out) return false;
+    if (!gDeviceIsM2Pro || !m2Sources[M2Prefill] || m < 2 || n % 32 || offset % 4 || x == out) return false;
+    const bool q5 = qtype == 6 || qtype == 7;
+    if (q5) {
+        if (m < 4 || m > 1024 || k < 512 || k % 32 || n < 256) return false;
+    } else if (m >= 32 || k < 2048 || k % 256 || n < 512) return false;
     const int iq = iq_grid_format(qtype);
     id<MTLBuffer> grid = nil;
     if (iq >= 0) {
@@ -10221,7 +10223,7 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
         if (!grid) return false;
     } else if (qtype == 10 || qtype == 11) {
         if (m == 2 && n < (qtype == 10 ? 5632 : 1024)) return false;
-    } else if (n < 4096) {
+    } else if (!q5 && n < 4096) {
         // Keep Q4_1 on the original reduction below five rows. Smaller
         // tiles changed a later greedy decision on a five-token prompt.
         const int minRows = qtype == 3 || n < 1024 ? 5 : n < 2048 ? 3 : 2;
@@ -10232,10 +10234,13 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
     const bool wide = n >= 4096;
     const bool share = wide || ((iq >= 0 || qtype == 10 || qtype == 11) && n >= 2048);
     const int rows = (m + 7) / 8;
-    const uint16_t variant = (wide ? 4 : 0) + (share ? rows - 1 : 0);
+    const int tiles = share ? MIN(rows, 4) : 1;
+    const uint16_t variant = (wide ? 4 : 0) + tiles - 1;
     int format;
     NSString *label;
     switch (qtype) {
+        case 6: format = 12; label = @"qmatmul.q5_0.batch"; break;
+        case 7: format = 13; label = @"qmatmul.q5_1.batch"; break;
         case 23: format = 0; label = @"qmatmul.iq4_xs.batch"; break;
         case 20: format = 1; label = @"qmatmul.iq4_nl.batch"; break;
         case 3:  format = 2; label = @"qmatmul.q4_1.batch"; break;
@@ -10248,12 +10253,14 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
             break;
     }
     const int slot = format * 8 + variant;
-    // Five scalar layouts and seven grid layouts, eight tile variants each.
-    static dispatch_once_t init[12 * 8];
-    static id<MTLComputePipelineState> pipes[12 * 8];
+    // Seven scalar layouts and seven grid layouts, eight tile variants each.
+    static dispatch_once_t init[14 * 8];
+    static id<MTLComputePipelineState> pipes[14 * 8];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&variant type:MTLDataTypeUShort atIndex:0];
+        uint16_t legacy = q5 ? qtype : 0;
+        [values setConstantValue:&legacy type:MTLDataTypeUShort atIndex:35];
         uint16_t gridType = iq >= 0 ? qtype : 0;
         [values setConstantValue:&gridType type:MTLDataTypeUShort atIndex:33];
         uint16_t lowK = qtype == 10 || qtype == 11 ? qtype : 0;
@@ -10275,7 +10282,7 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     if (grid) [enc setBuffer:grid offset:0 atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake(wide ? n/32 : n/16, share ? 1 : rows, 1)
+    [enc dispatchThreadgroups:MTLSizeMake(wide ? n/32 : n/16, (rows + tiles - 1) / tiles, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;
@@ -10348,7 +10355,13 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1;
             break;
         case 6:
-        case 7:  pipe = quant_legacy_q5_pipeline(qtype); if (!pipe) return -6; cooperative = 1; profileLabel = qtype == 6 ? @"qmatmul.q5_0" : @"qmatmul.q5_1"; break;
+        case 7:
+            if (!allowHalf && encode_quant_batch_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
+            pipe = quant_legacy_q5_pipeline(qtype);
+            if (!pipe) return -6;
+            cooperative = 1;
+            profileLabel = qtype == 6 ? @"qmatmul.q5_0" : @"qmatmul.q5_1";
+            break;
         case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8; break;
         case 10:
             if (ensure_qmatmul_q2k() != 0) return -6;
