@@ -15,6 +15,130 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Channel gradients on Apple M2 Pro, 2027-01-02
+
+BackwardOnce and BackwardOnceGrad skip multiplication gradients that
+cannot reach a requested tensor. Hooks and anomaly detection retain
+the full backward pass. Channel gradients sum in the original row order
+with rounding after every addition, including FP16 and BF16. ARM64
+vectorizes independent columns. Darwin ARM64 uses native half conversion
+when supported and replays NaN results through the portable loop.
+DropPath copies its first kept mask row to subsequent survivors.
+
+Compared with `539219e3c`, channel scaling improved 1.01–18.87×,
+dropout 1.03–1.27× and residual training 1.09–1.64×. The smallest
+difference is within typical timing noise. On eight workers the
+1,024 × 512 frozen BF16 scale case fell from 6.064 to 0.397 ms and
+from 4.214 to 3.164 MB allocated per call. PyTorch 2.12.1 CPU took
+0.158 ms on that case. GoAI won nine of 48 channel comparisons,
+12 of 16 dropout comparisons and two of 16 residual comparisons.
+The remaining gap is largest on wide tensors.
+
+Median milliseconds per forward and backward over eight alternating
+rounds of eight calls. Each call creates a tape and seeds the backward
+pass with ones. Frozen requests only the activation gradient of x
+times a channel vector. Scale requests only the vector gradient.
+The Both case requests both gradients. Dropout and Residual request only x,
+using 10% dropout or x + DropPath(x). PyTorch uses a broadcast row
+mask for stochastic depth. GoAI keeps a dense mask. The tile pilot
+skips frozen products and uses the portable half reduction, before
+the vector kernels and mask row copies.
+
+| Workers | Mode | Type | Shape | Before | Tile | After | Torch |
+|---:|---|---|---|---:|---:|---:|---:|
+| 1 | Frozen | F16 | 4096 × 16 | 0.8623 | 0.0640 | 0.0657 | 0.0278 |
+| 1 | Scale | F16 | 4096 × 16 | 0.8291 | 0.1568 | 0.0559 | 0.0295 |
+| 1 | Both | F16 | 4096 × 16 | 0.8283 | 0.1863 | 0.0874 | 0.0370 |
+| 1 | Dropout | F16 | 4096 × 16 | 0.1940 | 0.1884 | 0.1883 | 0.2138 |
+| 1 | Residual | F16 | 4096 × 16 | 0.1630 | 0.1586 | 0.1200 | 0.0608 |
+| 1 | Frozen | F16 | 1024 × 512 | 6.6062 | 0.4409 | 0.4417 | 0.0747 |
+| 1 | Scale | F16 | 1024 × 512 | 6.5388 | 0.7064 | 0.4935 | 0.1159 |
+| 1 | Both | F16 | 1024 × 512 | 6.5349 | 0.8058 | 0.5894 | 0.1412 |
+| 1 | Dropout | F16 | 1024 × 512 | 1.4722 | 1.4121 | 1.4164 | 1.5779 |
+| 1 | Residual | F16 | 1024 × 512 | 0.8684 | 0.7875 | 0.6052 | 0.1458 |
+| 1 | Frozen | BF16 | 4096 × 16 | 0.7597 | 0.0395 | 0.0403 | 0.0414 |
+| 1 | Scale | BF16 | 4096 × 16 | 0.7611 | 0.1275 | 0.0519 | 0.0439 |
+| 1 | Both | BF16 | 4096 × 16 | 0.7591 | 0.1537 | 0.0791 | 0.0587 |
+| 1 | Dropout | BF16 | 4096 × 16 | 0.1889 | 0.1817 | 0.1823 | 0.2348 |
+| 1 | Residual | BF16 | 4096 × 16 | 0.1490 | 0.1426 | 0.1159 | 0.1064 |
+| 1 | Frozen | BF16 | 1024 × 512 | 6.0728 | 0.4100 | 0.4120 | 0.2060 |
+| 1 | Scale | BF16 | 1024 × 512 | 6.0336 | 0.6840 | 0.4753 | 0.2386 |
+| 1 | Both | BF16 | 1024 × 512 | 6.0254 | 0.7743 | 0.5707 | 0.3286 |
+| 1 | Dropout | BF16 | 1024 × 512 | 1.4729 | 1.4033 | 1.4136 | 1.7391 |
+| 1 | Residual | BF16 | 1024 × 512 | 0.8527 | 0.7493 | 0.5969 | 0.5691 |
+| 1 | Frozen | F32 | 4096 × 16 | 0.1736 | 0.0978 | 0.0995 | 0.0322 |
+| 1 | Scale | F32 | 4096 × 16 | 0.1756 | 0.1396 | 0.1088 | 0.0364 |
+| 1 | Both | F32 | 4096 × 16 | 0.1754 | 0.1760 | 0.1486 | 0.0462 |
+| 1 | Dropout | F32 | 4096 × 16 | 0.3069 | 0.2734 | 0.2773 | 0.2215 |
+| 1 | Residual | F32 | 4096 × 16 | 0.2509 | 0.2169 | 0.1930 | 0.0713 |
+| 1 | Frozen | F32 | 1024 × 512 | 1.0678 | 0.6927 | 0.7170 | 0.1209 |
+| 1 | Scale | F32 | 1024 × 512 | 1.0106 | 0.8099 | 0.7194 | 0.1761 |
+| 1 | Both | F32 | 1024 × 512 | 1.0050 | 1.0171 | 0.9069 | 0.2189 |
+| 1 | Dropout | F32 | 1024 × 512 | 2.2162 | 1.9467 | 1.9756 | 1.6548 |
+| 1 | Residual | F32 | 1024 × 512 | 1.2303 | 1.1399 | 1.0168 | 0.2540 |
+| 1 | Frozen | F64 | 4096 × 16 | 0.2494 | 0.1537 | 0.1619 | 0.0467 |
+| 1 | Scale | F64 | 4096 × 16 | 0.2485 | 0.1886 | 0.1650 | 0.0582 |
+| 1 | Both | F64 | 4096 × 16 | 0.2462 | 0.2444 | 0.2303 | 0.0739 |
+| 1 | Dropout | F64 | 4096 × 16 | 0.3999 | 0.3599 | 0.3642 | 0.2468 |
+| 1 | Residual | F64 | 4096 × 16 | 0.3282 | 0.2942 | 0.2758 | 0.0950 |
+| 1 | Frozen | F64 | 1024 × 512 | 1.1955 | 0.8158 | 0.8562 | 0.2467 |
+| 1 | Scale | F64 | 1024 × 512 | 1.0804 | 0.8893 | 0.9080 | 0.3581 |
+| 1 | Both | F64 | 1024 × 512 | 1.0806 | 1.1138 | 1.0732 | 0.5093 |
+| 1 | Dropout | F64 | 1024 × 512 | 2.5340 | 2.1333 | 2.1352 | 1.8727 |
+| 1 | Residual | F64 | 1024 × 512 | 1.5260 | 1.5237 | 1.4062 | 0.5002 |
+| 8 | Frozen | F16 | 4096 × 16 | 0.8985 | 0.0720 | 0.0722 | 0.1216 |
+| 8 | Scale | F16 | 4096 × 16 | 0.8674 | 0.1744 | 0.0574 | 0.1571 |
+| 8 | Both | F16 | 4096 × 16 | 0.8651 | 0.2060 | 0.0930 | 0.1812 |
+| 8 | Dropout | F16 | 4096 × 16 | 0.1753 | 0.1561 | 0.1561 | 0.3402 |
+| 8 | Residual | F16 | 4096 × 16 | 0.1858 | 0.1706 | 0.1131 | 0.2100 |
+| 8 | Frozen | F16 | 1024 × 512 | 6.5578 | 0.3962 | 0.4038 | 0.1436 |
+| 8 | Scale | F16 | 1024 × 512 | 6.5530 | 0.7331 | 0.4541 | 0.1842 |
+| 8 | Both | F16 | 1024 × 512 | 6.5367 | 0.8057 | 0.5303 | 0.2243 |
+| 8 | Dropout | F16 | 1024 × 512 | 0.7333 | 0.6527 | 0.6709 | 1.6479 |
+| 8 | Residual | F16 | 1024 × 512 | 0.8517 | 0.7699 | 0.6001 | 0.2352 |
+| 8 | Frozen | BF16 | 4096 × 16 | 0.8017 | 0.0652 | 0.0661 | 0.1209 |
+| 8 | Scale | BF16 | 4096 × 16 | 0.7899 | 0.1683 | 0.0787 | 0.1541 |
+| 8 | Both | BF16 | 4096 × 16 | 0.7929 | 0.1759 | 0.0894 | 0.1890 |
+| 8 | Dropout | BF16 | 4096 × 16 | 0.1861 | 0.1509 | 0.1467 | 0.3545 |
+| 8 | Residual | BF16 | 4096 × 16 | 0.1839 | 0.1746 | 0.1288 | 0.2256 |
+| 8 | Frozen | BF16 | 1024 × 512 | 6.0637 | 0.3733 | 0.3975 | 0.1582 |
+| 8 | Scale | BF16 | 1024 × 512 | 6.0420 | 0.7077 | 0.4459 | 0.1999 |
+| 8 | Both | BF16 | 1024 × 512 | 6.0563 | 0.7563 | 0.5375 | 0.2491 |
+| 8 | Dropout | BF16 | 1024 × 512 | 0.7166 | 0.6589 | 0.6603 | 1.7160 |
+| 8 | Residual | BF16 | 1024 × 512 | 0.8421 | 0.7242 | 0.6015 | 0.2913 |
+| 8 | Frozen | F32 | 4096 × 16 | 0.2032 | 0.1149 | 0.1213 | 0.1146 |
+| 8 | Scale | F32 | 4096 × 16 | 0.1912 | 0.1516 | 0.1103 | 0.1520 |
+| 8 | Both | F32 | 4096 × 16 | 0.1838 | 0.1937 | 0.1462 | 0.1813 |
+| 8 | Dropout | F32 | 4096 × 16 | 0.2581 | 0.2205 | 0.2256 | 0.3422 |
+| 8 | Residual | F32 | 4096 × 16 | 0.3040 | 0.2382 | 0.2360 | 0.2092 |
+| 8 | Frozen | F32 | 1024 × 512 | 0.9122 | 0.5473 | 0.5606 | 0.1538 |
+| 8 | Scale | F32 | 1024 × 512 | 0.8355 | 0.6904 | 0.5467 | 0.1997 |
+| 8 | Both | F32 | 1024 × 512 | 0.8042 | 0.8311 | 0.7216 | 0.2564 |
+| 8 | Dropout | F32 | 1024 × 512 | 1.0000 | 0.8983 | 0.8960 | 1.6777 |
+| 8 | Residual | F32 | 1024 × 512 | 1.1129 | 1.0296 | 0.8774 | 0.2613 |
+| 8 | Frozen | F64 | 4096 × 16 | 0.2933 | 0.1992 | 0.1927 | 0.1207 |
+| 8 | Scale | F64 | 4096 × 16 | 0.2764 | 0.2190 | 0.1882 | 0.1586 |
+| 8 | Both | F64 | 4096 × 16 | 0.2793 | 0.2683 | 0.2530 | 0.1968 |
+| 8 | Dropout | F64 | 4096 × 16 | 0.3609 | 0.3063 | 0.3052 | 0.3520 |
+| 8 | Residual | F64 | 4096 × 16 | 0.3901 | 0.3325 | 0.3265 | 0.2158 |
+| 8 | Frozen | F64 | 1024 × 512 | 1.0548 | 0.6834 | 0.7363 | 0.1733 |
+| 8 | Scale | F64 | 1024 × 512 | 0.9977 | 0.8183 | 0.6732 | 0.2333 |
+| 8 | Both | F64 | 1024 × 512 | 0.9971 | 1.0356 | 0.9480 | 0.3232 |
+| 8 | Dropout | F64 | 1024 × 512 | 1.2211 | 1.1077 | 1.1229 | 1.7153 |
+| 8 | Residual | F64 | 1024 × 512 | 1.5807 | 1.3139 | 1.2903 | 0.2947 |
+
+Build with Go 1.27.5. Repeat at the baseline with only
+`nn/masked_vjp_bench_test.go` copied in, writing to `/tmp/before`.
+To include the optional pilot, restore the baseline DropPath, disable
+the native broadcast reductions and pass that binary as a third argument.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/masked_vjp_compare.py /tmp/before /tmp/after
+```
+
+[Channel training trials and allocations](../internal/benchcompare/leadership/evidence/m2-masked-vjp-20270102/timings.csv)
+
 ## Half-precision training on Apple M2 Pro, 2027-01-02
 
 CPU and reference backends now support FP16 and BF16 multiplication

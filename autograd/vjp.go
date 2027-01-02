@@ -73,7 +73,15 @@ func bcastReduce(g *tensor.Tensor, inShape tensor.Shape) *tensor.Tensor {
 	if g.IsContiguous() && g.Numel() > 0 {
 		b := g.Offset()
 		n := g.Numel()
+		if n >= 4096 && !g.Dtype().IsFloat16() && isBroadcastSuffix(gs, inShape) && nativeBroadcastSum(dx, g) {
+			return dx
+		}
 		switch g.Dtype() {
+		case tensor.F16, tensor.BF16:
+			if isBroadcastSuffix(gs, inShape) {
+				halfBroadcastSum(dx.Storage().U16(), g.Storage().U16()[b:b+n], g.Dtype())
+				return dx
+			}
 		case tensor.F64:
 			bcastSumInto(dx.Storage().F64(), g.Storage().F64()[b:b+n], gs, inShape, offset)
 			return dx

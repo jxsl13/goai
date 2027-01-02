@@ -69,49 +69,20 @@ func (d *DropPath) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 	keep := 1 - d.Rate
 	scale := 1 / keep
 	batch := x.Shape()[0]
-	perSample := make([]float64, batch) // one keep/scale value per sample
-	for b := range batch {
-		if d.rng.Float64() >= d.Rate {
-			perSample[b] = scale
-		}
-	}
 	mask := tensor.New(x.Dtype(), x.Shape())
-	// The mask is freshly allocated by tensor.New, hence contiguous row-major: sample s
-	// occupies the flat block [s*rest, (s+1)*rest), so a sample-major slice walk replaces
-	// the per-element Unravel+SetF64 dispatch (§T910 fast path) and needs no per-element
-	// division. rest is the product of the trailing dims (0-safe: batch==0 ⇒ n==0 ⇒ no
-	// iteration). Half formats round the scale once per sample.
 	rest := 1
-	for _, s := range x.Shape()[1:] {
-		rest *= s
+	for _, n := range x.Shape()[1:] {
+		rest *= n
 	}
-	if mf := flatF64(mask); mf != nil {
-		for s := range batch {
-			v := perSample[s]
-			for j := s * rest; j < (s+1)*rest; j++ {
-				mf[j] = v
-			}
-		}
-	} else if mf := flatF32(mask); mf != nil {
-		for s := range batch {
-			v := float32(perSample[s])
-			for j := s * rest; j < (s+1)*rest; j++ {
-				mf[j] = v
-			}
-		}
-	} else {
-		words := mask.Storage().U16()
-		for s, value := range perSample {
-			var word uint16
-			if x.Dtype() == tensor.F16 {
-				word = half.NarrowF16(float32(value))
-			} else {
-				word = half.NarrowBF16(float32(value))
-			}
-			for j := s * rest; j < (s+1)*rest; j++ {
-				words[j] = word
-			}
-		}
+	switch x.Dtype() {
+	case tensor.F64:
+		fillPathMask(d, mask.Storage().F64(), batch, rest, scale)
+	case tensor.F32:
+		fillPathMask(d, mask.Storage().F32(), batch, rest, float32(scale))
+	case tensor.F16:
+		fillPathMask(d, mask.Storage().U16(), batch, rest, half.NarrowF16(float32(scale)))
+	case tensor.BF16:
+		fillPathMask(d, mask.Storage().U16(), batch, rest, half.NarrowBF16(float32(scale)))
 	}
 	//perfscan:ignore PS3038 resource-only, time flat (alloc-only)
 	out, err := backend.Execute(ctx, backend.OpMul, []*tensor.Tensor{x, mask}, nil)
@@ -119,6 +90,26 @@ func (d *DropPath) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 		return nil, err
 	}
 	return out[0], nil
+}
+
+// The fresh mask is zeroed. Copy the first retained row to subsequent
+// survivors while consuming exactly one draw per sample, even for empty rows.
+func fillPathMask[T float32 | float64 | uint16](d *DropPath, dst []T, batch, rest int, scale T) {
+	var kept []T
+	for s := range batch {
+		if !(d.rng.Float64() >= d.Rate) {
+			continue
+		}
+		row := dst[s*rest:][:rest]
+		if kept != nil {
+			copy(row, kept)
+			continue
+		}
+		for i := range row {
+			row[i] = scale
+		}
+		kept = row
+	}
 }
 
 // Params returns nil — DropPath has no learnable parameters.
