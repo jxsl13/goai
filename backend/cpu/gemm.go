@@ -115,12 +115,18 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 			switch out.Dtype() {
 			case tensor.F32:
 				clear(out.Storage().F32()[:m*n])
+			case tensor.F16, tensor.BF16:
+				clear(out.Storage().U16()[:m*n])
 			case tensor.F64:
 				clear(out.Storage().F64()[:m*n])
 			default:
 				return fmt.Errorf("cpu: unsupported dtype %v", out.Dtype())
 			}
 		}
+		return nil
+	}
+	if a.Dtype().IsFloat16() {
+		halfMatMul(a, b, out, m, k, n)
 		return nil
 	}
 	if (n == 2 || n == 4) && matmulDenseNarrow(a, b, out, m, k, n) {
@@ -307,6 +313,8 @@ func gemvColsToF64[T float32 | float64](A, B []T, c []float64, k, stride, lo, hi
 }
 
 func init() {
+	std.add(backend.OpMatMul, tensor.F16, matmulKernel)
+	std.add(backend.OpMatMul, tensor.BF16, matmulKernel)
 	std.add(backend.OpMatMul, tensor.F32, matmulKernel)
 	std.add(backend.OpMatMul, tensor.F64, matmulKernel)
 	std.add(backend.OpTiedProjection, tensor.F32, hostmatmul.TiedProjection)

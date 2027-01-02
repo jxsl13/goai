@@ -51,6 +51,8 @@ func (b *Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, boo
 func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKernel, bool) {
 	if dtype.IsFloat16() {
 		switch op {
+		case backend.OpMatMul:
+			return matmulIntoKernel, true
 		case backend.OpSiLU, backend.OpSiLUBackward, backend.OpGELU, backend.OpGELUBackward:
 			return halfGate{op}.into, true
 		}

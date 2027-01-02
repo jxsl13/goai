@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Enabled FP16 and BF16 CPU matrix products with ordered FP64 accumulation. A 128-token BF16 SwiGLU layer with width 512 and hidden width 1,536 took 4.35 ms for forward and all gradients on eight M2 Pro workers. [Half projection measurements](docs/benchmarking.md#half-projection-training-on-apple-m2-pro-2027-01-02)
+
 - Enabled FP16 and BF16 CPU SiLU and GELU with gradients and reusable outputs. A warm BF16 SwiGLU activation, gate product and both gradients took 0.476 ms over 524,288 elements on eight M2 Pro workers in the longer control. [Half gate measurements](docs/benchmarking.md#half-activation-gates-on-apple-m2-pro-2027-01-02)
 
 - Added direct CPU output reuse for multiplication and broadcast addition across all four float formats. Taped FP32 channel scaling over 1,048,576 activations fell from 4.20 MB to 9.4 KB allocated on eight M2 Pro workers. [Output reuse measurements](docs/benchmarking.md#reusable-channel-outputs-on-apple-m2-pro-2027-01-02)

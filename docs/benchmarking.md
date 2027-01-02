@@ -15,6 +15,91 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half projection training on Apple M2 Pro, 2027-01-02
+
+FP16 and BF16 rank-two matrix multiplication now runs on the CPU and
+reference backends. This enables a complete half-precision SwiGLU
+feed-forward layer with gradients for the input and all three projection
+matrices. The previous revision `366fc4bd1` had no half MatMul kernel.
+
+The portable path widens bounded panels and keeps FP64 accumulators in
+feature order across panel boundaries. ARM64 reuses the 4 × 8 NEON
+tile. On supported physical M2 machines, eligible shapes pack directly
+for the existing 16 × 32 FP64 AMX kernel. The left panel is limited to
+16 MiB per loan, with separate right panels per worker. Transposed
+gradient products use the source strides. Exceptional NaN results
+replay scalar arithmetic. Output rounding matches the reference.
+
+GoAI beat native PyTorch 2.12.1 CPU half products in all 36 cases.
+However, converting each product's inputs to FP32 and rounding its
+output back to half was faster than native PyTorch in every case.
+Against the fastest tested PyTorch variant, GoAI won five of 36 cases,
+including one of 12 training cases. On eight workers the largest BF16
+training case took 4.349 ms in GoAI, 207.799 ms with PyTorch native
+half, 5.560 ms with FP64 conversion and 2.655 ms with FP32 conversion.
+FP32 accumulation can change results through cancellation.
+
+Median milliseconds after warmup over eight alternating rounds of three
+calls. Shape gives tokens, model width and hidden width. MatMul measures
+one gate projection. Forward measures both input projections, SiLU,
+the gate product and the down projection. Training adds backward with
+a nonuniform cotangent and all four gradients. It excludes optimizer
+updates. The panel pilot uses portable FP64 accumulation. NEON uses
+the existing ARM64 tile. Packed uses AMX with staged input conversion.
+Direct packing improved the packed pilot in all 36 measurements.
+
+| Workers | Mode | Type | Shape | Panel | NEON | Packed | GoAI | Torch FP64 | Torch FP32 | Torch native |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | MatMul | F16 | 32 × 128 × 384 | 0.2022 | 0.1130 | 0.0501 | 0.0318 | 0.0273 | 0.0193 | 0.4705 |
+| 1 | Forward | F16 | 32 × 128 × 384 | 0.5853 | 0.3378 | 0.1516 | 0.1029 | 0.0983 | 0.0737 | 1.4291 |
+| 1 | Training | F16 | 32 × 128 × 384 | 1.9432 | 1.2364 | 0.5760 | 0.5069 | 0.2872 | 0.2254 | 2.3769 |
+| 1 | MatMul | F16 | 128 × 256 × 768 | 2.7056 | 1.4842 | 0.3350 | 0.2787 | 0.2415 | 0.0874 | 7.6820 |
+| 1 | Forward | F16 | 128 × 256 × 768 | 8.2931 | 4.5375 | 1.1252 | 0.9513 | 0.8288 | 0.3692 | 30.8290 |
+| 1 | Training | F16 | 128 × 256 × 768 | 25.3822 | 14.6271 | 3.5146 | 3.1811 | 1.8831 | 0.9670 | 45.0591 |
+| 1 | MatMul | F16 | 128 × 512 × 1536 | 11.0560 | 5.7211 | 1.1297 | 0.9200 | 0.5831 | 0.2930 | 59.4438 |
+| 1 | Forward | F16 | 128 × 512 × 1536 | 33.1593 | 17.4551 | 3.4829 | 2.8880 | 2.2159 | 1.1413 | 180.6706 |
+| 1 | Training | F16 | 128 × 512 × 1536 | 101.0907 | 57.2368 | 11.5698 | 10.6484 | 5.7820 | 2.9213 | 237.0981 |
+| 1 | MatMul | BF16 | 32 × 128 × 384 | 0.1998 | 0.1102 | 0.0454 | 0.0306 | 0.0307 | 0.0201 | 0.4718 |
+| 1 | Forward | BF16 | 32 × 128 × 384 | 0.5784 | 0.3313 | 0.1394 | 0.0959 | 0.1084 | 0.0814 | 1.4322 |
+| 1 | Training | BF16 | 32 × 128 × 384 | 1.8911 | 1.1958 | 0.4913 | 0.4289 | 0.3641 | 0.2573 | 2.2030 |
+| 1 | MatMul | BF16 | 128 × 256 × 768 | 2.6923 | 1.4796 | 0.3231 | 0.2722 | 0.2404 | 0.0960 | 7.6888 |
+| 1 | Forward | BF16 | 128 × 256 × 768 | 8.1805 | 4.4709 | 1.0070 | 0.8514 | 0.8883 | 0.4174 | 30.8466 |
+| 1 | Training | BF16 | 128 × 256 × 768 | 25.1511 | 14.4835 | 3.2968 | 3.0060 | 2.2447 | 1.1281 | 41.7070 |
+| 1 | MatMul | BF16 | 128 × 512 × 1536 | 10.9708 | 5.7479 | 1.0921 | 0.9012 | 0.6424 | 0.3082 | 59.4805 |
+| 1 | Forward | BF16 | 128 × 512 × 1536 | 32.8709 | 17.3600 | 3.3484 | 2.7790 | 2.4037 | 1.2385 | 180.7324 |
+| 1 | Training | BF16 | 128 × 512 × 1536 | 100.4344 | 56.4812 | 11.3345 | 10.5634 | 6.9774 | 3.3745 | 222.6061 |
+| 8 | MatMul | F16 | 32 × 128 × 384 | 0.0949 | 0.0648 | 0.0400 | 0.0318 | 0.0691 | 0.0482 | 0.4714 |
+| 8 | Forward | F16 | 32 × 128 × 384 | 0.4126 | 0.2700 | 0.1375 | 0.1072 | 0.2075 | 0.1625 | 1.4280 |
+| 8 | Training | F16 | 32 × 128 × 384 | 1.3348 | 0.9774 | 0.4925 | 0.4365 | 0.5557 | 0.4170 | 2.4090 |
+| 8 | MatMul | F16 | 128 × 256 × 768 | 0.5575 | 0.3261 | 0.1698 | 0.1611 | 0.2362 | 0.1313 | 7.6811 |
+| 8 | Forward | F16 | 128 × 256 × 768 | 1.9753 | 1.1257 | 0.6275 | 0.5809 | 0.7979 | 0.4949 | 30.8164 |
+| 8 | Training | F16 | 128 × 256 × 768 | 5.7092 | 3.5995 | 1.8010 | 1.7365 | 2.0192 | 1.2921 | 43.1243 |
+| 8 | MatMul | F16 | 128 × 512 × 1536 | 1.6195 | 0.8744 | 0.4156 | 0.3943 | 0.5365 | 0.2653 | 59.4567 |
+| 8 | Forward | F16 | 128 × 512 × 1536 | 4.9253 | 2.6726 | 1.3313 | 1.3074 | 1.7553 | 0.9847 | 180.6776 |
+| 8 | Training | F16 | 128 × 512 × 1536 | 15.0583 | 8.9411 | 4.7527 | 4.5697 | 5.4493 | 2.6069 | 228.6677 |
+| 8 | MatMul | BF16 | 32 × 128 × 384 | 0.0943 | 0.0654 | 0.0335 | 0.0282 | 0.0676 | 0.0511 | 0.4701 |
+| 8 | Forward | BF16 | 32 × 128 × 384 | 0.4060 | 0.2584 | 0.1260 | 0.1035 | 0.2191 | 0.1689 | 1.4310 |
+| 8 | Training | BF16 | 32 × 128 × 384 | 1.3170 | 0.9129 | 0.4044 | 0.3613 | 0.5839 | 0.4498 | 2.0992 |
+| 8 | MatMul | BF16 | 128 × 256 × 768 | 0.5553 | 0.4015 | 0.1618 | 0.1521 | 0.2445 | 0.1364 | 7.6838 |
+| 8 | Forward | BF16 | 128 × 256 × 768 | 1.9507 | 1.1414 | 0.5752 | 0.5485 | 0.8146 | 0.5126 | 30.8547 |
+| 8 | Training | BF16 | 128 × 256 × 768 | 5.8073 | 3.5624 | 1.7467 | 1.6532 | 2.1119 | 1.3262 | 38.0063 |
+| 8 | MatMul | BF16 | 128 × 512 × 1536 | 1.6002 | 0.8612 | 0.4066 | 0.3783 | 0.5458 | 0.2710 | 59.4709 |
+| 8 | Forward | BF16 | 128 × 512 × 1536 | 4.8227 | 2.6466 | 1.3145 | 1.2351 | 1.7838 | 0.9968 | 180.6399 |
+| 8 | Training | BF16 | 128 × 512 × 1536 | 14.8909 | 8.8433 | 4.5090 | 4.3487 | 5.5600 | 2.6549 | 207.7991 |
+
+Build with Go 1.27.5. To include the intermediate pilots, pass their
+binary paths in panel, NEON, packed order before the final binary.
+The NEON pilot disables halfAMX. The panel pilot additionally calls
+gemmF64Band directly. The packed pilot skips the direct lane conversion
+in packHalfAMX.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/half_projection_compare.py /tmp/after
+```
+
+[Half projection trials and allocations](../internal/benchcompare/leadership/evidence/m2-half-projection-20270102/timings.csv)
+
 ## Half activation gates on Apple M2 Pro, 2027-01-02
 
 The CPU and reference backends now support FP16 and BF16 SiLU, exact

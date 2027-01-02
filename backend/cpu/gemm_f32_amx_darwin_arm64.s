@@ -1,5 +1,3 @@
-//go:build !goexperiment.simd
-
 #include "textflag.h"
 
 // Pack contiguous groups of output rows or columns into F64 feature rows.
