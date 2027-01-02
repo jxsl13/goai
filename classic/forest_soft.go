@@ -41,14 +41,19 @@ func (v *leafVotes) add(dst []float64, leaf int) {
 		dst[leaf]++
 		return
 	}
+	for _, p := range v.distribution(leaf) {
+		dst[p.class] += p.probability
+	}
+}
+
+// distribution is called only for mixed leaves (negative references).
+func (v *leafVotes) distribution(leaf int) []leafMass {
 	id := -leaf - 1
 	start := 0
 	if id > 0 {
 		start = v.ends[id-1]
 	}
-	for _, p := range v.mass[start:v.ends[id]] {
-		dst[p.class] += p.probability
-	}
+	return v.mass[start:v.ends[id]]
 }
 
 func (m *RandomForestClassifier) softRows(x [][]float64, out []int) {

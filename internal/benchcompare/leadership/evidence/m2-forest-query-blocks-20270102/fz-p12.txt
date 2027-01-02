@@ -1,0 +1,246 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestQueryCSR/topics-12                   1444            101032 ns/op           22318 B/op         15 allocs/op
+BenchmarkForestQueryCSR/wide-12                     1250            113473 ns/op           31863 B/op         15 allocs/op
+BenchmarkForestQueryCSR/signed-12                   1706             85075 ns/op           19416 B/op         15 allocs/op
+BenchmarkForestQueryCSR/entropy-12                  1657             85835 ns/op           21396 B/op         15 allocs/op
+BenchmarkForestQueryCSR/quantized-12                1444            100104 ns/op           22500 B/op         15 allocs/op
+BenchmarkForestQueryCSR/noisy-12                    1582             90281 ns/op           20278 B/op         15 allocs/op
+BenchmarkForestQueryCSR/all-12                      2563             56132 ns/op           21200 B/op         28 allocs/op
+BenchmarkForestQueryCSR/control-12                  1098            132252 ns/op           35672 B/op          7 allocs/op
+BenchmarkRegForestQueryCSR/narrow-12                1966             72799 ns/op           19561 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/topics-12                1932             74099 ns/op           21619 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/wide-12                  1938             76056 ns/op           30337 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/quantized-12             1902             75482 ns/op           21867 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/noisy-12                 1998             73709 ns/op           20854 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/offset-12                2960             50256 ns/op           19989 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/all-12                   2817             51522 ns/op           19929 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/control-12               1041            138055 ns/op           19928 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allQuantized-12                  2899             48558 ns/op           19928 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allOffset-12                     2828             51859 ns/op           20055 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allWide-12                       2191             66116 ns/op           26717 B/op         16 allocs/op
+BenchmarkForestSoft/topics/fit-12                             74           1899135 ns/op         1135435 B/op        518 allocs/op
+BenchmarkForestSoft/topics/predict-12                        918            152147 ns/op           23446 B/op         15 allocs/op
+BenchmarkForestSoft/wide/fit-12                              211            683753 ns/op          375979 B/op        258 allocs/op
+BenchmarkForestSoft/wide/predict-12                         1065            129604 ns/op           32508 B/op         15 allocs/op
+BenchmarkForestSoft/signed/fit-12                            138           1044103 ns/op          530339 B/op        352 allocs/op
+BenchmarkForestSoft/signed/predict-12                       1386            101636 ns/op           19977 B/op         15 allocs/op
+BenchmarkForestSoft/entropy/fit-12                           162            897648 ns/op          420505 B/op        339 allocs/op
+BenchmarkForestSoft/entropy/predict-12                      1232            138131 ns/op           22649 B/op         15 allocs/op
+BenchmarkForestSoft/quantized/fit-12                          79           1803001 ns/op          951720 B/op        465 allocs/op
+BenchmarkForestSoft/quantized/predict-12                     901            154657 ns/op           22668 B/op         15 allocs/op
+BenchmarkForestSoft/noisy/fit-12                             169            857089 ns/op          419382 B/op        349 allocs/op
+BenchmarkForestSoft/noisy/predict-12                        1300            108273 ns/op           21368 B/op         15 allocs/op
+BenchmarkForestSoft/all/fit-12                               243            586254 ns/op          177171 B/op         90 allocs/op
+BenchmarkForestSoft/all/predict-12                          1491             97092 ns/op            8912 B/op         16 allocs/op
+BenchmarkForestSoft/control/fit-12                            85           1675191 ns/op          612229 B/op        294 allocs/op
+BenchmarkForestSoft/control/predict-12                       992            146817 ns/op           35672 B/op          7 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestQueryCSR/topics-12                   1446            101693 ns/op           21439 B/op         16 allocs/op
+BenchmarkForestQueryCSR/wide-12                     2739             49588 ns/op           12122 B/op          5 allocs/op
+BenchmarkForestQueryCSR/signed-12                   1797             83472 ns/op           19710 B/op         16 allocs/op
+BenchmarkForestQueryCSR/entropy-12                  1960             69171 ns/op            9243 B/op          5 allocs/op
+BenchmarkForestQueryCSR/quantized-12                1544             91233 ns/op            9060 B/op          5 allocs/op
+BenchmarkForestQueryCSR/noisy-12                    2110             63783 ns/op            9025 B/op          5 allocs/op
+BenchmarkForestQueryCSR/all-12                      3343             38928 ns/op            8673 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control-12                  1176            121976 ns/op           35673 B/op          7 allocs/op
+BenchmarkRegForestQueryCSR/narrow-12                1922             74260 ns/op           19763 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/topics-12                1875             75882 ns/op           22546 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/wide-12                  2642             46726 ns/op           11814 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/quantized-12             1815             76197 ns/op           22117 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/noisy-12                 3819             34097 ns/op            8719 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/offset-12                3435             36745 ns/op            8663 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/all-12                   2847             51438 ns/op           19804 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/control-12               1110            130521 ns/op           19750 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allQuantized-12                  2806             50364 ns/op           19872 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allOffset-12                     2845             51633 ns/op           20013 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allWide-12                       2176             66010 ns/op           27633 B/op         17 allocs/op
+BenchmarkForestSoft/topics/fit-12                             75           1899103 ns/op         1086064 B/op        513 allocs/op
+BenchmarkForestSoft/topics/predict-12                       1122            125470 ns/op            9460 B/op          5 allocs/op
+BenchmarkForestSoft/wide/fit-12                              208            687023 ns/op          359267 B/op        255 allocs/op
+BenchmarkForestSoft/wide/predict-12                         2180             64321 ns/op           11618 B/op          5 allocs/op
+BenchmarkForestSoft/signed/fit-12                            138           1039864 ns/op          520988 B/op        350 allocs/op
+BenchmarkForestSoft/signed/predict-12                       1390            101314 ns/op           19957 B/op         16 allocs/op
+BenchmarkForestSoft/entropy/fit-12                           164            870749 ns/op          408631 B/op        336 allocs/op
+BenchmarkForestSoft/entropy/predict-12                      1581             87151 ns/op            9277 B/op          5 allocs/op
+BenchmarkForestSoft/quantized/fit-12                          82           1723120 ns/op          965077 B/op        467 allocs/op
+BenchmarkForestSoft/quantized/predict-12                    1350            103465 ns/op            9363 B/op          5 allocs/op
+BenchmarkForestSoft/noisy/fit-12                             178            812629 ns/op          424104 B/op        349 allocs/op
+BenchmarkForestSoft/noisy/predict-12                        1753             76834 ns/op            9040 B/op          5 allocs/op
+BenchmarkForestSoft/all/fit-12                               306            471084 ns/op          176049 B/op         89 allocs/op
+BenchmarkForestSoft/all/predict-12                          3424             38437 ns/op            8638 B/op          5 allocs/op
+BenchmarkForestSoft/control/fit-12                            93           1524038 ns/op          632950 B/op        294 allocs/op
+BenchmarkForestSoft/control/predict-12                      1015            140892 ns/op           35672 B/op          7 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestQueryCSR/topics-12                   1454            101013 ns/op           22326 B/op         16 allocs/op
+BenchmarkForestQueryCSR/wide-12                     2863             46526 ns/op           11071 B/op          5 allocs/op
+BenchmarkForestQueryCSR/signed-12                   1704             84923 ns/op           19612 B/op         16 allocs/op
+BenchmarkForestQueryCSR/entropy-12                  1983             68053 ns/op            9175 B/op          5 allocs/op
+BenchmarkForestQueryCSR/quantized-12                1508             92025 ns/op            9295 B/op          5 allocs/op
+BenchmarkForestQueryCSR/noisy-12                    2134             63275 ns/op            8876 B/op          5 allocs/op
+BenchmarkForestQueryCSR/all-12                      3450             38140 ns/op            8690 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control-12                  1117            126287 ns/op           35673 B/op          7 allocs/op
+BenchmarkRegForestQueryCSR/narrow-12                1939             72989 ns/op           19690 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/topics-12                1974             74507 ns/op           21713 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/wide-12                  2658             46819 ns/op           10639 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/quantized-12             1814             76593 ns/op           23386 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/noisy-12                 3801             34479 ns/op            8872 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/offset-12                3421             36640 ns/op            8725 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/all-12                   2833             50740 ns/op           20016 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/control-12               1095            130960 ns/op           19911 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allQuantized-12                  2806             50562 ns/op           20060 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allOffset-12                     2803             51973 ns/op           20026 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allWide-12                       2185             65896 ns/op           26459 B/op         17 allocs/op
+BenchmarkForestSoft/topics/fit-12                             74           1916555 ns/op         1122848 B/op        517 allocs/op
+BenchmarkForestSoft/topics/predict-12                       1114            127055 ns/op            9362 B/op          5 allocs/op
+BenchmarkForestSoft/wide/fit-12                              207            686183 ns/op          373158 B/op        258 allocs/op
+BenchmarkForestSoft/wide/predict-12                         2184             63800 ns/op           12068 B/op          5 allocs/op
+BenchmarkForestSoft/signed/fit-12                            136           1044781 ns/op          519378 B/op        350 allocs/op
+BenchmarkForestSoft/signed/predict-12                       1399            101130 ns/op           19547 B/op         16 allocs/op
+BenchmarkForestSoft/entropy/fit-12                           163            873210 ns/op          412215 B/op        337 allocs/op
+BenchmarkForestSoft/entropy/predict-12                      1574             87338 ns/op            9280 B/op          5 allocs/op
+BenchmarkForestSoft/quantized/fit-12                          82           1723292 ns/op          895862 B/op        460 allocs/op
+BenchmarkForestSoft/quantized/predict-12                    1316            104891 ns/op            9301 B/op          5 allocs/op
+BenchmarkForestSoft/noisy/fit-12                             171            844078 ns/op          472147 B/op        360 allocs/op
+BenchmarkForestSoft/noisy/predict-12                        1797             75879 ns/op            8980 B/op          5 allocs/op
+BenchmarkForestSoft/all/fit-12                               307            470071 ns/op          177233 B/op         89 allocs/op
+BenchmarkForestSoft/all/predict-12                          3399             37918 ns/op            8621 B/op          5 allocs/op
+BenchmarkForestSoft/control/fit-12                            93           1513269 ns/op          639667 B/op        296 allocs/op
+BenchmarkForestSoft/control/predict-12                      1006            140667 ns/op           35673 B/op          7 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestQueryCSR/topics-12                   1449            101210 ns/op           21897 B/op         15 allocs/op
+BenchmarkForestQueryCSR/wide-12                     1251            113419 ns/op           30802 B/op         15 allocs/op
+BenchmarkForestQueryCSR/signed-12                   1653             85337 ns/op           19575 B/op         15 allocs/op
+BenchmarkForestQueryCSR/entropy-12                  1688             85827 ns/op           21685 B/op         15 allocs/op
+BenchmarkForestQueryCSR/quantized-12                1460            100086 ns/op           21598 B/op         15 allocs/op
+BenchmarkForestQueryCSR/noisy-12                    1582             89555 ns/op           21119 B/op         15 allocs/op
+BenchmarkForestQueryCSR/all-12                      2623             55689 ns/op           21200 B/op         28 allocs/op
+BenchmarkForestQueryCSR/control-12                  1089            132354 ns/op           35673 B/op          7 allocs/op
+BenchmarkRegForestQueryCSR/narrow-12                1980             72736 ns/op           19574 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/topics-12                1958             74335 ns/op           22223 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/wide-12                  1850             77112 ns/op           30022 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/quantized-12             1832             76043 ns/op           22800 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/noisy-12                 1909             73979 ns/op           21091 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/offset-12                2914             49834 ns/op           19834 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/all-12                   2821             51922 ns/op           20055 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/control-12               1060            137163 ns/op           19852 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allQuantized-12                  2808             48795 ns/op           20096 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allOffset-12                     2803             51688 ns/op           19781 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allWide-12                       2211             65738 ns/op           25580 B/op         16 allocs/op
+BenchmarkForestSoft/topics/fit-12                             74           1907229 ns/op         1110291 B/op        516 allocs/op
+BenchmarkForestSoft/topics/predict-12                        928            151181 ns/op           23887 B/op         15 allocs/op
+BenchmarkForestSoft/wide/fit-12                              208            684344 ns/op          359976 B/op        255 allocs/op
+BenchmarkForestSoft/wide/predict-12                         1105            129626 ns/op           32226 B/op         15 allocs/op
+BenchmarkForestSoft/signed/fit-12                            139           1033187 ns/op          510533 B/op        348 allocs/op
+BenchmarkForestSoft/signed/predict-12                       1388            101505 ns/op           19878 B/op         15 allocs/op
+BenchmarkForestSoft/entropy/fit-12                           162            883542 ns/op          434048 B/op        340 allocs/op
+BenchmarkForestSoft/entropy/predict-12                      1220            114829 ns/op           21991 B/op         15 allocs/op
+BenchmarkForestSoft/quantized/fit-12                          82           1729923 ns/op          893444 B/op        460 allocs/op
+BenchmarkForestSoft/quantized/predict-12                    1053            136767 ns/op           21715 B/op         15 allocs/op
+BenchmarkForestSoft/noisy/fit-12                             171            844483 ns/op          489618 B/op        363 allocs/op
+BenchmarkForestSoft/noisy/predict-12                        1320            109798 ns/op           21395 B/op         15 allocs/op
+BenchmarkForestSoft/all/fit-12                               303            474079 ns/op          176600 B/op         89 allocs/op
+BenchmarkForestSoft/all/predict-12                          1530             93810 ns/op            8912 B/op         16 allocs/op
+BenchmarkForestSoft/control/fit-12                            94           1511142 ns/op          631328 B/op        293 allocs/op
+BenchmarkForestSoft/control/predict-12                       960            149574 ns/op           35673 B/op          7 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestQueryCSR/topics-12                   1377            102043 ns/op           22088 B/op         15 allocs/op
+BenchmarkForestQueryCSR/wide-12                     1250            113934 ns/op           31023 B/op         15 allocs/op
+BenchmarkForestQueryCSR/signed-12                   1686             85529 ns/op           19878 B/op         15 allocs/op
+BenchmarkForestQueryCSR/entropy-12                  1705             86616 ns/op           21961 B/op         15 allocs/op
+BenchmarkForestQueryCSR/quantized-12                1450            100774 ns/op           22527 B/op         15 allocs/op
+BenchmarkForestQueryCSR/noisy-12                    1562             90631 ns/op           20967 B/op         15 allocs/op
+BenchmarkForestQueryCSR/all-12                      2568             56834 ns/op           21200 B/op         28 allocs/op
+BenchmarkForestQueryCSR/control-12                  1087            131741 ns/op           35672 B/op          7 allocs/op
+BenchmarkRegForestQueryCSR/narrow-12                1990             73148 ns/op           19655 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/topics-12                1962             74297 ns/op           22653 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/wide-12                  1879             76993 ns/op           31108 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/quantized-12             1845             75424 ns/op           22486 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/noisy-12                 1984             73989 ns/op           20742 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/offset-12                2941             49838 ns/op           19872 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/all-12                   2797             51492 ns/op           19923 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/control-12               1072            135673 ns/op           19844 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allQuantized-12                  2764             49631 ns/op           19804 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allOffset-12                     2742             52158 ns/op           19928 B/op         16 allocs/op
+BenchmarkRegForestQueryCSR/allWide-12                       2202             66118 ns/op           26382 B/op         16 allocs/op
+BenchmarkForestSoft/topics/fit-12                             63           1945402 ns/op         1163902 B/op        521 allocs/op
+BenchmarkForestSoft/topics/predict-12                        914            168239 ns/op           22607 B/op         15 allocs/op
+BenchmarkForestSoft/wide/fit-12                              198            722867 ns/op          362490 B/op        256 allocs/op
+BenchmarkForestSoft/wide/predict-12                          945            146346 ns/op           32656 B/op         15 allocs/op
+BenchmarkForestSoft/signed/fit-12                            133           1072358 ns/op          497190 B/op        345 allocs/op
+BenchmarkForestSoft/signed/predict-12                       1393            104323 ns/op           19636 B/op         15 allocs/op
+BenchmarkForestSoft/entropy/fit-12                           153            925154 ns/op          422240 B/op        339 allocs/op
+BenchmarkForestSoft/entropy/predict-12                      1186            116948 ns/op           22877 B/op         15 allocs/op
+BenchmarkForestSoft/quantized/fit-12                          78           1827969 ns/op         1006356 B/op        470 allocs/op
+BenchmarkForestSoft/quantized/predict-12                     926            153767 ns/op           22264 B/op         15 allocs/op
+BenchmarkForestSoft/noisy/fit-12                             163            872259 ns/op          431110 B/op        351 allocs/op
+BenchmarkForestSoft/noisy/predict-12                        1356            106720 ns/op           20730 B/op         15 allocs/op
+BenchmarkForestSoft/all/fit-12                               240            590258 ns/op          175982 B/op         89 allocs/op
+BenchmarkForestSoft/all/predict-12                          1474             97064 ns/op            8912 B/op         16 allocs/op
+BenchmarkForestSoft/control/fit-12                            81           1738556 ns/op          639917 B/op        298 allocs/op
+BenchmarkForestSoft/control/predict-12                       964            147536 ns/op           35673 B/op          7 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkForestQueryCSR/topics-12                   1420            101793 ns/op           21080 B/op         16 allocs/op
+BenchmarkForestQueryCSR/wide-12                     2714             46111 ns/op           10269 B/op          5 allocs/op
+BenchmarkForestQueryCSR/signed-12                   1801             81883 ns/op           19505 B/op         16 allocs/op
+BenchmarkForestQueryCSR/entropy-12                  2024             68782 ns/op            9218 B/op          5 allocs/op
+BenchmarkForestQueryCSR/quantized-12                1540             91069 ns/op            9062 B/op          5 allocs/op
+BenchmarkForestQueryCSR/noisy-12                    2097             63502 ns/op            9042 B/op          5 allocs/op
+BenchmarkForestQueryCSR/all-12                      3537             37962 ns/op            8667 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control-12                  1158            126027 ns/op           35673 B/op          7 allocs/op
+BenchmarkRegForestQueryCSR/narrow-12                1966             72979 ns/op           19751 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/topics-12                1989             73672 ns/op           22089 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/wide-12                  2613             46536 ns/op           11210 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/quantized-12             1821             76044 ns/op           21673 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/noisy-12                 3848             34271 ns/op            8703 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/offset-12                3451             36666 ns/op            8698 B/op          5 allocs/op
+BenchmarkRegForestQueryCSR/all-12                   2802             50679 ns/op           20025 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/control-12               1095            131180 ns/op           19819 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allQuantized-12                  2780             50448 ns/op           19938 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allOffset-12                     2786             52061 ns/op           19936 B/op         17 allocs/op
+BenchmarkRegForestQueryCSR/allWide-12                       2205             65791 ns/op           26986 B/op         17 allocs/op
+BenchmarkForestSoft/topics/fit-12                             74           1904499 ns/op         1119052 B/op        517 allocs/op
+BenchmarkForestSoft/topics/predict-12                       1124            125667 ns/op            9771 B/op          5 allocs/op
+BenchmarkForestSoft/wide/fit-12                              208            685191 ns/op          367451 B/op        257 allocs/op
+BenchmarkForestSoft/wide/predict-12                         2161             64597 ns/op           11843 B/op          5 allocs/op
+BenchmarkForestSoft/signed/fit-12                            136           1040709 ns/op          501482 B/op        345 allocs/op
+BenchmarkForestSoft/signed/predict-12                       1390            101678 ns/op           19837 B/op         16 allocs/op
+BenchmarkForestSoft/entropy/fit-12                           163            873543 ns/op          422800 B/op        339 allocs/op
+BenchmarkForestSoft/entropy/predict-12                      1558             87491 ns/op            9488 B/op          5 allocs/op
+BenchmarkForestSoft/quantized/fit-12                          81           1741349 ns/op          916223 B/op        462 allocs/op
+BenchmarkForestSoft/quantized/predict-12                    1334            104307 ns/op            9290 B/op          5 allocs/op
+BenchmarkForestSoft/noisy/fit-12                             172            835391 ns/op          437461 B/op        353 allocs/op
+BenchmarkForestSoft/noisy/predict-12                        1735             76620 ns/op            9062 B/op          5 allocs/op
+BenchmarkForestSoft/all/fit-12                               300            478512 ns/op          175286 B/op         89 allocs/op
+BenchmarkForestSoft/all/predict-12                          3424             38856 ns/op            8680 B/op          5 allocs/op
+BenchmarkForestSoft/control/fit-12                            92           1542501 ns/op          622385 B/op        293 allocs/op
+BenchmarkForestSoft/control/predict-12                      1012            141464 ns/op           35673 B/op          7 allocs/op
+PASS

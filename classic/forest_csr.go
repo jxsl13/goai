@@ -52,6 +52,9 @@ func (m *RandomForestClassifier) PredictCSR(x CSR) ([]int, error) {
 		return m.Predict(rows)
 	}
 	out := make([]int, n)
+	if m.trees.predictCSRBlocks(x, m.classes, out, nil) {
+		return out, nil
+	}
 	if n >= 32 && x.Cols <= 2048 && len(m.trees.roots) >= 16 {
 		blocks := (n + 31) / 32
 		parallel.Rows(blocks, func(lo, hi int) { forestSparseTiles(x, out, lo*32, min(hi*32, n), m.vote) })
