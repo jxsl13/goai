@@ -1,0 +1,156 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSetDBSCAN/single/dense                       14           9373714 ns/op          511364 B/op         16 allocs/op
+BenchmarkSetDBSCAN/single/csr                         12          11860674 ns/op          244784 B/op         23 allocs/op
+BenchmarkSetDBSCAN/uneven/dense                       14           9346062 ns/op          528000 B/op         23 allocs/op
+BenchmarkSetDBSCAN/uneven/csr                          8          15222828 ns/op          244976 B/op         25 allocs/op
+BenchmarkSetDBSCAN/copies/dense                      241            591023 ns/op          341492 B/op        136 allocs/op
+BenchmarkSetDBSCAN/copies/csr                        369            383465 ns/op          250744 B/op         12 allocs/op
+BenchmarkSetDBSCAN/pairs/dense                        28           4983752 ns/op          436224 B/op         29 allocs/op
+BenchmarkSetDBSCAN/pairs/csr                          25           5512902 ns/op          291696 B/op         33 allocs/op
+BenchmarkSetDBSCAN/tags/dense                         28           4875610 ns/op          438144 B/op         24 allocs/op
+BenchmarkSetDBSCAN/tags/csr                           85           1688986 ns/op          426336 B/op         38 allocs/op
+BenchmarkSetDBSCAN/variable/dense                     27           5040642 ns/op          421248 B/op         26 allocs/op
+BenchmarkSetDBSCAN/variable/csr                       60           2340598 ns/op          444640 B/op         52 allocs/op
+BenchmarkSetDBSCAN/empty/dense                       168            853180 ns/op          107072 B/op         26 allocs/op
+BenchmarkSetDBSCAN/empty/csr                         307            467063 ns/op          242144 B/op         49 allocs/op
+BenchmarkSetDBSCAN/broad/dense                       192            744433 ns/op          223744 B/op         26 allocs/op
+BenchmarkSetDBSCAN/broad/csr                         477            299249 ns/op          192368 B/op         30 allocs/op
+BenchmarkSetDBSCAN/common/dense                      100           1401667 ns/op          224384 B/op         29 allocs/op
+BenchmarkSetDBSCAN/common/csr                         50           2847488 ns/op          140536 B/op         19 allocs/op
+BenchmarkSetDBSCAN/wideSets/dense                      7          17656881 ns/op          823168 B/op         22 allocs/op
+BenchmarkSetDBSCAN/wideSets/csr                      121           1185486 ns/op          455040 B/op         32 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSetDBSCAN/single/dense                      541            263800 ns/op           28439 B/op          6 allocs/op
+BenchmarkSetDBSCAN/single/csr                      10000             12267 ns/op           28008 B/op          5 allocs/op
+BenchmarkSetDBSCAN/uneven/dense                      537            266097 ns/op           44827 B/op          8 allocs/op
+BenchmarkSetDBSCAN/uneven/csr                      10000             12417 ns/op           28008 B/op          5 allocs/op
+BenchmarkSetDBSCAN/copies/dense                      481            296808 ns/op           70734 B/op        132 allocs/op
+BenchmarkSetDBSCAN/copies/csr                       2474             58680 ns/op           53600 B/op        129 allocs/op
+BenchmarkSetDBSCAN/pairs/dense                       489            289430 ns/op          108156 B/op         35 allocs/op
+BenchmarkSetDBSCAN/pairs/csr                        1525             94906 ns/op          107616 B/op         34 allocs/op
+BenchmarkSetDBSCAN/tags/dense                        144            992811 ns/op          140042 B/op         36 allocs/op
+BenchmarkSetDBSCAN/tags/csr                          195            734891 ns/op          129376 B/op         33 allocs/op
+BenchmarkSetDBSCAN/variable/dense                    135           1059115 ns/op          149809 B/op         40 allocs/op
+BenchmarkSetDBSCAN/variable/csr                      196            728937 ns/op          147296 B/op         39 allocs/op
+BenchmarkSetDBSCAN/empty/dense                       379            377074 ns/op           87409 B/op         40 allocs/op
+BenchmarkSetDBSCAN/empty/csr                         568            254428 ns/op           82784 B/op         37 allocs/op
+BenchmarkSetDBSCAN/broad/dense                       758            180821 ns/op          114482 B/op         32 allocs/op
+BenchmarkSetDBSCAN/broad/csr                        3228             44744 ns/op          114152 B/op         31 allocs/op
+BenchmarkSetDBSCAN/common/dense                      897            159713 ns/op           70711 B/op         34 allocs/op
+BenchmarkSetDBSCAN/common/csr                       2500             57667 ns/op           62304 B/op         31 allocs/op
+BenchmarkSetDBSCAN/wideSets/dense                    139           1031427 ns/op          160860 B/op         31 allocs/op
+BenchmarkSetDBSCAN/wideSets/csr                      312            455879 ns/op          158304 B/op         30 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSetDBSCAN/single/dense                      541            263631 ns/op           28439 B/op          6 allocs/op
+BenchmarkSetDBSCAN/single/csr                      10000             12268 ns/op           28008 B/op          5 allocs/op
+BenchmarkSetDBSCAN/uneven/dense                      547            263491 ns/op           44820 B/op          8 allocs/op
+BenchmarkSetDBSCAN/uneven/csr                      10000             12483 ns/op           28008 B/op          5 allocs/op
+BenchmarkSetDBSCAN/copies/dense                      502            286654 ns/op           70706 B/op        132 allocs/op
+BenchmarkSetDBSCAN/copies/csr                       2475             58564 ns/op           53600 B/op        129 allocs/op
+BenchmarkSetDBSCAN/pairs/dense                       493            288289 ns/op          108153 B/op         35 allocs/op
+BenchmarkSetDBSCAN/pairs/csr                        1532             94940 ns/op          107616 B/op         34 allocs/op
+BenchmarkSetDBSCAN/tags/dense                        145            988596 ns/op          140025 B/op         36 allocs/op
+BenchmarkSetDBSCAN/tags/csr                          195            733406 ns/op          129376 B/op         33 allocs/op
+BenchmarkSetDBSCAN/variable/dense                    135           1060073 ns/op          149809 B/op         40 allocs/op
+BenchmarkSetDBSCAN/variable/csr                      196            727244 ns/op          147296 B/op         39 allocs/op
+BenchmarkSetDBSCAN/empty/dense                       380            376289 ns/op           87408 B/op         40 allocs/op
+BenchmarkSetDBSCAN/empty/csr                         567            254068 ns/op           82784 B/op         37 allocs/op
+BenchmarkSetDBSCAN/broad/dense                       759            180080 ns/op          114482 B/op         32 allocs/op
+BenchmarkSetDBSCAN/broad/csr                        3264             44091 ns/op          114152 B/op         31 allocs/op
+BenchmarkSetDBSCAN/common/dense                      895            158924 ns/op           70711 B/op         34 allocs/op
+BenchmarkSetDBSCAN/common/csr                       2508             57402 ns/op           62304 B/op         31 allocs/op
+BenchmarkSetDBSCAN/wideSets/dense                    138           1043226 ns/op          160878 B/op         31 allocs/op
+BenchmarkSetDBSCAN/wideSets/csr                      312            455768 ns/op          158304 B/op         30 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSetDBSCAN/single/dense                       14           9354357 ns/op          511364 B/op         16 allocs/op
+BenchmarkSetDBSCAN/single/csr                         12          11880139 ns/op          244784 B/op         23 allocs/op
+BenchmarkSetDBSCAN/uneven/dense                       14           9328184 ns/op          528001 B/op         23 allocs/op
+BenchmarkSetDBSCAN/uneven/csr                          8          15364979 ns/op          244976 B/op         25 allocs/op
+BenchmarkSetDBSCAN/copies/dense                      226            610501 ns/op          341492 B/op        136 allocs/op
+BenchmarkSetDBSCAN/copies/csr                        368            394184 ns/op          250744 B/op         12 allocs/op
+BenchmarkSetDBSCAN/pairs/dense                        27           4987776 ns/op          436224 B/op         29 allocs/op
+BenchmarkSetDBSCAN/pairs/csr                          25           5505527 ns/op          291696 B/op         33 allocs/op
+BenchmarkSetDBSCAN/tags/dense                         28           4875546 ns/op          438144 B/op         24 allocs/op
+BenchmarkSetDBSCAN/tags/csr                           85           1683792 ns/op          426336 B/op         38 allocs/op
+BenchmarkSetDBSCAN/variable/dense                     27           5029384 ns/op          421248 B/op         26 allocs/op
+BenchmarkSetDBSCAN/variable/csr                       60           2326387 ns/op          444640 B/op         52 allocs/op
+BenchmarkSetDBSCAN/empty/dense                       162            873119 ns/op          107072 B/op         26 allocs/op
+BenchmarkSetDBSCAN/empty/csr                         306            468010 ns/op          242144 B/op         49 allocs/op
+BenchmarkSetDBSCAN/broad/dense                       192            744490 ns/op          223744 B/op         26 allocs/op
+BenchmarkSetDBSCAN/broad/csr                         480            298657 ns/op          192368 B/op         30 allocs/op
+BenchmarkSetDBSCAN/common/dense                       98           1409295 ns/op          224384 B/op         29 allocs/op
+BenchmarkSetDBSCAN/common/csr                         50           2847738 ns/op          140536 B/op         19 allocs/op
+BenchmarkSetDBSCAN/wideSets/dense                      7          17655946 ns/op          823168 B/op         22 allocs/op
+BenchmarkSetDBSCAN/wideSets/csr                      121           1185975 ns/op          455040 B/op         32 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSetDBSCAN/single/dense                       14           9362830 ns/op          511364 B/op         16 allocs/op
+BenchmarkSetDBSCAN/single/csr                         12          11858493 ns/op          244784 B/op         23 allocs/op
+BenchmarkSetDBSCAN/uneven/dense                       14           9343122 ns/op          528000 B/op         23 allocs/op
+BenchmarkSetDBSCAN/uneven/csr                          8          15224089 ns/op          244976 B/op         25 allocs/op
+BenchmarkSetDBSCAN/copies/dense                      242            590507 ns/op          341492 B/op        136 allocs/op
+BenchmarkSetDBSCAN/copies/csr                        367            386214 ns/op          250744 B/op         12 allocs/op
+BenchmarkSetDBSCAN/pairs/dense                        28           4968740 ns/op          436224 B/op         29 allocs/op
+BenchmarkSetDBSCAN/pairs/csr                          25           5567692 ns/op          291696 B/op         33 allocs/op
+BenchmarkSetDBSCAN/tags/dense                         28           4873545 ns/op          438144 B/op         24 allocs/op
+BenchmarkSetDBSCAN/tags/csr                           85           1684756 ns/op          426336 B/op         38 allocs/op
+BenchmarkSetDBSCAN/variable/dense                     27           5030617 ns/op          421248 B/op         26 allocs/op
+BenchmarkSetDBSCAN/variable/csr                       60           2309616 ns/op          444640 B/op         52 allocs/op
+BenchmarkSetDBSCAN/empty/dense                       169            848539 ns/op          107072 B/op         26 allocs/op
+BenchmarkSetDBSCAN/empty/csr                         307            466282 ns/op          242144 B/op         49 allocs/op
+BenchmarkSetDBSCAN/broad/dense                       193            743686 ns/op          223744 B/op         26 allocs/op
+BenchmarkSetDBSCAN/broad/csr                         481            323498 ns/op          192368 B/op         30 allocs/op
+BenchmarkSetDBSCAN/common/dense                       96           1491714 ns/op          224384 B/op         29 allocs/op
+BenchmarkSetDBSCAN/common/csr                         46           2978232 ns/op          140536 B/op         19 allocs/op
+BenchmarkSetDBSCAN/wideSets/dense                      7          18382815 ns/op          823168 B/op         22 allocs/op
+BenchmarkSetDBSCAN/wideSets/csr                      100           1240214 ns/op          455040 B/op         32 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSetDBSCAN/single/dense                      495            283886 ns/op           28474 B/op          6 allocs/op
+BenchmarkSetDBSCAN/single/csr                      10000             12750 ns/op           28008 B/op          5 allocs/op
+BenchmarkSetDBSCAN/uneven/dense                      514            272023 ns/op           44843 B/op          8 allocs/op
+BenchmarkSetDBSCAN/uneven/csr                      10000             12254 ns/op           28008 B/op          5 allocs/op
+BenchmarkSetDBSCAN/copies/dense                      499            288786 ns/op           70710 B/op        132 allocs/op
+BenchmarkSetDBSCAN/copies/csr                       2492             59764 ns/op           53600 B/op        129 allocs/op
+BenchmarkSetDBSCAN/pairs/dense                       493            287018 ns/op          108153 B/op         35 allocs/op
+BenchmarkSetDBSCAN/pairs/csr                        1543             94211 ns/op          107616 B/op         34 allocs/op
+BenchmarkSetDBSCAN/tags/dense                        145            989407 ns/op          140025 B/op         36 allocs/op
+BenchmarkSetDBSCAN/tags/csr                          195            735612 ns/op          129376 B/op         33 allocs/op
+BenchmarkSetDBSCAN/variable/dense                    135           1053355 ns/op          149809 B/op         40 allocs/op
+BenchmarkSetDBSCAN/variable/csr                      196            726668 ns/op          147296 B/op         39 allocs/op
+BenchmarkSetDBSCAN/empty/dense                       380            375454 ns/op           87408 B/op         40 allocs/op
+BenchmarkSetDBSCAN/empty/csr                         568            255222 ns/op           82784 B/op         37 allocs/op
+BenchmarkSetDBSCAN/broad/dense                       745            181174 ns/op          114487 B/op         32 allocs/op
+BenchmarkSetDBSCAN/broad/csr                        3282             44178 ns/op          114152 B/op         31 allocs/op
+BenchmarkSetDBSCAN/common/dense                      896            159341 ns/op           70711 B/op         34 allocs/op
+BenchmarkSetDBSCAN/common/csr                       2494             57325 ns/op           62304 B/op         31 allocs/op
+BenchmarkSetDBSCAN/wideSets/dense                    136           1047061 ns/op          160915 B/op         31 allocs/op
+BenchmarkSetDBSCAN/wideSets/csr                      312            455383 ns/op          158304 B/op         30 allocs/op
+PASS

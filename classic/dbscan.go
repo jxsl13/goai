@@ -213,15 +213,17 @@ func (m *DBSCAN) fitNeighborhoods(x [][]float64, labels []int) {
 	n := len(x)
 	eps2 := m.cfg.eps * m.cfg.eps
 	d := len(x[0])
-	if d >= 32 && m.fitBinary(x, labels, eps2) {
-		return
-	}
+	// Sparse binary supports avoid scanning full bit vectors. Try the
+	// bounded compressor before packing denser binary observations.
 	if n >= 256 && d >= 96 && d <= binaryMaxFeatures && !math.IsNaN(m.cfg.eps) {
 		if sparse := compressSparseRows(x); sparse != nil {
 			m.fitCSR(*sparse, labels)
 			releaseCompressedRows(sparse)
 			return
 		}
+	}
+	if d >= 32 && m.fitBinary(x, labels, eps2) {
+		return
 	}
 	if n >= 256 && d == 2 {
 		if grid := newPlaneGrid(x, m.cfg.eps); grid != nil {

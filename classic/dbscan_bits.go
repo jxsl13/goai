@@ -133,6 +133,10 @@ func (m *DBSCAN) binaryDuplicates(p binaryRadius, labels []int) {
 		count[root]++
 		labels[i] = root
 	}
+	m.labelDuplicates(count, labels)
+}
+
+func (m *DBSCAN) labelDuplicates(count, labels []int) {
 	id := 0
 	for i, root := range labels {
 		if count[root] < m.cfg.minSamples {
