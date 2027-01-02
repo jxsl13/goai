@@ -224,15 +224,15 @@ func init() {
 	// d(a*b) = (g·b, g·a). OpMul broadcasts the other operand up to g's shape; the
 	// products are then reduced back to each input's shape.
 	RegisterVJP(backend.OpMul, func(ctx *backend.Context, in, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
-		gaFull, err := exec1(ctx, backend.OpMul, g, in[1])
+		ga, err := productGradient(ctx, g, in[1], in[0].Shape())
 		if err != nil {
 			return nil, err
 		}
-		gbFull, err := exec1(ctx, backend.OpMul, g, in[0])
+		gb, err := productGradient(ctx, g, in[0], in[1].Shape())
 		if err != nil {
 			return nil, err
 		}
-		return []*tensor.Tensor{bcastReduce(gaFull, in[0].Shape()), bcastReduce(gbFull, in[1].Shape())}, nil
+		return []*tensor.Tensor{ga, gb}, nil
 	})
 	// d(-a) = (-g)
 	RegisterVJP(backend.OpNeg, func(ctx *backend.Context, _, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {

@@ -330,3 +330,21 @@ func TestBackwardOnceProducts(t *testing.T) {
 		t.Fatal("lost shared ancestor contribution")
 	}
 }
+
+// A wrapper may add observable behavior even when its arithmetic is
+// identical to the CPU backend. Preserve its kernel dispatch.
+func TestBackwardOnceWrappedChannelProduct(t *testing.T) {
+	cpu, _ := backend.Get(backend.CPU)
+	b := &countingProduct{Backend: cpu}
+	tape := autograd.NewTapeOn(b)
+	x := tensor.Full(tensor.F32, tensor.Shape{257, 32}, .5)
+	scale := tensor.Ones(tensor.F32, tensor.Shape{32})
+	y := mustExec(t, tape.Context(), backend.OpMul, scale, x)
+	b.calls = 0
+	if err := tape.BackwardOnceGrad(y, tensor.Full(tensor.F32, y.Shape(), .25), []*tensor.Tensor{scale}); err != nil {
+		t.Fatal(err)
+	}
+	if b.calls != 1 || tape.Grad(scale).AtF64(0) != 257*.125 {
+		t.Fatalf("calls=%d gradient=%v", b.calls, tape.Grad(scale))
+	}
+}

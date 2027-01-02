@@ -49,3 +49,20 @@ func halfSumPrefix(dst, src []uint16, dt tensor.Dtype) int {
 	}
 	return n
 }
+
+func supportsHalfProduct(dt tensor.Dtype) bool {
+	return dt == tensor.F16 || dt == tensor.BF16 && half.NativeBF16()
+}
+
+//go:noescape
+func productRowsF16(dst, grad, x *uint16, rows, cols, n int) (ok bool)
+
+//go:noescape
+func productRowsBF16(dst, grad, x *uint16, rows, cols, n int) (ok bool)
+
+func productRowsHalf(dst, grad, x *uint16, rows, cols, n int, dt tensor.Dtype) bool {
+	if dt == tensor.F16 {
+		return productRowsF16(dst, grad, x, rows, cols, n)
+	}
+	return productRowsBF16(dst, grad, x, rows, cols, n)
+}
