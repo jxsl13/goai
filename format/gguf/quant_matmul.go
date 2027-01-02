@@ -248,14 +248,21 @@ func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tenso
 	return qMatMul(x, weight, qt, n, k, true)
 }
 
+var q8Group func(*tensor.Tensor, []QuantTensor, [][]float32) ([3]*tensor.Tensor, bool)
+
 // QMatMulF32Group projects one contiguous float32 activation against two or
-// three Q4_K or Q6_K weights using shared half-operand AMX packing.
+// three weights. Q4_K and Q6_K can share half-operand AMX packing. On macOS
+// ARM64 SIMD builds, Q8_0 projections below the AMX threshold share one
+// worker dispatch and use the single-row NEON reduction order.
 // The boolean reports whether the returned projections are usable. The group
 // declines unsupported shapes and backends or nonfinite results.
 func QMatMulF32Group(x *tensor.Tensor, weights []QuantTensor) ([3]*tensor.Tensor, bool) {
 	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
 		len(weights) < 2 || len(weights) > 3 {
 		return [3]*tensor.Tensor{}, false
+	}
+	if weights[0].GGType == uint32(Q8_0) && q8Group != nil {
+		return q8Group(x, weights, nil)
 	}
 	return quantDecodeAMXHalfGroup(x, weights)
 }
@@ -267,6 +274,10 @@ func QMatMulF32GroupInto(dst [][]float32, x *tensor.Tensor, weights []QuantTenso
 	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
 		len(weights) < 1 || len(weights) > 3 || len(dst) != len(weights) {
 		return false
+	}
+	if weights[0].GGType == uint32(Q8_0) && q8Group != nil {
+		_, ok := q8Group(x, weights, dst)
+		return ok
 	}
 	return quantDecodeAMXHalfGroupInto(dst, x, weights)
 }

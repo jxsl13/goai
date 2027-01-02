@@ -162,7 +162,10 @@ func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*Qu
 	return tryResidentProjectionGroup(ctx, x, backend.CPU, nil, weights, nil)
 }
 
-// TryResidentQuantGroup uses a shared activation for eager resident projections.
+var tryCPUQ8Group func(*backend.Context, *tensor.Tensor, backend.Backend, []*QuantLinear) ([3]*tensor.Tensor, bool)
+
+// TryResidentQuantGroup uses a shared activation for eager projections.
+// Short CPU Q8_0 groups can use their original GGUF storage directly.
 func TryResidentQuantGroup(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
 	return tryResidentQuantGroupOn(ctx, x, nil, weights, nil)
 }
@@ -173,6 +176,11 @@ func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.B
 		switch ctx.Backend.Name() {
 		case backend.CPUQ8K, backend.Metal:
 			name = ctx.Backend.Name()
+		}
+	}
+	if work == nil && tryCPUQ8Group != nil && name == backend.CPU && len(weights) > 0 && weights[0] != nil && weights[0].QT == gguf.Q8_0 {
+		if out, ok := tryCPUQ8Group(ctx, x, b, weights); ok {
+			return out, true, nil
 		}
 	}
 	out, used, err := tryResidentProjectionGroup(ctx, x, name, b, weights, work)

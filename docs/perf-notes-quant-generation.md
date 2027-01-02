@@ -497,3 +497,67 @@ on Pythia 70M, Mamba 370M and Qwen3.5 2B.
 GOEXPERIMENT=simd go test -race -cpu=1,4 ./format/gguf ./backend/cpu -run 'TestQMatMulDecodeRows|TestQ8DecodeRowsTailBounds|TestQ8AMXPromptDispatch'
 CGO_ENABLED=0 go test ./format/gguf -run 'TestQMatMulDecodeRows|TestQ8DecodeRowsTailBounds'
 ```
+
+## Sharing Q8_0 projection dispatches
+
+Qwen3 computes three attention projections from one normalized
+input. The SwiGLU gate and up projections also share their input.
+A CPU profile of 32-token replies showed substantial worker wait
+and wakeup activity. Test the cost of barriers by scheduling the
+combined width once, leaving each individual dot product intact.
+
+On macOS ARM64 SIMD builds, partition the sum of the output
+widths into disjoint ranges. Intersect each range with the
+interval for each matrix. This works even for unequal widths
+and chunks spanning two matrices. Each worker reads the original
+weight bytes. There is no concatenated weight copy. The native
+path covers Q8_0 groups of 1–15 input rows. Recording, routing
+overrides and unsupported groups keep ordinary dispatch.
+Caller-owned outputs must be independent of each other and the
+inputs. Nonfinite outputs cause a fallback.
+
+### Worker cost and end-to-end checks
+
+For one 1024-wide input with 2048, 1024 and 1024 output channels,
+the median of three 150 ms samples fell from 121.54 to 78.00 µs.
+For two 3072-channel projections it fell from 126.85 to 105.13 µs.
+The same tests with three and eight input rows also improved.
+Replacing the scheduler itself slowed Qwen3 and Pythia in a
+separate screen. Direct hardware scale conversion and pairing
+wide weight rows showed no consistent advantage.
+
+Repeat the [short Q8_0 protocol](#short-q8_0-prompts-on-arm64)
+on M2 Pro, Go 1.27.5, SIMD with 12 logical CPUs and Qwen3
+0.6B Q8_0. Run parent `bd9f45cdd`, eight-thread llama.cpp CPU
+with BLAS and revision, then reverse, three times. Discard
+samples overlapping active tests or builds. Selected medians
+in milliseconds from six processes per implementation follow.
+
+| Inputs | Outputs | Parent | Revision | llama.cpp |
+| --- | --- | --- | --- | --- |
+| 1 | 1 | 15.08 | 13.37 | 7.24 |
+| 2 | 1 | 19.08 | 16.18 | 8.28 |
+| 4 | 1 | 24.54 | 21.70 | 8.20 |
+| 7 | 1 | 42.70 | 35.61 | 11.46 |
+| 8 | 1 | 40.53 | 36.73 | 10.48 |
+| 15 | 1 | 60.34 | 53.70 | 16.07 |
+| 16 | 1 | 53.66 | 53.23 | 15.23 |
+| 17 | 1 | 52.86 | 53.85 | 16.36 |
+| 32 | 1 | 61.55 | 60.68 | 25.49 |
+| 1 | 4 | 58.69 | 51.66 | 27.48 |
+| 1 | 16 | 237.87 | 210.86 | 113.27 |
+| 1 | 32 | 482.23 | 432.72 | 223.62 |
+
+For the last three rows run a separate sequence with one input
+and 1, 4, 16 and 32 greedy outputs. The GoAI harness warms with
+three inputs and one output. The reference warms with one input
+and three outputs. Both GoAI versions agreed on every generated
+token and all 44 full score vectors from the short prompt check.
+The 17-input control was 1.9% slower. llama.cpp led throughout,
+but differed on the 10- and 32-input greedy choices and on the
+last token of the 16- and 32-output trials.
+
+```sh
+GOEXPERIMENT=simd go test ./format/gguf -run '^TestQ8Group' -bench '^BenchmarkQ8Group' -benchtime=150ms -count=3
+GOEXPERIMENT=simd go test -race -cpu=1,4 ./format/gguf ./nn -run '^TestQ8Group'
+```
