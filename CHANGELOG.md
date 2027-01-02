@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `Llama.LossAndGrad` for full training and response-only fine-tuning. With one supervised token in 128, an eight-worker BF16 Llama update including AdamW fell from 7.04 to 5.29 ms on M2 Pro. [Llama update measurements](docs/benchmarking.md#llama-adamw-updates-on-apple-m2-pro-2027-01-02)
+
 - Added `nlp.NewLlamaWithDtype` and enabled FP16 and BF16 CPU Llama training through embedding, cross-entropy and all gradients. A 128-token two-block FP16 pass took 5.77 ms on eight M2 Pro workers. [Llama training measurements](docs/benchmarking.md#half-llama-training-on-apple-m2-pro-2027-01-02)
 
 - Accelerated FP32 and FP64 grouped attention training on M2. At 512 tokens with eight query heads and two KV heads, eight-worker FP32 forward and backward fell from 7.31 to 3.45 ms and FP64 from 29.60 to 7.86 ms. [Grouped attention measurements](docs/benchmarking.md#grouped-attention-training-on-apple-m2-pro-2027-01-02)

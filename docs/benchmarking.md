@@ -15,6 +15,68 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Llama AdamW updates on Apple M2 Pro, 2027-01-02
+
+`Llama.LossAndGrad` runs a private tape and returns gradients in
+parameter order. Plain CPU mean loss can overwrite the private logits
+with the loss gradient. When labels use `nn.WithIgnoreIndex`, the
+model keeps all context through attention and can project only the
+supervised rows. Scaled logits and per-token losses use ordinary
+projection. The half path falls back to dense projection for an
+all-ignored batch so mean loss stays NaN and gradients stay zero.
+
+The benchmark includes a full forward pass, mean cross-entropy, all
+parameter gradients and an AdamW update. It trains an untied two-block
+model with 128 tokens, width 128, vocabulary 8192, four query heads,
+two KV heads and SwiGLU width 384. The final 128, 16 or 1 tokens are
+supervised. PyTorch 2.12.1 eager CPU also slices hidden states before
+projection and uses fused AdamW. Both optimizers use learning rate
+0.001, weight decay 0.01 and epsilon 0.0001. The default epsilon gave
+nonfinite PyTorch FP16 loss in a discarded trial. GoAI uses FP64
+moments and PyTorch uses parameter-precision moments, so update
+trajectories can differ. The FP32 comparison keeps the model in FP32.
+
+Median milliseconds per update with eight workers on Go 1.27.5 follow.
+The dense baseline uses the existing forward and backward API at
+`dbf20688b`. Both GoAI arms include the same gradient lookup and optimizer.
+
+| Dtype | Labels | Dense | LossAndGrad | Torch same dtype | Torch FP32 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FP16 | 128 | 8.893 | 8.564 | 172.725 | 5.052 |
+| FP16 | 16 | 8.054 | 5.698 | 47.736 | 4.296 |
+| FP16 | 1 | 7.087 | 5.395 | 29.958 | 3.936 |
+| BF16 | 128 | 8.194 | 7.966 | 159.846 | 5.118 |
+| BF16 | 16 | 7.505 | 5.710 | 43.243 | 4.289 |
+| BF16 | 1 | 7.038 | 5.293 | 27.025 | 3.993 |
+| FP32 | 128 | 9.151 | 8.774 | 5.047 | 5.047 |
+| FP32 | 16 | 8.539 | 5.788 | 4.339 | 4.339 |
+| FP32 | 1 | 8.037 | 5.305 | 3.908 | 3.908 |
+
+On one and eight workers the new path improved all 18 GoAI medians
+by 1.03–1.71×. The half cases ran 3.51–20.17× faster than native
+half PyTorch. PyTorch FP32 won all 18 comparisons. For a single BF16
+label on eight workers, allocations fell from 16.72 to 9.65 MB.
+Tests compare all gradients with dense execution and the half model's
+parameters after successive full, one-label and 16-label updates.
+Native SIMD FP32 changes reduction rounding when the projection
+shrinks. Its compacted gradients must match the existing projected
+objective exactly and dense execution within the projected-loss
+test's ADR-0021 tolerance, with exact masked zeros.
+
+The [initial sweep](../internal/benchcompare/leadership/evidence/m2-llama-step-20270102/timings.csv)
+tried separate vector and outer-product kernels, losing about 10% on
+one-worker single-label half updates. The
+[final sweep](../internal/benchcompare/leadership/evidence/m2-llama-step-20270102/control.csv)
+only splits the transposed vocabulary contraction across narrower
+output tiles when multiple workers are available. This improved both
+eight-worker single-label half cases by 1.20× over the pilot.
+
+Build with `CGO_ENABLED=0 go test -c -o /tmp/step ./nlp` and run
+`python internal/benchcompare/llama_step_compare.py /tmp/step`.
+To include the optional pilot, pass a second binary built with the
+base revision's `backend/cpu/gemm_half.go`. The harness alternates
+implementation order over eight rounds of four updates after warmup.
+
 ## Half Llama training on Apple M2 Pro, 2027-01-02
 
 `nlp.NewLlamaWithDtype` initializes the untied Llama model directly in

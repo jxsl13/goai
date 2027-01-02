@@ -38,7 +38,7 @@ func gptCrossEntropyGradIntoLogits(ctx *backend.Context, logits, targets *tensor
 		return nil
 	}
 	dtype := logits.Dtype()
-	if dtype != tensor.F64 && dtype != tensor.F32 {
+	if !dtype.IsFloat() {
 		return nil
 	}
 	batch, classes := logits.Shape()[0], logits.Shape()[1]
@@ -53,7 +53,9 @@ func gptCrossEntropyGradIntoLogits(ctx *backend.Context, logits, targets *tensor
 		}
 	}
 	rows := make([]float64, batch)
-	if dtype == tensor.F64 {
+	if dtype.IsFloat16() {
+		halfCrossEntropyRows(logits, halfInput(logits), ids, classes, classes, batch, attrs, &halfCEGradient{losses: rows, scalar: 1, divisor: float64(batch)})
+	} else if dtype == tensor.F64 {
 		values := logits.Storage().F64()
 		crossEntropyExactGradRows(values, values, values, ids, nil, rows, classes, classes, 1, float64(batch), attrs)
 	} else if vexpF32Fast {

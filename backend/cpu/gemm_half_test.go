@@ -31,7 +31,7 @@ func TestHalfMatMul(t *testing.T) {
 				}
 				return y
 			}
-			for _, size := range [][3]int{{1, 13, 7}, {5, 257, 17}, {67, 259, 131}, {16, 260, 64}, {32, 128, 96}, {16, 512, 32}} {
+			for _, size := range [][3]int{{1, 13, 7}, {1, 1027, 131}, {1, 4096, 128}, {5, 257, 17}, {67, 259, 131}, {16, 260, 64}, {32, 128, 96}, {16, 512, 32}} {
 				m, k, n := size[0], size[1], size[2]
 				for layout := range 4 {
 					a, b := fixture(m, k, layout&1 != 0, 31), fixture(k, n, layout&2 != 0, 53)

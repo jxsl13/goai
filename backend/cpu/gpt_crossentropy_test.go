@@ -10,7 +10,7 @@ import (
 
 func TestGPTCrossEntropyGradIntoLogitsMatchesSeparateOps(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(std)
-	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+	for _, dtype := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
 		t.Run(dtype.String(), func(t *testing.T) {
 			const batch, classes = 37, 513
 			logits := tensor.New(dtype, tensor.Shape{batch, classes})

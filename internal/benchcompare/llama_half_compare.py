@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from optim_mixed_compare import DTYPES
 
 
-def fixture(case, mode):
+def fixture(case, mode, supervised=None):
     dtype, shape = case.split("-")
     rows, dim, vocab, layers = map(int, shape.split("x"))
     storage = DTYPES[dtype]
@@ -47,7 +47,13 @@ def fixture(case, mode):
                        torch.addcmul(hi * c, lo, s)), dim=-1)
         return y.transpose(0, 1).unsqueeze(0)
 
+    optimizer = None
+    if supervised is not None:
+        optimizer = torch.optim.AdamW(params, lr=0.001, weight_decay=0.01, eps=1e-4, fused=True)
+
     def run():
+        if optimizer is not None:
+            optimizer.zero_grad(set_to_none=True)
         x = F.embedding(tokens[:-1], table)
         for an, wq, wk, wv, wo, fn, gate, up, down in blocks:
             a = F.rms_norm(x, (dim,), an, eps=1e-5)
@@ -57,8 +63,13 @@ def fixture(case, mode):
             x = x + attn.squeeze(0).transpose(0, 1).reshape(rows, dim) @ wo
             a = F.rms_norm(x, (dim,), fn, eps=1e-5)
             x = x + (F.silu(a @ gate) * (a @ up)) @ down
-        logits = F.rms_norm(x, (dim,), norm, eps=1e-5) @ out
-        loss = F.cross_entropy(logits, tokens[1:])
+        h = F.rms_norm(x, (dim,), norm, eps=1e-5)
+        if optimizer is not None:
+            loss = F.cross_entropy(h[-supervised:] @ out, tokens[-supervised:])
+            loss.backward()
+            optimizer.step()
+            return loss.detach()
+        loss = F.cross_entropy(h @ out, tokens[1:])
         return loss, torch.autograd.grad(loss, params)
 
     return run
