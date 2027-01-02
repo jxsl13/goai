@@ -2,6 +2,7 @@ package nn
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/strided"
@@ -13,6 +14,7 @@ import (
 // valid until the next Forward. Do not copy it or use it concurrently.
 // Use SwiGLU.Forward on a tape for hooks, recording or shared parameters.
 type SwiGLUWorkspace struct {
+	other                             adapterProducts
 	layer                             *SwiGLU
 	ctx                               *backend.Context
 	params, transposed                [3]*tensor.Tensor
@@ -50,6 +52,7 @@ func NewSwiGLUWorkspace(be backend.Backend, l *SwiGLU, rows int) (*SwiGLUWorkspa
 	dt := l.Wgate.Dtype()
 	newHidden := func() *tensor.Tensor { return tensor.New(dt, tensor.Shape{rows, hidden}) }
 	w := &SwiGLUWorkspace{ctx: backend.NewContext().WithBackend(be), layer: l, params: params, gate: newHidden(), act: newHidden(), up: newHidden(), hidden: newHidden(), y: tensor.New(dt, tensor.Shape{rows, dim})}
+	w.other.ctx = w.ctx
 	for i, p := range params {
 		w.transposed[i], _ = p.Transpose(0, 1)
 	}
@@ -145,41 +148,60 @@ func (w *SwiGLUWorkspace) Backward(dy *tensor.Tensor, needInput bool) (dGate, dU
 		w.dxUp = tensor.New(dt, x.Shape())
 		w.dxGate = tensor.New(dt, x.Shape())
 	}
-	if err = w.apply(backend.OpMatMul, w.dw[2], w.hiddenT, dy); err != nil {
+	// dDown still reads hidden, so keep dHidden in its own buffer
+	// until both products finish. Then recycle hidden for dAct.
+	if err = w.gradientPair(w.hidden, w.hiddenT, 2, dy, w.da); err != nil {
 		return
 	}
-	// Hidden is dead after dDown. Save dAct before overwriting up with
-	// its gradient, then replace the activation with the gate gradient.
-	if err = w.apply(backend.OpMatMul, w.hidden, dy, w.transposed[2]); err != nil {
+	if err = w.apply(backend.OpMul, w.hidden, w.da, w.up); err != nil {
 		return
 	}
-	if err = w.apply(backend.OpMul, w.da, w.hidden, w.up); err != nil {
+	if err = w.apply(backend.OpMul, w.up, w.da, w.act); err != nil {
 		return
 	}
-	if err = w.apply(backend.OpMul, w.up, w.hidden, w.act); err != nil {
-		return
-	}
-	if err = w.apply(backend.OpSiLUBackward, w.act, w.gate, w.da); err != nil {
+	if err = w.apply(backend.OpSiLUBackward, w.act, w.gate, w.hidden); err != nil {
 		return
 	}
 	xt, _ := x.Transpose(0, 1)
-	if err = w.apply(backend.OpMatMul, w.dw[1], xt, w.up); err != nil {
+	var upDX, gateDX *tensor.Tensor
+	if needInput {
+		upDX, gateDX = w.dxUp, w.dxGate
+	}
+	if err = w.gradientPair(x, xt, 1, w.up, upDX); err != nil {
 		return
 	}
-	if err = w.apply(backend.OpMatMul, w.dw[0], xt, w.act); err != nil {
+	if err = w.gradientPair(x, xt, 0, w.act, gateDX); err != nil {
 		return
 	}
 	if needInput {
-		if err = w.apply(backend.OpMatMul, w.dxUp, w.up, w.transposed[1]); err != nil {
-			return
-		}
-		if err = w.apply(backend.OpMatMul, w.dxGate, w.act, w.transposed[0]); err != nil {
-			return
-		}
 		if err = w.apply(backend.OpAdd, w.dx, w.dxUp, w.dxGate); err != nil {
 			return
 		}
 		dx = w.dx
 	}
 	return w.dw[0], w.dw[1], w.dw[2], dx, nil
+}
+
+// Follow the same backend eligibility decision as the tape's MatMul
+// VJP. Each concurrent product owns its output and call descriptors.
+func (w *SwiGLUWorkspace) gradientPair(x, xt *tensor.Tensor, index int, dy, dx *tensor.Tensor) error {
+	if dx != nil {
+		if b, ok := w.ctx.Backend.(interface {
+			CanParallelMatMulGrad(*backend.Context, *tensor.Tensor, *tensor.Tensor, *tensor.Tensor) bool
+		}); ok && b.CanParallelMatMulGrad(w.ctx, x, w.params[index], dy) {
+			var worker sync.WaitGroup
+			var weightErr error
+			worker.Go(func() { weightErr = w.other.product(w.dw[index], xt, dy) })
+			err := w.apply(backend.OpMatMul, dx, dy, w.transposed[index])
+			worker.Wait()
+			if err != nil {
+				return err
+			}
+			return weightErr
+		}
+		if err := w.apply(backend.OpMatMul, dx, dy, w.transposed[index]); err != nil {
+			return err
+		}
+	}
+	return w.apply(backend.OpMatMul, w.dw[index], xt, dy)
 }

@@ -19,8 +19,18 @@ func BenchmarkSwiGLUWorkspace(b *testing.B) {
 	benchProjections(b, []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64}, []string{"Training", "Workspace"})
 }
 func benchProjections(b *testing.B, types []tensor.Dtype, kinds []string) {
+	benchProjectionSizes(b, types, kinds, [][3]int{{32, 128, 384}, {128, 256, 768}, {128, 512, 1536}})
+}
+
+func BenchmarkSwiGLUPairs(b *testing.B) {
+	benchProjectionSizes(b, []tensor.Dtype{tensor.F32, tensor.F64}, []string{"Workspace"}, [][3]int{
+		{128, 256, 768}, {128, 512, 1536}, {256, 256, 768}, {256, 512, 1536}, {512, 256, 768}, {512, 512, 1536}, {1024, 256, 768},
+	})
+}
+
+func benchProjectionSizes(b *testing.B, types []tensor.Dtype, kinds []string, sizes [][3]int) {
 	for _, dt := range types {
-		for _, size := range [][3]int{{32, 128, 384}, {128, 256, 768}, {128, 512, 1536}} {
+		for _, size := range sizes {
 			m, k, n := size[0], size[1], size[2]
 			fixture := func(rows, cols, offset int) *tensor.Tensor {
 				x := tensor.New(tensor.F32, tensor.Shape{rows, cols})

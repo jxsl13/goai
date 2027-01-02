@@ -15,6 +15,49 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Paired SwiGLU gradients on Apple M2 Pro, 2027-01-02
+
+The CPU workspace uses the tape's existing matrix gradient eligibility
+check. Each projection can compute its weight and activation gradients
+concurrently with separate call descriptors. Backward keeps the hidden
+input alive through the down projection, then reuses that buffer.
+The longer Accelerate run typically used 21 allocations per eligible
+pass, up from 9. Tests compare results bit for bit with the same build's
+tape, including a pass that drops the input gradient after requesting it.
+
+These are median milliseconds for a warm forward pass and four gradients
+with eight workers on Go 1.27.5. The 96-pass control compares Accelerate
+FP32 with PyTorch 2.12.1 eager CPU autograd using matching input values.
+The workspace reuses storage. Accumulation and activation rounding can
+differ across libraries.
+
+| Rows × width × hidden | Serial | Paired build | PyTorch |
+| --- | ---: | ---: | ---: |
+| 128 × 256 × 768 (serial in both) | 0.590 | 0.597 | 0.739 |
+| 128 × 512 × 1536 | 1.913 | 1.656 | 1.616 |
+| 256 × 256 × 768 | 1.051 | 0.863 | 1.139 |
+| 256 × 512 × 1536 | 3.118 | 2.738 | 2.795 |
+| 512 × 256 × 768 | 1.394 | 1.315 | 1.490 |
+| 512 × 512 × 1536 | 5.235 | 5.036 | 4.894 |
+| 1024 × 256 × 768 | 2.528 | 2.481 | 2.490 |
+
+The 12-pass sweep showed two Accelerate losses of 4.9% and 1.5%
+at 128 × 512 × 1536 and 512 × 256 × 768. Both improved in the
+longer control. All six eligible default FP32 and six eligible FP64
+cases improved 1.02–1.12× in the sweep. The small serial FP64 control
+slowed 6.4%. PyTorch won all seven default FP32 and four FP64 cases.
+The fastest relative Accelerate result was 1.32× PyTorch.
+
+Build the same `BenchmarkSwiGLUPairs` fixture in `./nn` with
+`go test -c` before and after the workspace change (base `e2e6265d5`,
+copy the benchmark file onto the base). Use `CGO_ENABLED=0` for the
+default pair and `CGO_ENABLED=1 GOEXPERIMENT=simd` for Accelerate.
+Run `VECLIB_MAXIMUM_THREADS=8 python internal/benchcompare/swiglu_pairs_compare.py DEFAULT_BEFORE DEFAULT_AFTER ACCEL_BEFORE ACCEL_AFTER`
+with absolute binary paths. Append `--control` for the longer run.
+Both runs reverse implementation order each of eight rounds.
+See the [sweep](../internal/benchcompare/leadership/evidence/m2-swiglu-pairs-20270102/timings.csv)
+and [control](../internal/benchcompare/leadership/evidence/m2-swiglu-pairs-20270102/control.csv).
+
 ## Pure Go SIMD projection training on Apple M2 Pro, 2027-01-02
 
 With `CGO_ENABLED=0 GOEXPERIMENT=simd`, the FP32 matrix path on

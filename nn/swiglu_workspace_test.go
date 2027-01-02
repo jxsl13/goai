@@ -33,7 +33,12 @@ func ExampleSwiGLUWorkspace() {
 func TestSwiGLUWorkspace(t *testing.T) {
 	cpu, _ := backend.Get(backend.CPU)
 	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
-		for _, size := range [][3]int{{7, 19, 23}, {32, 128, 384}, {128, 256, 768}} {
+		sizes := [][3]int{{7, 19, 23}, {32, 128, 384}, {128, 256, 768}}
+		if dt == tensor.F32 || dt == tensor.F64 {
+			// Cross the native parallel gradient threshold on supported hosts.
+			sizes = append(sizes, [3]int{256, 256, 768})
+		}
+		for _, size := range sizes {
 			m, k, n := size[0], size[1], size[2]
 			t.Run(fmt.Sprintf("%v-%d", dt, m), func(t *testing.T) {
 				l := nn.NewSwiGLU(dt, k, n, 51)
@@ -53,7 +58,7 @@ func TestSwiGLUWorkspace(t *testing.T) {
 						}
 					}
 				}
-				for step := range 3 {
+				for step := range 4 {
 					l.Wgate.SetF64(float64(step)/17, 0, 0)
 					x := tensor.Randn(dt, uint64(7+step), tensor.Shape{m, k})
 					if step == 1 {
@@ -86,7 +91,8 @@ func TestSwiGLUWorkspace(t *testing.T) {
 					if err := tape.BackwardOnceGrad(ref, seed, requested); err != nil {
 						t.Fatal(err)
 					}
-					gate, up, down, dx, err := w.Backward(dy, step != 0)
+					needInput := step == 1 || step == 2
+					gate, up, down, dx, err := w.Backward(dy, needInput)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -94,7 +100,7 @@ func TestSwiGLUWorkspace(t *testing.T) {
 					for i, v := range []*tensor.Tensor{gate, up, down} {
 						check(v, tape.Grad(requested[i]))
 					}
-					if step != 0 {
+					if needInput {
 						check(dx, tape.Grad(x))
 					} else if dx != nil {
 						t.Fatal("unrequested input gradient")
