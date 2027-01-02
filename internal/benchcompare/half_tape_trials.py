@@ -17,6 +17,10 @@ def compare(benchmark, fixture, steps=6, case_count=6, torch_modes=("torch64", "
     arms.extend((label, None) for label in torch_modes)
     if pilot:
         arms.insert(1, ("pilot", pilot[0]))
+    run_trials(benchmark, fixture, steps, case_count, arms)
+
+
+def run_trials(benchmark, fixture, steps, case_count, arms):
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "ns_per_op",
                   "bytes_per_op", "allocs_per_op"))

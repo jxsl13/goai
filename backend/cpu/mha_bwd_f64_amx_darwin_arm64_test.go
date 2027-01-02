@@ -12,7 +12,7 @@ func TestFloat64AMXAttentionBackwardMatchesNEON(t *testing.T) {
 	if mhaBackwardF64AMX == nil {
 		t.Skip("physical M2 AMX is unavailable")
 	}
-	const seq, width, heads = 256, 32, 2
+	const seq, width, heads = 256, 32, 4
 	for _, scenario := range []struct {
 		name      string
 		causal    bool
@@ -25,7 +25,9 @@ func TestFloat64AMXAttentionBackwardMatchesNEON(t *testing.T) {
 		{name: "partial saved rows", causal: true, first: 197, rep: 1},
 		{name: "all saved rows", causal: true, rep: 1},
 		{name: "noncausal", first: seq, rep: 1},
-		{name: "grouped fallback", causal: true, first: seq, rep: 2},
+		{name: "grouped", causal: true, first: seq, rep: 2},
+		{name: "grouped saved", causal: true, first: 73, rep: 2},
+		{name: "multi-query full", first: seq, rep: 4},
 		{name: "window fallback", causal: true, first: seq, rep: 1, window: 31},
 		{name: "exceptional input fallback", causal: true, first: seq, rep: 1, exception: math.NaN()},
 	} {
@@ -64,7 +66,7 @@ func TestFloat64AMXAttentionBackwardMatchesNEON(t *testing.T) {
 			}
 			got := [3][]float64{make([]float64, len(q)), make([]float64, len(k)), make([]float64, len(v))}
 			used := mhaBackwardF64AMX(q, k, v, g, got[0], got[1], got[2], geo)
-			if used != (scenario.rep == 1 && scenario.window == 0 && scenario.exception == 0) {
+			if used != (scenario.window == 0 && scenario.exception == 0) {
 				t.Fatalf("AMX selected = %t", used)
 			}
 			if !used {

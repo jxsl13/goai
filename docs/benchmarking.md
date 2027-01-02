@@ -15,6 +15,65 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Grouped attention training on Apple M2 Pro, 2027-01-02
+
+The default CPU build now uses M2 matrix tiles for eligible grouped
+and multi-query attention gradients at 128–512 tokens. FP64 workers
+own whole KV groups and continue shared gradient sums across heads.
+FP32 workers keep separate FP64 partials per query head and merge
+them in the existing order. At head widths of at least 64 the FP32
+score kernel uses four independent matrix products to preserve the
+four-lane NEON reduction. It borrows the grouped gradient buffers
+before the first gradient write. Standard FP32 heads use extra scratch
+for those scores. Short, equal-length grouped FP64 forward calls can
+also use matrix tiles starting at 128 tokens.
+
+The table reports median milliseconds for a warm causal forward pass
+and all three gradients on eight workers. Each case uses eight query
+heads with width 64. PyTorch 2.12.1 eager CPU uses scaled dot-product
+attention with the same dtype, inputs and grouped-query setting.
+Numbers are medians of eight rounds with five passes per sample and
+reversed implementation order on alternate rounds.
+
+| Dtype | Tokens | KV heads | GoAI before | GoAI after | PyTorch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FP32 | 128 | 2 | 0.743 | 0.563 | 0.542 |
+| FP32 | 256 | 1 | 2.056 | 1.077 | 1.752 |
+| FP32 | 256 | 2 | 2.053 | 1.069 | 1.121 |
+| FP32 | 256 | 4 | 2.078 | 1.071 | 1.086 |
+| FP32 | 256 | 8 | 1.407 | 1.240 | 0.861 |
+| FP32 | 512 | 2 | 7.307 | 3.446 | 3.848 |
+| FP32 | 512 | 4 | 7.282 | 3.404 | 3.472 |
+| FP64 | 128 | 2 | 2.367 | 0.857 | 1.086 |
+| FP64 | 256 | 1 | 15.045 | 3.661 | 4.403 |
+| FP64 | 256 | 2 | 7.732 | 2.311 | 2.616 |
+| FP64 | 256 | 4 | 4.578 | 1.910 | 2.528 |
+| FP64 | 256 | 8 | 1.907 | 1.699 | 1.933 |
+| FP64 | 512 | 2 | 29.599 | 7.856 | 10.714 |
+| FP64 | 512 | 4 | 16.360 | 6.190 | 9.270 |
+
+Across one and eight workers, GoAI won all 14 FP64 medians and five
+of 14 FP32 medians. PyTorch won all seven single-worker FP32 cases.
+Some differences were under 2%. The unchanged standard FP64 control
+moved by 12% on eight workers. At 512 tokens with two KV heads the
+eight-worker FP64 allocation median rose from 6.31 to 12.07 MB as
+the matrix path uses two dense adjoint buffers per active worker.
+The equivalent FP32 median fell from 6.05 to 5.43 MB.
+
+The [first sweep](../internal/benchcompare/leadership/evidence/m2-gqa-tiles-20270102/timings.csv)
+compares grouped gradient tiles with NEON scores (pilot) against
+four-lane tiled scores (after). The [final sweep](../internal/benchcompare/leadership/evidence/m2-gqa-tiles-20270102/control.csv)
+also enables standard FP32 score tiles and short grouped FP64 forward
+calls. Bitwise tests compare all gradients against the previous CPU
+reductions, including saved causal probabilities and full attention.
+
+With Go 1.27.5, copy the updated `nn/mha_half_test.go` onto base
+`0cc3d6cb1` and build both revisions with
+`CGO_ENABLED=0 go test -c -o /tmp/binary ./nn` using distinct paths.
+Run `python internal/benchcompare/grouped_attention_compare.py /tmp/before /tmp/after`.
+For the optional pilot binary restrict tiled FP32 scores to grouped
+heads and retain the original 256-token FP64 forward threshold.
+
 ## Half attention training on Apple M2 Pro, 2027-01-02
 
 CPU and reference `OpMHA` and `OpMHABackward` now accept matching

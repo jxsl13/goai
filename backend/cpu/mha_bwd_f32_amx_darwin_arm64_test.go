@@ -21,13 +21,17 @@ func TestFloat32AMXAttentionBackwardMatchesNEON(t *testing.T) {
 	}{
 		{name: "causal", seq: 256, width: 32, causal: true, rep: 1},
 		{name: "noncausal", seq: 288, width: 64, rep: 1},
-		{name: "grouped fallback", seq: 256, width: 32, causal: true, rep: 2},
+		{name: "grouped", seq: 256, width: 32, causal: true, rep: 2},
+		{name: "grouped causal scores", seq: 256, width: 64, causal: true, rep: 2},
+		{name: "multi-query causal scores", seq: 512, width: 128, causal: true, rep: 4},
+		{name: "multi-query", seq: 128, width: 64, rep: 4},
+		{name: "grouped full", seq: 512, width: 32, rep: 2},
 		{name: "long sequence fallback", seq: 1024, width: 32, causal: true, rep: 1},
 		{name: "window fallback", seq: 256, width: 32, causal: true, rep: 1, window: 31},
 		{name: "nonfinite fallback", seq: 256, width: 32, causal: true, rep: 1, nonfinite: true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			const heads = 2
+			const heads = 4
 			seq, width := shape.seq, shape.width
 			geo := mhaGeo{
 				sq: seq, sk: seq, dm: heads * width, dk: width, kvDM: heads / shape.rep * width,
@@ -51,7 +55,7 @@ func TestFloat32AMXAttentionBackwardMatchesNEON(t *testing.T) {
 			}
 			got := [3][]float32{make([]float32, len(q)), make([]float32, len(k)), make([]float32, len(v))}
 			used := mhaBackwardF32AMX(q, k, v, g, got[0], got[1], got[2], geo)
-			if used != (seq <= 512 && shape.rep == 1 && shape.window == 0 && !shape.nonfinite) {
+			if used != (seq <= 512 && shape.window == 0 && !shape.nonfinite) {
 				t.Fatalf("AMX selected = %t", used)
 			}
 			if !used {
