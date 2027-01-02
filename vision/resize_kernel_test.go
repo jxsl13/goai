@@ -123,3 +123,21 @@ func TestHorizontalFilterExact(t *testing.T) {
 		}
 	}
 }
+
+func TestRGBResizerReleasesImages(t *testing.T) {
+	var r RGBResizer
+	for _, img := range []image.Image{
+		image.NewRGBA(image.Rect(3, 5, 723, 486)),
+		image.NewYCbCr(image.Rect(3, 5, 723, 486), image.YCbCrSubsampleRatio420),
+		image.NewNRGBA(image.Rect(0, 0, 720, 481)),
+		image.NewGray(image.Rect(0, 0, 720, 481)),
+	} {
+		if _, err := r.ResizeInto(nil, img, image.Pt(225, 223)); err != nil {
+			t.Fatal(err)
+		}
+		j := r.job
+		if j.pix != nil || j.stage != nil || j.out != nil || j.jpeg != nil || j.rgba != nil {
+			t.Fatal("image retained after resize")
+		}
+	}
+}

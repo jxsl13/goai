@@ -1,0 +1,60 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/resize               1969            119849 ns/op          155888 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize               4982             49353 ns/op          213232 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize              2326            100281 ns/op          155888 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize             10000             23975 ns/op          155888 B/op          2 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/resize               7729             28573 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize              21008             11306 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize             17919             13287 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize             10000             23298 ns/op          155968 B/op          2 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/resize               7756             28483 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize              22215             11081 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize             17430             13741 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize              9746             24286 ns/op          155968 B/op          2 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/resize               2192            108249 ns/op          155888 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize               5726             42716 ns/op          213232 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize              2590             92436 ns/op          155888 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize              9904             24065 ns/op          155888 B/op          2 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/resize               2132            109385 ns/op          155888 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize               5814             42708 ns/op          213232 B/op          3 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize              2634             90724 ns/op          155888 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize             10000             23300 ns/op          155888 B/op          2 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkVisionPreprocess/rgba/224x224/resize               7339             29179 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/gray/224x224/resize              21120             11368 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/nrgba/224x224/resize             17791             13342 ns/op          155968 B/op          2 allocs/op
+BenchmarkVisionPreprocess/ycbcr/224x224/resize             10000             23617 ns/op          155968 B/op          2 allocs/op
+PASS

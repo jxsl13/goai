@@ -1,0 +1,372 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkResizeScale/up/nrgba-12                     729            159772 ns/op          247788 B/op         11 allocs/op
+BenchmarkResizeScale/up/rgba-12                      746            165472 ns/op          247762 B/op         11 allocs/op
+BenchmarkResizeScale/up/gray-12                     1069            113067 ns/op          206679 B/op         23 allocs/op
+BenchmarkResizeScale/up/ycbcr-12                     726            165548 ns/op          248147 B/op         12 allocs/op
+BenchmarkResizeScale/near/nrgba-12                   747            159189 ns/op          354285 B/op         12 allocs/op
+BenchmarkResizeScale/near/rgba-12                    733            163167 ns/op          354282 B/op         12 allocs/op
+BenchmarkResizeScale/near/gray-12                   1029            129471 ns/op          242273 B/op         24 allocs/op
+BenchmarkResizeScale/near/ycbcr-12                   699            170813 ns/op          363489 B/op         24 allocs/op
+BenchmarkResizeScale/twice/nrgba-12                  474            247409 ns/op          498210 B/op         12 allocs/op
+BenchmarkResizeScale/twice/rgba-12                   457            265680 ns/op          498212 B/op         12 allocs/op
+BenchmarkResizeScale/twice/gray-12                   811            148951 ns/op          304289 B/op         24 allocs/op
+BenchmarkResizeScale/twice/ycbcr-12                  462            257702 ns/op          515114 B/op         24 allocs/op
+BenchmarkResizeScale/third/nrgba-12                  268            383914 ns/op          658030 B/op         12 allocs/op
+BenchmarkResizeScale/third/rgba-12                   300            394366 ns/op          658024 B/op         12 allocs/op
+BenchmarkResizeScale/third/gray-12                   616            192502 ns/op          357604 B/op         24 allocs/op
+BenchmarkResizeScale/third/ycbcr-12                  302            403298 ns/op          682604 B/op         24 allocs/op
+BenchmarkResizeScale/hd/nrgba-12                     300            402098 ns/op          698290 B/op         12 allocs/op
+BenchmarkResizeScale/hd/rgba-12                      261            457026 ns/op          698294 B/op         12 allocs/op
+BenchmarkResizeScale/hd/gray-12                      471            241996 ns/op          373301 B/op         24 allocs/op
+BenchmarkResizeScale/hd/ycbcr-12                     244            486253 ns/op          747449 B/op         24 allocs/op
+BenchmarkResizeScale/full/nrgba-12                   216            563879 ns/op          961347 B/op         12 allocs/op
+BenchmarkResizeScale/full/rgba-12                    178            666880 ns/op          961349 B/op         12 allocs/op
+BenchmarkResizeScale/full/gray-12                    338            347655 ns/op          480707 B/op         24 allocs/op
+BenchmarkResizeScale/full/ycbcr-12                   171            699316 ns/op         1035074 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/nrgba-12                   98           1174947 ns/op         1737985 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/rgba-12                    74           1603243 ns/op         1737984 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/gray-12                   181            664769 ns/op          774016 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/ycbcr-12                   75           1571909 ns/op         1885440 B/op         24 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkResizeScale/up/nrgba-12                     747            157524 ns/op          247753 B/op         11 allocs/op
+BenchmarkResizeScale/up/rgba-12                      740            162099 ns/op          247745 B/op         11 allocs/op
+BenchmarkResizeScale/up/gray-12                     1316             94261 ns/op          206662 B/op         23 allocs/op
+BenchmarkResizeScale/up/ycbcr-12                     721            166267 ns/op          248130 B/op         12 allocs/op
+BenchmarkResizeScale/near/nrgba-12                   709            164417 ns/op          354289 B/op         12 allocs/op
+BenchmarkResizeScale/near/rgba-12                    696            172478 ns/op          354263 B/op         12 allocs/op
+BenchmarkResizeScale/near/gray-12                    968            118590 ns/op          242258 B/op         24 allocs/op
+BenchmarkResizeScale/near/ycbcr-12                   684            173369 ns/op          363474 B/op         24 allocs/op
+BenchmarkResizeScale/twice/nrgba-12                  476            248705 ns/op          498207 B/op         12 allocs/op
+BenchmarkResizeScale/twice/rgba-12                   454            263363 ns/op          498204 B/op         12 allocs/op
+BenchmarkResizeScale/twice/gray-12                   896            134261 ns/op          304278 B/op         24 allocs/op
+BenchmarkResizeScale/twice/ycbcr-12                  463            261034 ns/op          515096 B/op         24 allocs/op
+BenchmarkResizeScale/third/nrgba-12                  327            368199 ns/op          658017 B/op         12 allocs/op
+BenchmarkResizeScale/third/rgba-12                   308            386632 ns/op          658015 B/op         12 allocs/op
+BenchmarkResizeScale/third/gray-12                   666            183875 ns/op          357591 B/op         24 allocs/op
+BenchmarkResizeScale/third/ycbcr-12                  285            422146 ns/op          682619 B/op         24 allocs/op
+BenchmarkResizeScale/hd/nrgba-12                     298            402472 ns/op          698282 B/op         12 allocs/op
+BenchmarkResizeScale/hd/rgba-12                      273            446698 ns/op          698276 B/op         12 allocs/op
+BenchmarkResizeScale/hd/gray-12                      546            216050 ns/op          373283 B/op         24 allocs/op
+BenchmarkResizeScale/hd/ycbcr-12                     244            489948 ns/op          747428 B/op         24 allocs/op
+BenchmarkResizeScale/full/nrgba-12                   213            568729 ns/op          961340 B/op         12 allocs/op
+BenchmarkResizeScale/full/rgba-12                    184            661211 ns/op          961332 B/op         12 allocs/op
+BenchmarkResizeScale/full/gray-12                    368            318058 ns/op          480690 B/op         24 allocs/op
+BenchmarkResizeScale/full/ycbcr-12                   170            712789 ns/op         1035070 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/nrgba-12                  110           1073278 ns/op         1737971 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/rgba-12                    82           1414301 ns/op         1737968 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/gray-12                   194            619057 ns/op          774000 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/ycbcr-12                   84           1397992 ns/op         1885424 B/op         24 allocs/op
+BenchmarkResizeWorkspace/up/nrgba/first-12                   748            159828 ns/op          248432 B/op         13 allocs/op
+BenchmarkResizeWorkspace/up/nrgba/reuse-12                   884            135311 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/rgba/first-12                    732            162703 ns/op          248432 B/op         13 allocs/op
+BenchmarkResizeWorkspace/up/rgba/reuse-12                    848            141202 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/gray/first-12                   1278             93770 ns/op          207344 B/op         25 allocs/op
+BenchmarkResizeWorkspace/up/gray/reuse-12                   1671             71220 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/ycbcr/first-12                   718            166790 ns/op          248816 B/op         14 allocs/op
+BenchmarkResizeWorkspace/up/ycbcr/reuse-12                   830            144625 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/near/nrgba/first-12                 712            166034 ns/op          354896 B/op         13 allocs/op
+BenchmarkResizeWorkspace/near/nrgba/reuse-12                 985            121237 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/rgba/first-12                  692            171612 ns/op          354902 B/op         13 allocs/op
+BenchmarkResizeWorkspace/near/rgba/reuse-12                  972            124253 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/gray/first-12                 1036            117782 ns/op          242898 B/op         25 allocs/op
+BenchmarkResizeWorkspace/near/gray/reuse-12                 1524             78948 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/ycbcr/first-12                 673            176232 ns/op          364120 B/op         25 allocs/op
+BenchmarkResizeWorkspace/near/ycbcr/reuse-12                 915            135499 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/nrgba/first-12                448            300818 ns/op          498838 B/op         13 allocs/op
+BenchmarkResizeWorkspace/twice/nrgba/reuse-12                343            331536 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/rgba/first-12                 222            525269 ns/op          498834 B/op         13 allocs/op
+BenchmarkResizeWorkspace/twice/rgba/reuse-12                 346            334483 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/gray/first-12                 460            237081 ns/op          304912 B/op         25 allocs/op
+BenchmarkResizeWorkspace/twice/gray/reuse-12                 718            162436 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/ycbcr/first-12                234            427544 ns/op          515730 B/op         25 allocs/op
+BenchmarkResizeWorkspace/twice/ycbcr/reuse-12                518            226243 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/nrgba/first-12                328            369232 ns/op          658640 B/op         13 allocs/op
+BenchmarkResizeWorkspace/third/nrgba/reuse-12                451            270260 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/rgba/first-12                 301            404852 ns/op          658647 B/op         13 allocs/op
+BenchmarkResizeWorkspace/third/rgba/reuse-12                 402            298515 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/gray/first-12                 616            184918 ns/op          358224 B/op         25 allocs/op
+BenchmarkResizeWorkspace/third/gray/reuse-12                1005            120532 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/ycbcr/first-12                266            446839 ns/op          683223 B/op         25 allocs/op
+BenchmarkResizeWorkspace/third/ycbcr/reuse-12                408            293305 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/nrgba/first-12                   297            408315 ns/op          698916 B/op         13 allocs/op
+BenchmarkResizeWorkspace/hd/nrgba/reuse-12                   384            309913 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/rgba/first-12                    266            459411 ns/op          698920 B/op         13 allocs/op
+BenchmarkResizeWorkspace/hd/rgba/reuse-12                    334            356884 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/gray/first-12                    486            243253 ns/op          373924 B/op         25 allocs/op
+BenchmarkResizeWorkspace/hd/gray/reuse-12                    806            151040 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/ycbcr/first-12                   230            525162 ns/op          748078 B/op         25 allocs/op
+BenchmarkResizeWorkspace/hd/ycbcr/reuse-12                   345            346605 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/nrgba/first-12                 182            628270 ns/op          961972 B/op         13 allocs/op
+BenchmarkResizeWorkspace/full/nrgba/reuse-12                 260            458120 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/rgba/first-12                  171            697649 ns/op          961971 B/op         13 allocs/op
+BenchmarkResizeWorkspace/full/rgba/reuse-12                  210            563442 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/gray/first-12                  337            345355 ns/op          481335 B/op         25 allocs/op
+BenchmarkResizeWorkspace/full/gray/reuse-12                  517            233714 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/ycbcr/first-12                 166            723472 ns/op         1035700 B/op         25 allocs/op
+BenchmarkResizeWorkspace/full/ycbcr/reuse-12                 220            540846 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/nrgba/first-12                 99           1218355 ns/op         1738608 B/op         13 allocs/op
+BenchmarkResizeWorkspace/ultra/nrgba/reuse-12                100           1025554 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/rgba/first-12                  69           1662989 ns/op         1738611 B/op         13 allocs/op
+BenchmarkResizeWorkspace/ultra/rgba/reuse-12                  81           1464478 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/gray/first-12                 184            649337 ns/op          774640 B/op         25 allocs/op
+BenchmarkResizeWorkspace/ultra/gray/reuse-12                 237            504978 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/ycbcr/first-12                 74           1624114 ns/op         1886064 B/op         25 allocs/op
+BenchmarkResizeWorkspace/ultra/ycbcr/reuse-12                 87           1371679 ns/op              32 B/op          2 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkResizeScale/up/nrgba-12                     747            155558 ns/op          247755 B/op         11 allocs/op
+BenchmarkResizeScale/up/rgba-12                      760            158579 ns/op          247745 B/op         11 allocs/op
+BenchmarkResizeScale/up/gray-12                     1334             89998 ns/op          206656 B/op         23 allocs/op
+BenchmarkResizeScale/up/ycbcr-12                     742            161313 ns/op          248130 B/op         12 allocs/op
+BenchmarkResizeScale/near/nrgba-12                   754            160721 ns/op          354291 B/op         12 allocs/op
+BenchmarkResizeScale/near/rgba-12                    686            168671 ns/op          354261 B/op         12 allocs/op
+BenchmarkResizeScale/near/gray-12                   1053            116689 ns/op          242257 B/op         24 allocs/op
+BenchmarkResizeScale/near/ycbcr-12                   709            174109 ns/op          363473 B/op         24 allocs/op
+BenchmarkResizeScale/twice/nrgba-12                  480            248730 ns/op          498206 B/op         12 allocs/op
+BenchmarkResizeScale/twice/rgba-12                   465            261502 ns/op          498200 B/op         12 allocs/op
+BenchmarkResizeScale/twice/gray-12                   907            133691 ns/op          304277 B/op         24 allocs/op
+BenchmarkResizeScale/twice/ycbcr-12                  457            262258 ns/op          515106 B/op         24 allocs/op
+BenchmarkResizeScale/third/nrgba-12                  327            364702 ns/op          658015 B/op         12 allocs/op
+BenchmarkResizeScale/third/rgba-12                   307            389987 ns/op          658021 B/op         12 allocs/op
+BenchmarkResizeScale/third/gray-12                   654            184140 ns/op          357592 B/op         24 allocs/op
+BenchmarkResizeScale/third/ycbcr-12                  283            420846 ns/op          682587 B/op         24 allocs/op
+BenchmarkResizeScale/hd/nrgba-12                     300            399098 ns/op          698279 B/op         12 allocs/op
+BenchmarkResizeScale/hd/rgba-12                      268            446804 ns/op          698287 B/op         12 allocs/op
+BenchmarkResizeScale/hd/gray-12                      541            217583 ns/op          373286 B/op         24 allocs/op
+BenchmarkResizeScale/hd/ycbcr-12                     242            486723 ns/op          747434 B/op         24 allocs/op
+BenchmarkResizeScale/full/nrgba-12                   216            565472 ns/op          961340 B/op         12 allocs/op
+BenchmarkResizeScale/full/rgba-12                    183            665803 ns/op          961335 B/op         12 allocs/op
+BenchmarkResizeScale/full/gray-12                    379            315785 ns/op          480693 B/op         24 allocs/op
+BenchmarkResizeScale/full/ycbcr-12                   172            700525 ns/op         1035059 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/nrgba-12                  111           1075462 ns/op         1737969 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/rgba-12                    82           1432217 ns/op         1737972 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/gray-12                   195            612235 ns/op          774000 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/ycbcr-12                   85           1414774 ns/op         1885426 B/op         24 allocs/op
+BenchmarkResizeWorkspace/up/nrgba/first-12                   742            159555 ns/op          248433 B/op         13 allocs/op
+BenchmarkResizeWorkspace/up/nrgba/reuse-12                   882            135288 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/rgba/first-12                    727            162988 ns/op          248432 B/op         13 allocs/op
+BenchmarkResizeWorkspace/up/rgba/reuse-12                    855            140840 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/gray/first-12                   1255             94649 ns/op          207344 B/op         25 allocs/op
+BenchmarkResizeWorkspace/up/gray/reuse-12                   1674             70748 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/ycbcr/first-12                   724            165981 ns/op          248816 B/op         14 allocs/op
+BenchmarkResizeWorkspace/up/ycbcr/reuse-12                   830            143725 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/near/nrgba/first-12                 698            170377 ns/op          354901 B/op         13 allocs/op
+BenchmarkResizeWorkspace/near/nrgba/reuse-12                 982            122162 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/rgba/first-12                  692            173566 ns/op          354902 B/op         13 allocs/op
+BenchmarkResizeWorkspace/near/rgba/reuse-12                  962            124280 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/gray/first-12                 1002            118246 ns/op          242898 B/op         25 allocs/op
+BenchmarkResizeWorkspace/near/gray/reuse-12                 1540             79035 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/ycbcr/first-12                 674            175312 ns/op          364119 B/op         25 allocs/op
+BenchmarkResizeWorkspace/near/ycbcr/reuse-12                 956            126741 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/nrgba/first-12                482            254893 ns/op          498834 B/op         13 allocs/op
+BenchmarkResizeWorkspace/twice/nrgba/reuse-12                702            170626 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/rgba/first-12                 441            272758 ns/op          498832 B/op         13 allocs/op
+BenchmarkResizeWorkspace/twice/rgba/reuse-12                 648            182950 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/gray/first-12                 866            137610 ns/op          304912 B/op         25 allocs/op
+BenchmarkResizeWorkspace/twice/gray/reuse-12                1420             84104 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/ycbcr/first-12                468            263312 ns/op          515732 B/op         25 allocs/op
+BenchmarkResizeWorkspace/twice/ycbcr/reuse-12                660            181317 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/nrgba/first-12                322            368255 ns/op          658651 B/op         13 allocs/op
+BenchmarkResizeWorkspace/third/nrgba/reuse-12                458            260313 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/rgba/first-12                 304            391123 ns/op          658651 B/op         13 allocs/op
+BenchmarkResizeWorkspace/third/rgba/reuse-12                 412            285344 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/gray/first-12                 640            188492 ns/op          358228 B/op         25 allocs/op
+BenchmarkResizeWorkspace/third/gray/reuse-12                1003            119688 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/ycbcr/first-12                278            429195 ns/op          683226 B/op         25 allocs/op
+BenchmarkResizeWorkspace/third/ycbcr/reuse-12                432            279764 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/nrgba/first-12                   291            402168 ns/op          698912 B/op         13 allocs/op
+BenchmarkResizeWorkspace/hd/nrgba/reuse-12                   404            295854 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/rgba/first-12                    274            445195 ns/op          698920 B/op         13 allocs/op
+BenchmarkResizeWorkspace/hd/rgba/reuse-12                    345            348076 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/gray/first-12                    517            221600 ns/op          373927 B/op         25 allocs/op
+BenchmarkResizeWorkspace/hd/gray/reuse-12                    896            130081 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/ycbcr/first-12                   247            487997 ns/op          748074 B/op         25 allocs/op
+BenchmarkResizeWorkspace/hd/ycbcr/reuse-12                   355            337914 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/nrgba/first-12                 188            607994 ns/op          961970 B/op         13 allocs/op
+BenchmarkResizeWorkspace/full/nrgba/reuse-12                 268            446363 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/rgba/first-12                  187            659231 ns/op          961973 B/op         13 allocs/op
+BenchmarkResizeWorkspace/full/rgba/reuse-12                  228            520381 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/gray/first-12                  356            337559 ns/op          481331 B/op         25 allocs/op
+BenchmarkResizeWorkspace/full/gray/reuse-12                  519            227054 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/ycbcr/first-12                 168            712099 ns/op         1035708 B/op         25 allocs/op
+BenchmarkResizeWorkspace/full/ycbcr/reuse-12                 222            539199 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/nrgba/first-12                 98           1183196 ns/op         1738613 B/op         13 allocs/op
+BenchmarkResizeWorkspace/ultra/nrgba/reuse-12                120            994878 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/rgba/first-12                  72           1621148 ns/op         1738611 B/op         13 allocs/op
+BenchmarkResizeWorkspace/ultra/rgba/reuse-12                  82           1430262 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/gray/first-12                 186            644970 ns/op          774641 B/op         25 allocs/op
+BenchmarkResizeWorkspace/ultra/gray/reuse-12                 238            503295 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/ycbcr/first-12                 76           1582041 ns/op         1886071 B/op         25 allocs/op
+BenchmarkResizeWorkspace/ultra/ycbcr/reuse-12                 86           1377868 ns/op              32 B/op          2 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkResizeScale/up/nrgba-12                     730            159246 ns/op          247778 B/op         11 allocs/op
+BenchmarkResizeScale/up/rgba-12                      734            162188 ns/op          247761 B/op         11 allocs/op
+BenchmarkResizeScale/up/gray-12                     1089            111597 ns/op          206675 B/op         23 allocs/op
+BenchmarkResizeScale/up/ycbcr-12                     727            166727 ns/op          248145 B/op         12 allocs/op
+BenchmarkResizeScale/near/nrgba-12                   682            168147 ns/op          354292 B/op         12 allocs/op
+BenchmarkResizeScale/near/rgba-12                    775            168522 ns/op          354279 B/op         12 allocs/op
+BenchmarkResizeScale/near/gray-12                    903            130725 ns/op          242274 B/op         24 allocs/op
+BenchmarkResizeScale/near/ycbcr-12                   675            175432 ns/op          363492 B/op         24 allocs/op
+BenchmarkResizeScale/twice/nrgba-12                  471            253568 ns/op          498228 B/op         12 allocs/op
+BenchmarkResizeScale/twice/rgba-12                   454            262307 ns/op          498217 B/op         12 allocs/op
+BenchmarkResizeScale/twice/gray-12                   800            150067 ns/op          304291 B/op         24 allocs/op
+BenchmarkResizeScale/twice/ycbcr-12                  451            263146 ns/op          515110 B/op         24 allocs/op
+BenchmarkResizeScale/third/nrgba-12                  324            366986 ns/op          658017 B/op         12 allocs/op
+BenchmarkResizeScale/third/rgba-12                   307            388077 ns/op          658022 B/op         12 allocs/op
+BenchmarkResizeScale/third/gray-12                   754            187272 ns/op          357606 B/op         24 allocs/op
+BenchmarkResizeScale/third/ycbcr-12                  294            400811 ns/op          682604 B/op         24 allocs/op
+BenchmarkResizeScale/hd/nrgba-12                     303            396656 ns/op          698290 B/op         12 allocs/op
+BenchmarkResizeScale/hd/rgba-12                      273            443316 ns/op          698290 B/op         12 allocs/op
+BenchmarkResizeScale/hd/gray-12                      523            227190 ns/op          373298 B/op         24 allocs/op
+BenchmarkResizeScale/hd/ycbcr-12                     253            468342 ns/op          747444 B/op         24 allocs/op
+BenchmarkResizeScale/full/nrgba-12                   219            560320 ns/op          961344 B/op         12 allocs/op
+BenchmarkResizeScale/full/rgba-12                    188            662508 ns/op          961345 B/op         12 allocs/op
+BenchmarkResizeScale/full/gray-12                    349            338509 ns/op          480709 B/op         24 allocs/op
+BenchmarkResizeScale/full/ycbcr-12                   176            684679 ns/op         1035075 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/nrgba-12                  110           1079083 ns/op         1737984 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/rgba-12                    80           1437747 ns/op         1737984 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/gray-12                   190            637416 ns/op          774017 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/ycbcr-12                   87           1374494 ns/op         1885442 B/op         24 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkResizeScale/up/nrgba-12                     735            159710 ns/op          247779 B/op         11 allocs/op
+BenchmarkResizeScale/up/rgba-12                      744            162541 ns/op          247764 B/op         11 allocs/op
+BenchmarkResizeScale/up/gray-12                     1072            111544 ns/op          206681 B/op         23 allocs/op
+BenchmarkResizeScale/up/ycbcr-12                     721            165646 ns/op          248145 B/op         12 allocs/op
+BenchmarkResizeScale/near/nrgba-12                   735            162051 ns/op          354291 B/op         12 allocs/op
+BenchmarkResizeScale/near/rgba-12                    714            166740 ns/op          354275 B/op         12 allocs/op
+BenchmarkResizeScale/near/gray-12                    921            132176 ns/op          242274 B/op         24 allocs/op
+BenchmarkResizeScale/near/ycbcr-12                   714            171155 ns/op          363492 B/op         24 allocs/op
+BenchmarkResizeScale/twice/nrgba-12                  480            250955 ns/op          498218 B/op         12 allocs/op
+BenchmarkResizeScale/twice/rgba-12                   447            266651 ns/op          498219 B/op         12 allocs/op
+BenchmarkResizeScale/twice/gray-12                   802            149836 ns/op          304290 B/op         24 allocs/op
+BenchmarkResizeScale/twice/ycbcr-12                  459            265256 ns/op          515111 B/op         24 allocs/op
+BenchmarkResizeScale/third/nrgba-12                  320            370085 ns/op          658024 B/op         12 allocs/op
+BenchmarkResizeScale/third/rgba-12                   302            390662 ns/op          658029 B/op         12 allocs/op
+BenchmarkResizeScale/third/gray-12                   625            192632 ns/op          357605 B/op         24 allocs/op
+BenchmarkResizeScale/third/ycbcr-12                  292            400483 ns/op          682601 B/op         24 allocs/op
+BenchmarkResizeScale/hd/nrgba-12                     301            397746 ns/op          698292 B/op         12 allocs/op
+BenchmarkResizeScale/hd/rgba-12                      271            445464 ns/op          698291 B/op         12 allocs/op
+BenchmarkResizeScale/hd/gray-12                      517            229469 ns/op          373300 B/op         24 allocs/op
+BenchmarkResizeScale/hd/ycbcr-12                     254            472942 ns/op          747446 B/op         24 allocs/op
+BenchmarkResizeScale/full/nrgba-12                   218            562130 ns/op          961344 B/op         12 allocs/op
+BenchmarkResizeScale/full/rgba-12                    186            650602 ns/op          961344 B/op         12 allocs/op
+BenchmarkResizeScale/full/gray-12                    355            335512 ns/op          480706 B/op         24 allocs/op
+BenchmarkResizeScale/full/ycbcr-12                   177            689102 ns/op         1035073 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/nrgba-12                  111           1070939 ns/op         1737984 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/rgba-12                    82           1432709 ns/op         1737984 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/gray-12                   189            638683 ns/op          774016 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/ycbcr-12                   88           1366112 ns/op         1885440 B/op         24 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/vision
+cpu: Apple M2 Pro
+BenchmarkResizeScale/up/nrgba-12                     740            158546 ns/op          247762 B/op         11 allocs/op
+BenchmarkResizeScale/up/rgba-12                      752            160673 ns/op          247745 B/op         11 allocs/op
+BenchmarkResizeScale/up/gray-12                     1309             92193 ns/op          206657 B/op         23 allocs/op
+BenchmarkResizeScale/up/ycbcr-12                     734            164068 ns/op          248130 B/op         12 allocs/op
+BenchmarkResizeScale/near/nrgba-12                   715            167883 ns/op          354287 B/op         12 allocs/op
+BenchmarkResizeScale/near/rgba-12                    711            170137 ns/op          354261 B/op         12 allocs/op
+BenchmarkResizeScale/near/gray-12                   1005            117306 ns/op          242259 B/op         24 allocs/op
+BenchmarkResizeScale/near/ycbcr-12                   694            174083 ns/op          363476 B/op         24 allocs/op
+BenchmarkResizeScale/twice/nrgba-12                  481            246776 ns/op          498201 B/op         12 allocs/op
+BenchmarkResizeScale/twice/rgba-12                   458            259622 ns/op          498209 B/op         12 allocs/op
+BenchmarkResizeScale/twice/gray-12                   904            135663 ns/op          304275 B/op         24 allocs/op
+BenchmarkResizeScale/twice/ycbcr-12                  387            288829 ns/op          515092 B/op         24 allocs/op
+BenchmarkResizeScale/third/nrgba-12                  325            366237 ns/op          658013 B/op         12 allocs/op
+BenchmarkResizeScale/third/rgba-12                   276            409516 ns/op          658010 B/op         12 allocs/op
+BenchmarkResizeScale/third/gray-12                   631            181463 ns/op          357588 B/op         24 allocs/op
+BenchmarkResizeScale/third/ycbcr-12                  276            421896 ns/op          682584 B/op         24 allocs/op
+BenchmarkResizeScale/hd/nrgba-12                     300            395616 ns/op          698282 B/op         12 allocs/op
+BenchmarkResizeScale/hd/rgba-12                      277            434675 ns/op          698282 B/op         12 allocs/op
+BenchmarkResizeScale/hd/gray-12                      507            205334 ns/op          373286 B/op         24 allocs/op
+BenchmarkResizeScale/hd/ycbcr-12                     255            471085 ns/op          747434 B/op         24 allocs/op
+BenchmarkResizeScale/full/nrgba-12                   212            559377 ns/op          961333 B/op         12 allocs/op
+BenchmarkResizeScale/full/rgba-12                    178            668116 ns/op          961340 B/op         12 allocs/op
+BenchmarkResizeScale/full/gray-12                    388            317285 ns/op          480691 B/op         24 allocs/op
+BenchmarkResizeScale/full/ycbcr-12                   163            735225 ns/op         1035062 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/nrgba-12                   99           1223121 ns/op         1737972 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/rgba-12                    72           1655401 ns/op         1737969 B/op         12 allocs/op
+BenchmarkResizeScale/ultra/gray-12                   181            654142 ns/op          774001 B/op         24 allocs/op
+BenchmarkResizeScale/ultra/ycbcr-12                   75           1621263 ns/op         1885432 B/op         24 allocs/op
+BenchmarkResizeWorkspace/up/nrgba/first-12                   746            159573 ns/op          248433 B/op         13 allocs/op
+BenchmarkResizeWorkspace/up/nrgba/reuse-12                   898            138124 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/rgba/first-12                    728            166534 ns/op          248434 B/op         13 allocs/op
+BenchmarkResizeWorkspace/up/rgba/reuse-12                    866            140366 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/gray/first-12                   1230             96318 ns/op          207344 B/op         25 allocs/op
+BenchmarkResizeWorkspace/up/gray/reuse-12                   1644             69332 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/up/ycbcr/first-12                   722            176569 ns/op          248817 B/op         14 allocs/op
+BenchmarkResizeWorkspace/up/ycbcr/reuse-12                   843            150204 ns/op              16 B/op          1 allocs/op
+BenchmarkResizeWorkspace/near/nrgba/first-12                 400            254082 ns/op          354897 B/op         13 allocs/op
+BenchmarkResizeWorkspace/near/nrgba/reuse-12                1087            120819 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/rgba/first-12                  628            161808 ns/op          354899 B/op         13 allocs/op
+BenchmarkResizeWorkspace/near/rgba/reuse-12                 1150            106021 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/gray/first-12                 1287            108722 ns/op          242901 B/op         25 allocs/op
+BenchmarkResizeWorkspace/near/gray/reuse-12                 1573            100850 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/near/ycbcr/first-12                 475            280699 ns/op          364115 B/op         25 allocs/op
+BenchmarkResizeWorkspace/near/ycbcr/reuse-12                 884            133957 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/nrgba/first-12                435            312382 ns/op          498838 B/op         13 allocs/op
+BenchmarkResizeWorkspace/twice/nrgba/reuse-12                778            173204 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/rgba/first-12                 435            269134 ns/op          498838 B/op         13 allocs/op
+BenchmarkResizeWorkspace/twice/rgba/reuse-12                 598            199772 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/gray/first-12                 860            133191 ns/op          304919 B/op         25 allocs/op
+BenchmarkResizeWorkspace/twice/gray/reuse-12                1426             83637 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/twice/ycbcr/first-12                426            282432 ns/op          515734 B/op         25 allocs/op
+BenchmarkResizeWorkspace/twice/ycbcr/reuse-12                598            199884 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/nrgba/first-12                325            370715 ns/op          658646 B/op         13 allocs/op
+BenchmarkResizeWorkspace/third/nrgba/reuse-12                439            265471 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/rgba/first-12                 304            394756 ns/op          658666 B/op         13 allocs/op
+BenchmarkResizeWorkspace/third/rgba/reuse-12                 416            288996 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/gray/first-12                 648            181247 ns/op          358231 B/op         25 allocs/op
+BenchmarkResizeWorkspace/third/gray/reuse-12                1021            117125 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/third/ycbcr/first-12                285            423334 ns/op          683225 B/op         25 allocs/op
+BenchmarkResizeWorkspace/third/ycbcr/reuse-12                406            288380 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/nrgba/first-12                   290            409567 ns/op          698913 B/op         13 allocs/op
+BenchmarkResizeWorkspace/hd/nrgba/reuse-12                   402            299096 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/rgba/first-12                    267            458956 ns/op          698919 B/op         13 allocs/op
+BenchmarkResizeWorkspace/hd/rgba/reuse-12                    339            350052 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/gray/first-12                    510            229827 ns/op          373928 B/op         25 allocs/op
+BenchmarkResizeWorkspace/hd/gray/reuse-12                    848            141102 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/hd/ycbcr/first-12                   242            497157 ns/op          748075 B/op         25 allocs/op
+BenchmarkResizeWorkspace/hd/ycbcr/reuse-12                   350            339819 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/nrgba/first-12                 208            580922 ns/op          961969 B/op         13 allocs/op
+BenchmarkResizeWorkspace/full/nrgba/reuse-12                 266            450651 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/rgba/first-12                  181            675575 ns/op          961969 B/op         13 allocs/op
+BenchmarkResizeWorkspace/full/rgba/reuse-12                  229            517493 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/gray/first-12                  361            322444 ns/op          481330 B/op         25 allocs/op
+BenchmarkResizeWorkspace/full/gray/reuse-12                  560            214488 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/full/ycbcr/first-12                 169            720065 ns/op         1035703 B/op         25 allocs/op
+BenchmarkResizeWorkspace/full/ycbcr/reuse-12                 236            503068 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/nrgba/first-12                100           1079915 ns/op         1738609 B/op         13 allocs/op
+BenchmarkResizeWorkspace/ultra/nrgba/reuse-12                130            911492 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/rgba/first-12                  78           1422398 ns/op         1738609 B/op         13 allocs/op
+BenchmarkResizeWorkspace/ultra/rgba/reuse-12                  97           1269625 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/gray/first-12                 192            631709 ns/op          774643 B/op         25 allocs/op
+BenchmarkResizeWorkspace/ultra/gray/reuse-12                 237            489088 ns/op              32 B/op          2 allocs/op
+BenchmarkResizeWorkspace/ultra/ycbcr/first-12                 74           1437030 ns/op         1886064 B/op         25 allocs/op
+BenchmarkResizeWorkspace/ultra/ycbcr/reuse-12                 93           1225342 ns/op              32 B/op          2 allocs/op
+PASS
