@@ -38,14 +38,7 @@ func (p *csrKNN) filterCandidates(q csrRow, s *knnScratch, pivot int, l1 bool, v
 		lo, hi := p.offsets[col], p.offsets[col+1]
 		values := p.posted[lo:hi]
 		for a, i := range p.ids[lo:hi] {
-			u := values[a]
-			term := u * v
-			if l1 {
-				term = 0
-				if math.Signbit(u) == math.Signbit(v) {
-					term = min(math.Abs(u), math.Abs(v))
-				}
-			}
+			term := sharedCost(v, values[a], l1)
 			if s.marks[i] != tag {
 				s.marks[i] = tag
 				sums[i] = term
@@ -121,10 +114,7 @@ func (p *csrKNN) useBounds() bool {
 	return false
 }
 
-// Only collision-free columns reach here. The posting IDs are already
-// in training order, so one forward scan stores the corresponding values.
-// Use the offsets as cursors during construction, then restore the starts
-// from the preceding ends before publishing the index.
+// Preserve the original row norms before heapifying.
 func (p *csrKNN) indexBounds() {
 	n := len(p.norms)
 	data := make([]float64, n+len(p.x.Values))
@@ -132,10 +122,5 @@ func (p *csrKNN) indexBounds() {
 	for i, r := range p.norms {
 		p.rowNorm[i] = r.dist
 	}
-	for j, col := range p.x.ColInd {
-		p.posted[p.offsets[col]] = p.x.Values[j]
-		p.offsets[col]++
-	}
-	copy(p.offsets[1:], p.offsets)
-	p.offsets[0] = 0
+	p.fillValues(p.x, p.posted)
 }
