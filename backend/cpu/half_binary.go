@@ -28,41 +28,44 @@ func (op halfBinary) run(ctx *backend.Context, in []*tensor.Tensor, _ backend.At
 	if a.Dtype() != op.dtype || b.Dtype() != op.dtype {
 		return nil, fmt.Errorf("cpu: expected two %v inputs, got %v and %v", op.dtype, a.Dtype(), b.Dtype())
 	}
-	shape := a.Shape()
-	same := shape.Equal(b.Shape())
-	if !same {
-		var err error
-		shape, err = backend.BroadcastShape(shape, b.Shape())
-		if err != nil {
-			return nil, err
-		}
+	shape, err := binaryShape(a, b)
+	if err != nil {
+		return nil, err
 	}
 	out := tensor.NewOn(ctx.Device(), op.dtype, shape)
-	result := []*tensor.Tensor{out}
+	op.write(out, a, b)
+	return []*tensor.Tensor{out}, nil
+}
+
+func (op halfBinary) write(out, a, b *tensor.Tensor) {
+	shape := out.Shape()
 	dst := out.Storage().U16()[:out.Numel()]
 	if len(dst) == 0 {
-		return result, nil
+		return
 	}
-	if !same {
+	if !a.Shape().Equal(b.Shape()) {
 		full, small, swap := a, b, false
 		if b.Shape().Equal(shape) {
 			full, small, swap = b, a, true
 		}
 		if full.Shape().Equal(shape) {
 			if period, ok := suffixPeriod(small.Shape(), shape); ok {
-				bcastSuffixApply(op.apply, dst, halfInput(full), halfInput(small), period, swap)
-				return result, nil
+				x, s := halfInput(full), halfInput(small)
+				if !swap && op.channelRows(dst, x, s, period) {
+					return
+				}
+				bcastSuffixApply(op.apply, dst, x, s, period, swap)
+				return
 			}
 			if block, ok := prefixBlock(small.Shape(), shape); ok {
 				bcastBlockApply(op.apply, dst, halfInput(full), halfInput(small), block, swap)
-				return result, nil
+				return
 			}
 		}
 		a, b = broadcastContig(a, shape), broadcastContig(b, shape)
 	}
 	x, y := halfInput(a), halfInput(b)
 	parallel(len(dst), func(lo, hi int) { op.apply(dst[lo:hi], x[lo:hi], y[lo:hi]) })
-	return result, nil
 }
 
 // Both formats widen exactly to FP32. Multiplication and addition
