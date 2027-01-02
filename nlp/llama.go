@@ -481,8 +481,12 @@ func applyQKNorm(ctx *backend.Context, x *tensor.Tensor, norm *nn.RMSNorm, heads
 
 // Params returns every trainable tensor for optimizers.
 func (m *Llama) Params() []*tensor.Tensor {
-	ps := []*tensor.Tensor{m.TokEmb}
-	for _, b := range m.Blocks {
+	ps := appendLlamaBlockParams([]*tensor.Tensor{m.TokEmb}, m.Blocks)
+	return append(ps, m.Norm.Gamma, m.Out)
+}
+
+func appendLlamaBlockParams(ps []*tensor.Tensor, blocks []*LlamaBlock) []*tensor.Tensor {
+	for _, b := range blocks {
 		ps = append(ps, b.AttnNorm.Gamma, b.Wq, b.Wk, b.Wv, b.Wo, b.FFNNorm.Gamma)
 		for _, bb := range []*tensor.Tensor{b.Bq, b.Bk, b.Bv} {
 			if bb != nil {
@@ -496,7 +500,6 @@ func (m *Llama) Params() []*tensor.Tensor {
 		}
 		ps = append(ps, b.FFN.Params()...)
 	}
-	ps = append(ps, m.Norm.Gamma, m.Out)
 	return ps
 }
 

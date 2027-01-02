@@ -15,6 +15,55 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Llama frozen blocks on Apple M2 Pro, 2027-01-02
+
+`Llama.PrepareFineTune` computes the embedding and a chosen number of
+frozen leading blocks once per token sequence. Repeated calls to
+`LlamaFineTuneBatch.LossAndGrad` train the remaining blocks, final
+normalization and output. Only give the batch's parameters to AdamW.
+The prepared sequence retains a single residual matrix, 32 KiB in BF16
+or 64 KiB in FP32 for this fixture. Rebuild after changing frozen
+weights, configuration or routing. In-place changes to frozen weights
+cannot be detected. Tied or overlapping trainable storage is rejected.
+
+A six-block model processes 128 tokens and trains on the last 16.
+It has width 128, vocabulary 4096, four query heads, two KV heads and
+SwiGLU width 384. Recompute already skips gradients for frozen weights
+and projects only the supervised rows. Reuse additionally skips the
+frozen forward work. With every block frozen, GoAI and PyTorch trim
+the prompt before final normalization. Both use AdamW with learning
+rate 0.001, weight decay 0.01 and epsilon 0.0001. GoAI uses FP64
+moments. PyTorch 2.12.1 eager CPU uses fused AdamW with moments in
+parameter precision. Parameter updates may round differently.
+
+Median milliseconds on eight workers follow. Prepare is a one-time
+cost for GoAI. All update columns include forward, backward and the
+optimizer. Both PyTorch columns reuse cached frozen activations.
+
+| Dtype | Frozen blocks | Recompute | Prepare | Reuse | Torch same dtype | Torch FP32 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 3 | 8.719 | 1.832 | 7.006 | 45.619 | 4.926 |
+| BF16 | 5 | 5.665 | 2.971 | 2.663 | 21.398 | 2.067 |
+| BF16 | 6 | 4.281 | 3.539 | 0.675 | 9.778 | 0.616 |
+| FP32 | 3 | 8.803 | 2.037 | 7.079 | 4.984 | 4.984 |
+| FP32 | 5 | 6.023 | 3.094 | 2.895 | 2.101 | 2.101 |
+| FP32 | 6 | 4.642 | 3.675 | 0.810 | 0.620 | 0.620 |
+
+Across one and eight workers, warm updates improved 1.22–6.34× over
+recomputation. Adding the median preparation time to two warm updates
+cost less than two recomputations in every case. The largest gain was
+BF16 with all blocks frozen, where eight-worker allocation fell from
+7.34 to 1.90 MB per update. GoAI beat cached BF16 PyTorch by 5.87–14.49×.
+Cached FP32 PyTorch won all 12 comparisons. These measurements cover
+repeated sequences on a small CPU model. Single-use inputs may see
+little benefit once preparation is included.
+
+With Go 1.27.5 build `CGO_ENABLED=0 go test -c -o /tmp/tune ./nlp`
+and run `python internal/benchcompare/llama_finetune_compare.py /tmp/tune`.
+The optional second binary is a pilot without the prompt trim before
+final normalization. Eight alternating rounds time four warm calls
+per sample. See [all timings and allocations](../internal/benchcompare/leadership/evidence/m2-llama-finetune-20270102/timings.csv).
+
 ## Llama AdamW updates on Apple M2 Pro, 2027-01-02
 
 `Llama.LossAndGrad` runs a private tape and returns gradients in

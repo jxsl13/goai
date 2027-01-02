@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `Llama.PrepareFineTune` to reuse frozen activations across updates on the same tokens. With all six blocks frozen, an eight-worker BF16 update fell from 4.28 to 0.68 ms after 3.54 ms of preparation. [Frozen block measurements](docs/benchmarking.md#llama-frozen-blocks-on-apple-m2-pro-2027-01-02)
+
 - Added `Llama.LossAndGrad` for full training and response-only fine-tuning. With one supervised token in 128, an eight-worker BF16 Llama update including AdamW fell from 7.04 to 5.29 ms on M2 Pro. [Llama update measurements](docs/benchmarking.md#llama-adamw-updates-on-apple-m2-pro-2027-01-02)
 
 - Added `nlp.NewLlamaWithDtype` and enabled FP16 and BF16 CPU Llama training through embedding, cross-entropy and all gradients. A 128-token two-block FP16 pass took 5.77 ms on eight M2 Pro workers. [Llama training measurements](docs/benchmarking.md#half-llama-training-on-apple-m2-pro-2027-01-02)
