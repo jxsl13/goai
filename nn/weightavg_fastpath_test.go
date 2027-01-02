@@ -9,14 +9,8 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// T870 follow-up: SWA.Update / EMA.Update / NewEMA read a full parameter tensor
-// on every call (SWA at cycle boundaries, EMA every step, NewEMA once at
-// construction) via AtF64(Unravel(i)...) — the read-side twin of the
-// SetF64(Unravel(i)...) write anti-pattern fillGen replaced. There is no
-// existing fillGen-shaped helper for reads (fillGen only writes), so this
-// follow-up adds readGen (see nn/init.go): identical contiguous/offset-0 guard
-// and dtype switch, mirrored for reads. materialize() is a pure write and reuses
-// fillGen directly, exactly like TruncNormal/Orthogonal.
+// Keep independent accessor-based oracles for the tiled averaging paths
+// and readGen, which remains the fallback for higher-rank views.
 
 // wavgParams builds n contiguous tensors of the given shape/dtype, filled with
 // distinct deterministic values via the plain SetF64(Unravel(i)...) path
@@ -370,5 +364,70 @@ func BenchmarkMaterializeSlow(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = slowMaterialize(ref, avg)
+	}
+}
+
+func TestWeightAvgMixedViews(t *testing.T) {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
+		t.Run(dt.String(), func(t *testing.T) {
+			raw := tensor.New(dt, tensor.Shape{514, 513})
+			offset, err := raw.Slice(0, 1, 514)
+			if err != nil {
+				t.Fatal(err)
+			}
+			padded, err := tensor.New(dt, tensor.Shape{517, 527}).Slice(1, 3, 524)
+			if err != nil {
+				t.Fatal(err)
+			}
+			strided, err := padded.Transpose(0, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cube, err := tensor.New(dt, tensor.Shape{3, 5, 7}).Transpose(1, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			params := []*tensor.Tensor{offset, strided, cube}
+			for _, p := range params {
+				wavgMutate(p, 97)
+			}
+			offset.SetF64(math.Copysign(0, -1), 0, 0)
+			offset.SetF64(math.Inf(1), 0, 1)
+			offset.SetF64(math.Float64frombits(0x7ff8abcdef123456), 0, 2)
+			e, refE := NewEMA(params, .999), slowNewEMA(params, .999)
+			s, refS := NewSWA(params), NewSWA(params)
+			for i := range params {
+				slicesBitEqual(t, e.avg[i], refE.avg[i], "snapshot")
+			}
+			for step, decay := range []float64{.999, .35, 1, 0, .99} {
+				for _, p := range params {
+					wavgMutate(p, uint64(23+step))
+				}
+				e.Decay, refE.Decay = decay, decay
+				for _, err := range []error{e.Update(), slowEMAUpdate(refE), s.Update(), slowSWAUpdate(refS)} {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i := range params {
+					slicesBitEqual(t, e.avg[i], refE.avg[i], "EMA")
+					slicesBitEqual(t, s.avg[i], refS.avg[i], "SWA")
+				}
+			}
+			for _, avg := range [][][]float64{e.avg, s.avg} {
+				got, want := materialize(params, avg), slowMaterialize(params, avg)
+				for i, p := range params {
+					if got[i].Storage() == p.Storage() || !got[i].IsContiguous() || got[i].Dtype() != dt || !got[i].Shape().Equal(p.Shape()) {
+						t.Fatal("export must be an independent dense copy")
+					}
+					for j := range p.Numel() {
+						idx := tensor.Unravel(j, p.Shape())
+						if math.Float64bits(got[i].AtF64(idx...)) != math.Float64bits(want[i].AtF64(idx...)) {
+							t.Fatalf("export mismatch at %d/%d", i, j)
+						}
+					}
+				}
+			}
+		})
 	}
 }

@@ -15,6 +15,106 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Weight averaging on Apple M2 Pro, 2027-01-02
+
+Exponential moving averages (EMA) and stochastic weight averaging
+(SWA) now read half-precision weights in tiles and split large tensors
+by independent weights. ARM64 vector operations keep the two EMA
+products separately rounded and divide SWA differences by the actual
+snapshot count. Transposed FP32 matrices use 32-row gathers. EMA and
+Synaptic Intelligence share snapshot conversion. Export creates a
+fresh contiguous tensor in the live parameter's dtype.
+
+Against `c1987cb7b`, updates improved 1.88–47.91×, initialization
+3.88–15.35× and export 5.31–38.73×. GoAI beat PyTorch 2.12.1 CPU
+with FP64 state in all 28 updates. Against the faster tested variant
+per case, GoAI won 14 of 28 updates by up to 2.53×, two of 14 exports
+and zero of 14 initializations. Both rank-16 updates remain allocation
+free. The large parallel updates allocate about 80 bytes per call.
+
+Median microseconds over eight alternating rounds of 16 calls. Each
+update switches between two weight tensors, excluding training. EMA
+uses decay 0.999 and SWA starts with zero snapshots. Init builds the
+EMA from the first tensor. Export reads the EMA after one update.
+The offset fixture skips a leading row. Tile uses scalar averaging
+with tiled conversion. Vector adds NEON before the final transpose
+optimization. PyTorch FP64 uses multiply and add for EMA and a reusable
+difference buffer for SWA. Native uses parameter-precision state with
+`lerp_` and exports a same-dtype copy. Rounding can differ.
+
+| Workers | Type | Shape | Layout | Phase | Before | Tile | Vector | After | Torch FP64 | Native |
+|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | F16 | 1024 × 512 | dense | EMA | 2867.88 | 284.41 | 126.84 | 125.91 | 286.61 | 71.11 |
+| 1 | F16 | 1024 × 512 | dense | SWA | 2887.93 | 286.40 | 163.69 | 163.83 | 436.25 | 71.11 |
+| 1 | F16 | 1024 × 512 | dense | Init | 2992.23 | 332.02 | 223.58 | 226.25 | 74.46 | 22.73 |
+| 1 | F16 | 1024 × 512 | dense | Export | 3703.00 | 125.99 | 124.49 | 124.04 | 53.15 | 22.03 |
+| 1 | BF16 | 1024 × 512 | dense | EMA | 2872.93 | 281.48 | 124.41 | 124.34 | 281.79 | 125.75 |
+| 1 | BF16 | 1024 × 512 | dense | SWA | 2881.75 | 287.39 | 159.56 | 159.47 | 432.58 | 127.06 |
+| 1 | BF16 | 1024 × 512 | dense | Init | 2985.18 | 326.42 | 216.20 | 216.43 | 73.86 | 22.54 |
+| 1 | BF16 | 1024 × 512 | dense | Export | 3224.19 | 120.52 | 119.48 | 121.00 | 218.49 | 22.73 |
+| 1 | F32 | 1024 × 512 | dense | EMA | 340.89 | 286.10 | 108.05 | 108.29 | 273.81 | 73.55 |
+| 1 | F32 | 1024 × 512 | dense | SWA | 292.10 | 303.68 | 130.92 | 131.09 | 422.07 | 73.83 |
+| 1 | F32 | 1024 × 512 | dense | Init | 1226.19 | 277.93 | 205.03 | 202.77 | 66.60 | 43.66 |
+| 1 | F32 | 1024 × 512 | dense | Export | 1150.34 | 124.51 | 122.01 | 122.60 | 63.17 | 42.63 |
+| 1 | F64 | 1024 × 512 | dense | EMA | 331.69 | 271.58 | 123.95 | 123.80 | 209.66 | 146.57 |
+| 1 | F64 | 1024 × 512 | dense | SWA | 285.88 | 298.81 | 126.24 | 126.71 | 361.63 | 148.11 |
+| 1 | F64 | 1024 × 512 | dense | Init | 1225.93 | 188.95 | 191.04 | 189.47 | 87.49 | 86.90 |
+| 1 | F64 | 1024 × 512 | dense | Export | 1194.51 | 185.62 | 188.62 | 186.16 | 84.73 | 84.10 |
+| 1 | BF16 | 4096 × 16 | offset | EMA | 357.56 | 36.02 | 15.36 | 15.34 | 37.79 | 17.23 |
+| 1 | BF16 | 4096 × 16 | offset | SWA | 358.54 | 35.11 | 19.67 | 19.57 | 54.93 | 17.24 |
+| 1 | BF16 | 4096 × 16 | offset | Init | 381.98 | 50.82 | 37.02 | 36.13 | 10.57 | 3.96 |
+| 1 | BF16 | 4096 × 16 | offset | Export | 399.43 | 11.93 | 11.89 | 11.97 | 29.43 | 3.83 |
+| 1 | F32 | 4096 × 16 | dense | EMA | 37.59 | 31.45 | 13.14 | 13.06 | 35.63 | 9.71 |
+| 1 | F32 | 4096 × 16 | dense | SWA | 30.50 | 31.72 | 16.09 | 16.10 | 54.13 | 9.66 |
+| 1 | F32 | 4096 × 16 | dense | Init | 162.29 | 46.64 | 35.59 | 34.64 | 9.47 | 6.71 |
+| 1 | F32 | 4096 × 16 | dense | Export | 146.13 | 19.42 | 19.90 | 19.70 | 9.10 | 6.59 |
+| 1 | F32 | 512 × 512 | transpose | EMA | 1273.29 | 305.64 | 218.21 | 93.18 | 384.36 | 225.43 |
+| 1 | F32 | 512 × 512 | transpose | SWA | 1278.87 | 309.24 | 230.22 | 104.35 | 422.83 | 225.71 |
+| 1 | F32 | 512 × 512 | transpose | Init | 1342.93 | 325.78 | 283.05 | 156.46 | 190.59 | 95.76 |
+| 1 | F32 | 512 × 512 | transpose | Export | 582.15 | 69.87 | 69.44 | 69.77 | 32.21 | 22.50 |
+| 8 | F16 | 1024 × 512 | dense | EMA | 2785.96 | 91.58 | 60.71 | 61.03 | 169.15 | 55.62 |
+| 8 | F16 | 1024 × 512 | dense | SWA | 2790.23 | 97.52 | 71.76 | 71.14 | 236.69 | 52.00 |
+| 8 | F16 | 1024 × 512 | dense | Init | 2888.98 | 221.04 | 201.41 | 207.93 | 50.65 | 39.56 |
+| 8 | F16 | 1024 × 512 | dense | Export | 3593.75 | 93.48 | 87.96 | 92.80 | 48.56 | 42.32 |
+| 8 | BF16 | 1024 × 512 | dense | EMA | 2782.47 | 90.79 | 58.52 | 58.08 | 167.19 | 61.32 |
+| 8 | BF16 | 1024 × 512 | dense | SWA | 2792.63 | 99.34 | 72.21 | 72.38 | 227.35 | 61.86 |
+| 8 | BF16 | 1024 × 512 | dense | Init | 2881.09 | 211.41 | 195.06 | 187.64 | 49.57 | 41.39 |
+| 8 | BF16 | 1024 × 512 | dense | Export | 3119.35 | 93.11 | 90.49 | 90.82 | 69.04 | 42.94 |
+| 8 | F32 | 1024 × 512 | dense | EMA | 332.61 | 136.63 | 53.53 | 53.08 | 154.21 | 47.31 |
+| 8 | F32 | 1024 × 512 | dense | SWA | 287.12 | 154.93 | 66.69 | 63.18 | 218.25 | 48.41 |
+| 8 | F32 | 1024 × 512 | dense | Init | 1205.31 | 197.96 | 200.03 | 191.40 | 54.28 | 46.06 |
+| 8 | F32 | 1024 × 512 | dense | Export | 1106.26 | 114.97 | 111.89 | 112.23 | 50.07 | 45.79 |
+| 8 | F64 | 1024 × 512 | dense | EMA | 320.02 | 137.45 | 63.02 | 63.92 | 109.83 | 59.49 |
+| 8 | F64 | 1024 × 512 | dense | SWA | 276.68 | 150.31 | 59.98 | 59.12 | 188.00 | 59.41 |
+| 8 | F64 | 1024 × 512 | dense | Init | 1212.11 | 183.41 | 203.43 | 206.11 | 58.34 | 54.08 |
+| 8 | F64 | 1024 × 512 | dense | Export | 1154.80 | 200.32 | 198.38 | 217.41 | 55.22 | 54.35 |
+| 8 | BF16 | 4096 × 16 | offset | EMA | 350.18 | 34.72 | 16.35 | 16.24 | 104.51 | 40.62 |
+| 8 | BF16 | 4096 × 16 | offset | SWA | 351.40 | 36.76 | 20.64 | 20.56 | 145.87 | 43.30 |
+| 8 | BF16 | 4096 × 16 | offset | Init | 370.84 | 53.89 | 43.71 | 40.82 | 34.16 | 34.89 |
+| 8 | BF16 | 4096 × 16 | offset | Export | 389.31 | 17.29 | 18.57 | 18.73 | 42.60 | 34.11 |
+| 8 | F32 | 4096 × 16 | dense | EMA | 37.26 | 30.57 | 13.19 | 13.27 | 103.69 | 33.58 |
+| 8 | F32 | 4096 × 16 | dense | SWA | 30.60 | 30.89 | 16.26 | 16.28 | 142.29 | 33.65 |
+| 8 | F32 | 4096 × 16 | dense | Init | 157.51 | 48.67 | 42.67 | 40.58 | 32.58 | 34.39 |
+| 8 | F32 | 4096 × 16 | dense | Export | 142.88 | 20.20 | 22.71 | 22.48 | 32.99 | 34.16 |
+| 8 | F32 | 512 × 512 | transpose | EMA | 1237.19 | 99.20 | 81.13 | 55.49 | 230.65 | 73.57 |
+| 8 | F32 | 512 × 512 | transpose | SWA | 1236.52 | 107.57 | 92.02 | 63.68 | 234.56 | 73.97 |
+| 8 | F32 | 512 × 512 | transpose | Init | 1294.92 | 185.01 | 175.78 | 138.96 | 62.30 | 98.58 |
+| 8 | F32 | 512 × 512 | transpose | Export | 557.88 | 76.72 | 74.94 | 68.26 | 39.28 | 43.21 |
+
+Build with Go 1.27.5 and repeat at the baseline with only
+`nn/weightavg_training_bench_test.go` copied in, writing to
+`/tmp/before`. For the optional vector pilot, omit the branch calling
+`foldTranspose`. For the tile pilot also set `done` in `foldTile` to
+zero. Append the tile and vector binaries in that order to include
+both pilots in the comparison.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/weightavg_compare.py /tmp/before /tmp/after
+```
+
+[Weight averaging trials and allocations](../internal/benchcompare/leadership/evidence/m2-weightavg-20270102/timings.csv)
+
 ## Fisher and MAS importance on Apple M2 Pro, 2027-01-02
 
 Elastic Weight Consolidation estimates diagonal Fisher information from
