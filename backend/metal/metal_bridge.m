@@ -9603,7 +9603,11 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffs
         ![gDevice.name isEqualToString:@"Apple M2 Pro"] ||
         !gDQGemmF16Enabled || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16 ||
         ensure_q4k_f16() != 0) return 1;
-    id<MTLComputePipelineState> matmul = prefill_half_matmul_pipeline(rows, width, 2 * hidden);
+    if (rows < 512 || rows > 2048) return 1;
+    // Each matrix group reads a full 32 rows. Only the private operands
+    // have spare rows. Refill padding after SwiGLU changes the row stride.
+    const int padded = (rows + 31) & ~31;
+    id<MTLComputePipelineState> matmul = prefill_half_matmul_pipeline(padded, width, 2 * hidden);
     if (!matmul) return 1;
     id<MTLComputePipelineState> gate = mapped_gated_ffn_expansion(gateType);
     id<MTLComputePipelineState> up = mapped_gated_ffn_expansion(upType);
@@ -9611,7 +9615,7 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffs
     if (gate.maxTotalThreadsPerThreadgroup < 32 || up.maxTotalThreadsPerThreadgroup < 32 ||
         down.maxTotalThreadsPerThreadgroup < 32) return 1;
 
-    size_t rowBytes = (size_t)rows * sizeof(uint16_t);
+    size_t rowBytes = (size_t)padded * sizeof(uint16_t);
     id<MTLBuffer> input = recorder_prefill_scratch(rec, M2ExpandInput, rowBytes * MAX(width, hidden));
     id<MTLBuffer> product = recorder_prefill_scratch(rec, M2ExpandOutput, rowBytes * MAX(width, 2 * hidden));
     id<MTLBuffer> expanded = recorder_prefill_scratch(rec, M2ExpandWeight, (size_t)width * 2 * hidden * sizeof(uint16_t));
@@ -9626,11 +9630,13 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffs
                                 width, hidden, 2 * hidden, 0, false, nil, @"ffn.expand.gate.f16");
     recorder_dequant_f16_weight(rec, up, (__bridge id<MTLBuffer>)uh, upOffset, expanded,
                                 width, hidden, 2 * hidden, hidden, false, nil, @"ffn.expand.up.f16");
-    record_prefill_half_matmul(rec, matmul, input, expanded, product, rows, width, 2 * hidden);
+    if (!zero_row_padding(rec, input, rows, padded, (size_t)width * sizeof(uint16_t))) return 1;
+    record_prefill_half_matmul(rec, matmul, input, expanded, product, padded, width, 2 * hidden);
     record_gate_activation(rec, gGateF16, product, input, rows, hidden);
     recorder_dequant_f16_weight(rec, down, (__bridge id<MTLBuffer>)dh, downOffset, expanded,
                                 hidden, width, width, 0, false, nil, @"ffn.expand.down.f16");
-    record_prefill_half_matmul(rec, matmul, input, expanded, product, rows, hidden, width);
+    if (!zero_row_padding(rec, input, rows, padded, (size_t)hidden * sizeof(uint16_t))) return 1;
+    record_prefill_half_matmul(rec, matmul, input, expanded, product, padded, hidden, width);
     record_half_residual(rec, product, (__bridge id<MTLBuffer>)rh, (NSUInteger)rows * width);
     return 0;
 }
@@ -9879,7 +9885,7 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     // 64-row tiles. For large M2 Pro batches, project the tail directly
     // from the quantized weights and keep MPS on complete tiles.
     const int tail = m % 64;
-    if (tail && (!gDeviceIsM2Pro || !allowHalf || m <= 256 || m > 512 || (retain && !wcache_limit()))) return false;
+    if (tail && (!gDeviceIsM2Pro || !allowHalf || m <= 256 || m > 1024 || (retain && !wcache_limit()))) return false;
     if (!m2Sources[M2Prefill] || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];

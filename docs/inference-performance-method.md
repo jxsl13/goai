@@ -2499,6 +2499,17 @@ Compare complete output and response time in both cases.
      check that a different score row cannot leak through. Verify a
      continuation after both a live hit and a cold restart.
      [Live Qwen3.5 score hits](perf-notes-omlx.md#live-qwen35-score-hits).
+246. When two kernels require different row multiples, vary each
+     remainder separately. Compare 512, 513, 543 and 544 rows to
+     distinguish a 32-row feed-forward boundary from a 64-row
+     projection boundary. Time each change alone and together.
+     Verify that the native compiler rebuilt the intended source.
+     At 544 rows, the feed-forward change alone must reproduce the
+     parent logits exactly. Reject a build that fails this control.
+     Test a non-square layer so that a second projection cannot
+     reuse padding at the wrong stride. Compare the live rows
+     with a complete tile and guard the residual beyond them.
+     [Uneven cold prompts](perf-notes-omlx.md#uneven-cold-prompts-on-m2-pro).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

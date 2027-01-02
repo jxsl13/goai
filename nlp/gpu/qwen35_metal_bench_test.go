@@ -21,6 +21,34 @@ import (
 	"github.com/jxsl13/goai/nn"
 )
 
+// BenchmarkQwen35ColdPrefillTiles measures a fresh prompt through the last
+// score download, including partial projection tiles on either side of 544.
+func BenchmarkQwen35ColdPrefillTiles(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	if len(tokens) < 1024 {
+		b.Fatal("insufficient input tokens")
+	}
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 2048, WithQwen35PrefixCache(0))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	out := make([]float32, d.Vocab())
+	for _, rows := range []int{512, 513, 543, 544, 641, 777, 897, 1023, 1024} {
+		b.Run(fmt.Sprint(rows), func(b *testing.B) {
+			prompt := tokens[:rows]
+			if err := d.StepNLastInto(prompt, 0, out); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if err := d.StepNLastInto(prompt, 0, out); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkQuantQwen35Metal(b *testing.B) {
 	benchmarkQuantQwen35Metal(b)
 }
