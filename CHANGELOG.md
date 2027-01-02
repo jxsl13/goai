@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Removed full transpose copies from eligible M2 FP32 products in the pure Go SIMD build. The wide eight-worker SwiGLU workspace training fixture fell from 3.226 to 1.790 ms in the longer control. [SIMD projection measurements](docs/benchmarking.md#pure-go-simd-projection-training-on-apple-m2-pro-2027-01-02)
+
 - Added a reusable CPU SwiGLU training workspace and direct FP32 and FP64 SiLU outputs. Warm FP32 allocation for the 128 × 512 × 1,536 training pass fell from 17.06 MB to 2.94 KB on eight M2 Pro workers. [Workspace measurements](docs/benchmarking.md#swiglu-training-workspace-on-apple-m2-pro-2027-01-02)
 
 - Accelerated M2 half matrix output conversion and transposed panel packing. A 128-token BF16 SwiGLU forward and backward pass at width 512 and hidden width 1,536 fell from 4.343 to 4.084 ms on eight M2 Pro workers. [Half panel measurements](docs/benchmarking.md#direct-half-panel-conversion-on-apple-m2-pro-2027-01-02)
