@@ -104,3 +104,43 @@ func BenchmarkMetalBatchGenerateTTFT(b *testing.B) {
 		b.Fatalf("512-token TTFT: speedup %.2fx, bare prefill multiple %.2fx", speedup, overhead)
 	}
 }
+
+// BenchmarkMetalMatchedPrefill measures a fresh sequence through the final
+// vocabulary download. Fixed IDs let other engines run the identical prompt.
+func BenchmarkMetalMatchedPrefill(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_PREFILL_GGUF")
+	if path == "" {
+		b.Skip("set GOAI_BENCH_PREFILL_GGUF to a supported GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewMetalFromGGUF(raw, 1024)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	tokens := make([]int, 512)
+	for i := range tokens {
+		tokens[i] = 32 + (101*i+71*(i/13))%4096
+		if tokens[i] >= d.Vocab() {
+			b.Skip("fixed token IDs exceed the model vocabulary")
+		}
+	}
+	out := make([]float32, d.Vocab())
+	for _, n := range []int{256, 257, 280, 281, 320, 321, 384, 385, 448, 449, 511, 512} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			prompt := tokens[:n]
+			if err := d.StepNLastInto(prompt, 0, out); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				if err := d.StepNLastInto(prompt, 0, out); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

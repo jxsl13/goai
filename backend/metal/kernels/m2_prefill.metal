@@ -719,11 +719,10 @@ inline void project_mlx4_tiles(device const half2 *x, device const uchar *weight
 template<bool sixBit>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, ushort tail = 0,
+                         uint weightRow, uint firstTile, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false, ushort tail = 0,
                          device const uchar4 *grid = nullptr) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
-    uint firstTile = tileGroup * tiles;
     bool compact = wideSum && (tokenTiles <= 3 || tiles >= 4);
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
@@ -1170,12 +1169,28 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     }
     uint row = 8 * (simds * outputGroup + simd);
     if (row >= s.outputs) return;
+    // Put the shorter groups first. Each skips one unused eight-row
+    // tile, so every later group shifts left by that many tiles.
+    // Keep both loop bounds constant for the matrix accumulator array.
+    uint first = tokenSlice * prefillSliceTiles;
+    if (!otherPrefill && prefillSliceTiles >= 6 && s.tokens > 128) {
+        uint slices = (s.tokens + 63) / 64;
+        uint shortSlices = slices * prefillSliceTiles - (s.tokens + 7) / 8;
+        first -= min(tokenSlice, shortSlices);
+        if (tokenSlice < shortSlices) {
+            if (q6)
+                project_tile<true>(x, weights, out, s, row, row, first, lane, prefillSliceTiles - 1, raggedPrefill, floatPrefillSum);
+            else
+                project_tile<false>(x, weights, out, s, row, row, first, lane, prefillSliceTiles - 1, raggedPrefill, floatPrefillSum);
+            return;
+        }
+    }
     if (q6) {
-        project_tile<true>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
+        project_tile<true>(x, weights, out, s, row, row, first, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows);
     } else {
         device const uchar4 *grid = nullptr;
         if (gridPrefillOn) grid = gridEntries;
-        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows, grid);
+        project_tile<false>(x, weights, out, s, row, row, first, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum, tailRows, grid);
     }
 }
 
