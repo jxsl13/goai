@@ -1,0 +1,96 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/ops
+cpu: Apple M2 Pro
+BenchmarkFFTOutputs/photo/forward/execute                    931            455749 ns/op         1237717 B/op         10 allocs/op
+BenchmarkFFTOutputs/photo/inverse/execute                    872            502328 ns/op         1229493 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/forward/execute                    267           1520429 ns/op         3695518 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/inverse/execute                    261           1613832 ns/op         3687208 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/forward/execute                   100           3759800 ns/op         8308311 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/inverse/execute                   100           3927596 ns/op         8299671 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/forward/execute                  1102            368852 ns/op         1057463 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/inverse/execute                  1033            401987 ns/op         1049265 B/op         10 allocs/op
+BenchmarkFFTOutputs/odd/forward/execute                     1387            302761 ns/op          492577 B/op          9 allocs/op
+BenchmarkFFTOutputs/odd/inverse/execute                     1364            306345 ns/op          492136 B/op          9 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/ops
+cpu: Apple M2 Pro
+BenchmarkFFTOutputs/photo/forward/execute                    952            436960 ns/op         1237716 B/op         10 allocs/op
+BenchmarkFFTOutputs/photo/inverse/execute                    892            464400 ns/op         1229493 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/forward/execute                    315           1332098 ns/op         3695483 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/inverse/execute                    288           1447837 ns/op         3687197 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/forward/execute                   123           3383878 ns/op         8308138 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/inverse/execute                   100           3525470 ns/op         8299671 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/forward/execute                  1159            352036 ns/op         1057462 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/inverse/execute                  1083            403304 ns/op         1049265 B/op         10 allocs/op
+BenchmarkFFTOutputs/odd/forward/execute                     1312            317741 ns/op          492600 B/op          9 allocs/op
+BenchmarkFFTOutputs/odd/inverse/execute                     1354            309673 ns/op          492136 B/op          9 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/ops
+cpu: Apple M2 Pro
+BenchmarkFFTOutputs/photo/forward/execute                    921            447574 ns/op         1237717 B/op         10 allocs/op
+BenchmarkFFTOutputs/photo/inverse/execute                    876            480621 ns/op         1229493 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/forward/execute                    300           1379487 ns/op         3695493 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/inverse/execute                    276           1505776 ns/op         3687202 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/forward/execute                   122           3405778 ns/op         8308145 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/inverse/execute                   117           3538970 ns/op         8299600 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/forward/execute                  1170            350035 ns/op         1057462 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/inverse/execute                  1078            382438 ns/op         1049265 B/op         10 allocs/op
+BenchmarkFFTOutputs/odd/forward/execute                     1389            298290 ns/op          492576 B/op          9 allocs/op
+BenchmarkFFTOutputs/odd/inverse/execute                     1377            307573 ns/op          492136 B/op          9 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/ops
+cpu: Apple M2 Pro
+BenchmarkFFTOutputs/photo/forward/execute                    962            432777 ns/op         1237716 B/op         10 allocs/op
+BenchmarkFFTOutputs/photo/inverse/execute                    902            495611 ns/op         1229492 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/forward/execute                    284           1381366 ns/op         3695505 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/inverse/execute                    289           1448311 ns/op         3687196 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/forward/execute                   123           3370177 ns/op         8308138 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/inverse/execute                   100           3534615 ns/op         8299671 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/forward/execute                  1172            350953 ns/op         1057462 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/inverse/execute                  1076            384486 ns/op         1049265 B/op         10 allocs/op
+BenchmarkFFTOutputs/odd/forward/execute                     1405            298512 ns/op          492572 B/op          9 allocs/op
+BenchmarkFFTOutputs/odd/inverse/execute                     1377            303923 ns/op          492136 B/op          9 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/ops
+cpu: Apple M2 Pro
+BenchmarkFFTOutputs/photo/forward/execute                    957            435850 ns/op         1237716 B/op         10 allocs/op
+BenchmarkFFTOutputs/photo/inverse/execute                    896            467713 ns/op         1229493 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/forward/execute                    313           1334127 ns/op         3695484 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/inverse/execute                    290           1440529 ns/op         3687196 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/forward/execute                   123           3372472 ns/op         8308138 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/inverse/execute                   100           3589289 ns/op         8299671 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/forward/execute                  1144            352937 ns/op         1057463 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/inverse/execute                  1099            380929 ns/op         1049264 B/op         10 allocs/op
+BenchmarkFFTOutputs/odd/forward/execute                     1407            298892 ns/op          492571 B/op          9 allocs/op
+BenchmarkFFTOutputs/odd/inverse/execute                     1381            305320 ns/op          492136 B/op          9 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/ops
+cpu: Apple M2 Pro
+BenchmarkFFTOutputs/photo/forward/execute                    954            436244 ns/op         1237716 B/op         10 allocs/op
+BenchmarkFFTOutputs/photo/inverse/execute                    902            656185 ns/op         1229493 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/forward/execute                     85           4412049 ns/op         3696005 B/op         10 allocs/op
+BenchmarkFFTOutputs/video/inverse/execute                    220           1686380 ns/op         3687232 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/forward/execute                   100           4596448 ns/op         8308311 B/op         10 allocs/op
+BenchmarkFFTOutputs/fullhd/inverse/execute                   100           3934360 ns/op         8299671 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/forward/execute                  1094            368584 ns/op         1057463 B/op         10 allocs/op
+BenchmarkFFTOutputs/square/inverse/execute                  1075            398362 ns/op         1049265 B/op         10 allocs/op
+BenchmarkFFTOutputs/odd/forward/execute                     1332            309102 ns/op          492594 B/op          9 allocs/op
+BenchmarkFFTOutputs/odd/inverse/execute                     1357            310931 ns/op          492136 B/op          9 allocs/op
+PASS

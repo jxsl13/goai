@@ -21,6 +21,10 @@ type outputFFTCase struct {
 
 var outputFFTCases = []outputFFTCase{
 	{"patch", 64, 28, 28, tensor.F32},
+	{"tiles", 16, 56, 56, tensor.F32},
+	{"crop", 4, 112, 112, tensor.F32},
+	{"image", 1, 224, 224, tensor.F32},
+	{"large", 1, 448, 448, tensor.F32},
 	{"photo", 1, 480, 640, tensor.F32},
 	{"video", 1, 720, 1280, tensor.F32},
 	{"fullhd", 1, 1080, 1920, tensor.F32},

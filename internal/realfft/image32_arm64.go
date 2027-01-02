@@ -28,14 +28,14 @@ const imageAxisLimit = 2048
 var imagePlans32 [imageAxisLimit + 1]atomic.Pointer[imageAxis32]
 
 func axis32(n int) *imageAxis32 {
-	if n < 64 || n > imageAxisLimit || n%8 != 0 {
+	if n < 16 || n > imageAxisLimit || n%4 != 0 {
 		return nil
 	}
 	if p := imagePlans32[n].Load(); p != nil {
 		return p
 	}
 	rest := n / 4
-	for _, r := range [...]int{2, 3, 5} {
+	for _, r := range [...]int{2, 3, 5, 7} {
 		for rest%r == 0 {
 			rest /= r
 		}
@@ -49,7 +49,7 @@ func axis32(n int) *imageAxis32 {
 	}
 	p.rotations[n/2] = complex(0, -1)
 	width := 4
-	for _, r := range [...]int{4, 3, 5, 2} {
+	for _, r := range [...]int{4, 3, 5, 7, 2} {
 		for (n/width)%r == 0 {
 			s := imageStage32{radix: r, width: width, roots: make([]float32, 2*width*(r-1))}
 			for j := 1; j < r; j++ {
@@ -70,6 +70,11 @@ func axis32(n int) *imageAxis32 {
 	imagePlans32[n].CompareAndSwap(nil, p)
 	return imagePlans32[n].Load()
 }
+
+var imageSevenFactors = [6]float32{sevenC1, sevenC2, sevenC3, sevenS1, sevenS2, sevenS3}
+
+//go:noescape
+func imageSeven32(dst, src, roots *float32, factors *[6]float32, width, stride int)
 
 var imageFactors32 = [4]float32{speechC1, speechC2, speechS1, speechS2}
 
@@ -111,6 +116,10 @@ func (p *imageAxis32) finish(src, dst []float32) ([]float32, []float32) {
 			imageThree32(&dst[0], &src[0], &s.roots[0], p.n/3, s.width, .8660254037844386)
 		case 4:
 			imageFour32(&dst[0], &src[0], &s.roots[0], p.n/4, s.width)
+		case 7:
+			for i := 0; i < p.n/7; i += s.width {
+				imageSeven32(&dst[14*i], &src[2*i], &s.roots[0], &imageSevenFactors, s.width, p.n/7)
+			}
 		case 5:
 			for i := 0; i < p.n/5; i += s.width {
 				imageFive32(&dst[10*i], &src[2*i], &s.roots[0], &imageFactors32, s.width, p.n/5)
@@ -123,6 +132,12 @@ func (p *imageAxis32) finish(src, dst []float32) ([]float32, []float32) {
 
 func (p *imageAxis32) row(input, a, b []float32) []float32 {
 	imageStart32(&a[0], &a[8], &input[0], 2*p.n, 16, 64, p.n/8, 0)
+	if p.n%8 != 0 {
+		// The last pair overlaps one butterfly so both loads stay
+		// inside each quarter, even for an odd quarter length.
+		k := p.n/4 - 2
+		imageStart32(&a[8*k], &a[8*k+8], &input[2*k], 2*p.n, 16, 64, 1, 0)
+	}
 	result, _ := p.finish(a, b)
 	return result
 }
@@ -153,8 +168,8 @@ func imageBuffer32(n int) *[]float32 {
 
 func image32(g Geometry, input, output []float32, par bool) bool {
 	h, w := g.Height, g.Width
-	if w%16 != 0 || w < 128 || h < 64 || w*h < 32768 {
-		return false
+	if w%16 != 0 || h%8 != 0 || w < 128 || h < 64 || w*h < 32768 {
+		return patch32(g, input, output, par)
 	}
 	rows, cols := axis32(w/2), axis32(h)
 	if rows == nil || cols == nil {
