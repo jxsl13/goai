@@ -701,3 +701,38 @@ func TestBatchedQwen35MetalColdPrompt(t *testing.T) {
 		}
 	}
 }
+
+// Compare an exact hit and a subsequent stateful decode with a cold
+// restart on the same trained model, without loading a second copy.
+func TestQwen35MetalRepeatedScores(t *testing.T) {
+	raw, tokens := openQwen35MetalBenchmark(t)
+	const rows = 1025
+	d, err := NewQuantQwen35MetalFromGGUF(raw, rows+1, WithQwen35PrefixCache(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	same := func(x, y float32) bool { return math.Float32bits(x) == math.Float32bits(y) }
+	prompt := tokens[:rows]
+	want, err := d.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.StepNLast(prompt, 0)
+	if err != nil || !slices.EqualFunc(got, want, same) {
+		t.Fatalf("repeat differs: %v", err)
+	}
+	next, err := d.Step(tokens[rows], rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.qwen35.prefix.clear()
+	got, err = d.StepNLast(prompt, 0)
+	if err != nil || !slices.EqualFunc(got, want, same) {
+		t.Fatalf("cold restart differs: %v", err)
+	}
+	cold, err := d.Step(tokens[rows], rows)
+	if err != nil || !slices.EqualFunc(next, cold, same) {
+		t.Fatalf("continuation differs: %v", err)
+	}
+}

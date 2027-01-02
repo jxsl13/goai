@@ -96,6 +96,9 @@ func (d *Decoder) RestoreQwen35(c *Qwen35Checkpoint) error {
 		return fmt.Errorf("nlp/gpu: Qwen3.5 checkpoint is no longer live")
 	}
 	d.dropPending()
+	if p := d.qwen35.prefix; p != nil {
+		p.liveScores = nil
+	}
 	// A failed copy can leave the decoder state partly restored.
 	d.qwen35.nextPos = -1
 	var hidden buffer
@@ -197,6 +200,9 @@ func (d *Decoder) recordQwen35StateCopy(r recorder, data buffer, offset, slot, h
 }
 
 type qwen35PrefixCache struct {
+	// liveScores identifies a scored checkpoint whose state and vocabulary
+	// row are both still installed. A position alone cannot identify logits.
+	liveScores   *Qwen35Checkpoint
 	capacity     int
 	extended     bool // previous prefill extended the previous prompt
 	previousFork int  // shared boundary observed on the previous prefill
@@ -221,6 +227,7 @@ func (s *qwen35Decoder) canReusePrefixOnRestart() bool {
 }
 
 func (p *qwen35PrefixCache) clear() {
+	p.liveScores = nil
 	for _, c := range p.entries {
 		c.Release()
 	}
@@ -269,6 +276,8 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35Metal
 	}
 	s := d.qwen35
 	p := s.prefix
+	live := p.liveScores
+	p.liveScores = nil
 	defer func() {
 		if err != nil {
 			p.clear()
@@ -303,7 +312,11 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32, mtp *qwen35Metal
 		keep = hit.position
 	}
 	if hit != nil {
-		if err := d.RestoreQwen35(hit); err != nil {
+		if hit == live && hit.position == len(prompt) && s.nextPos == hit.position {
+			// match already checked tokens, physical chunk boundaries and
+			// scoring mode. Keep the resident state and read the row below.
+			d.dropPending()
+		} else if err := d.RestoreQwen35(hit); err != nil {
 			return 0, err
 		}
 		reused = hit.position
