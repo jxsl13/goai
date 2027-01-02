@@ -33,14 +33,23 @@ def fixture(directory, case):
 
 
 def main():
-    cpu, blas, directory = sys.argv[1:]
+    if sys.argv[1] == "--vector":
+        directory, cpu, blas, new_cpu, new_blas, *pilots = sys.argv[2:]
+        arms = [("cpu", "Before", cpu), ("blas", "Before", blas)]
+        if pilots:
+            pilot_cpu, pilot_blas = pilots
+            arms += [("cpu", "Pilot", pilot_cpu), ("blas", "Pilot", pilot_blas)]
+        arms += [("cpu", "After", new_cpu), ("blas", "After", new_blas)]
+        steps = 128
+    else:
+        cpu, blas, directory = sys.argv[1:]
+        arms = [(name, method, path) for name, path in (("cpu", cpu), ("blas", blas))
+                for method in ("Fresh", "Prepare", "Reuse")]
+        steps = 48
+    arms.append(("torch", "Reuse", None))
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "ns_per_op",
                   "bytes_per_op", "allocs_per_op"))
-    arms = [(name, method, path) for name, path in (("cpu", cpu), ("blas", blas))
-            for method in ("Fresh", "Prepare", "Reuse")]
-    arms.append(("torch", "Reuse", None))
-    steps = 48
     for threads in (1, 8):
         torch.set_num_threads(threads)
         cases = []
@@ -55,6 +64,8 @@ def main():
                         assert fn().isfinite().all()
                         out.writerow((threads, trial, label, case, ns, "", ""))
                     continue
+                if method in ("Before", "Pilot", "After"):
+                    method = "Reuse"
                 lines = subprocess.check_output(
                     [path, "-test.run=^$", f"-test.bench=^BenchmarkPreparedAdapter$/^{name}$/^{method}$",
                      f"-test.benchtime={steps}x", "-test.benchmem"], cwd="nn",

@@ -126,8 +126,8 @@ func (w *LoRAWorkspace) forwardAdapter(x, xt, base *tensor.Tensor) (*tensor.Tens
 	w.alpha = backend.AXPYAttrs{Alpha: l.Alpha / float64(l.R)}.WithDefaults().Alpha
 	y, delta := w.y.Storage().F32(), w.delta.Storage().F32()
 	frozen := base.Storage().F32()
-	for i, v := range delta {
-		y[i] = float32(w.alpha*float64(v) + float64(frozen[i]))
+	for i := adapterAddPrefix(y, frozen, delta, w.alpha); i < len(delta); i++ {
+		y[i] = float32(w.alpha*float64(delta[i]) + float64(frozen[i]))
 	}
 	w.x, w.xt = x, xt
 	return w.y, nil
@@ -158,7 +158,7 @@ func (w *LoRAWorkspace) Backward(dy *tensor.Tensor, needInput bool) (da, db, dx 
 		}
 	} else {
 		src := dy.Contiguous().Storage().F32()
-		for i := range scaled {
+		for i := adapterScalePrefix(scaled, src, alpha); i < len(scaled); i++ {
 			scaled[i] = src[i] * alpha
 		}
 	}
