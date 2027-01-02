@@ -21,6 +21,7 @@ func rankTwoPrefix(row, u, e []float64, a, b float64) int {
 //go:noescape
 func rankTwo8(row, u, e *float64, n int, a, b float64)
 
+const basisWidth = 16
 const useEigenPanels = true
 
 // Replay four coordinate vectors in parallel. Unused lanes stay
@@ -55,3 +56,6 @@ func rankTwo4(rows, u, e *float64, stride, row, width int)
 
 //go:noescape
 func basis4(panel, v *float64, n int, scale *float64)
+
+//go:noescape
+func projectNext16(panel, v, scale, dots *float64, n int)
