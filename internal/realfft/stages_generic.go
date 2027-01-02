@@ -14,3 +14,7 @@ func splitPairs(_ []complex128, _ int, _, _ []complex128, _ float64) int { retur
 func (s *fftStage) seven(dst, src []complex128) { s.scalarSeven(dst, src) }
 
 func conjugatePrefix(src, kernel []complex128) int { return 0 }
+
+func startThreeColumns[T float32 | float64](_ *[4][]complex128, _ []complex128, _ []T, _, _, _ int, _ bool) bool {
+	return false
+}

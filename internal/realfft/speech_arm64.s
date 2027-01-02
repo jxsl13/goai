@@ -2,12 +2,14 @@
 
 #include "textflag.h"
 
-// Two independent radix-five butterflies. Each source row starts
+// All groups of an image radix-five pass. Each source row starts
 // stride complex values after the last. Output rows are width apart.
 TEXT ·fivePairs(SB), NOSPLIT, $0-48
 #define LOADPAIR VLD2
 #define STOREPAIR VST2
+#define IMAGEPASS
 #include "five_pairs.h"
+#undef IMAGEPASS
 #undef STOREPAIR
 #undef LOADPAIR
 

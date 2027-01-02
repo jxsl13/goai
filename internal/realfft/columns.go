@@ -43,7 +43,8 @@ func columns4[T float32 | float64](g Geometry, p *cpuAxis, temp []complex128, da
 				continue
 			}
 			stages := p.stages
-			if stages[0].radix == 4 && startColumns(&block, temp, data, off, half, h, g.Inverse) {
+			if stages[0].radix == 4 && startColumns(&block, temp, data, off, half, h, g.Inverse) ||
+				stages[0].radix == 3 && startThreeColumns(&block, temp, data, off, half, h, g.Inverse) {
 				stages = stages[1:]
 			} else if g.Inverse {
 				for y := range h {
@@ -64,6 +65,9 @@ func columns4[T float32 | float64](g Geometry, p *cpuAxis, temp []complex128, da
 			}
 			a, b, c, d = block[0], block[1], block[2], block[3]
 			if g.Inverse {
+				if scatterInverse(temp[off:], &block, half, h) {
+					continue
+				}
 				for y := range h {
 					*(*[4]complex128)(temp[off+y*half:]) = [4]complex128{a[y], b[y], c[y], d[y]}
 				}

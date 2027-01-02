@@ -29,3 +29,5 @@ func storeColumns[T float32 | float64](_ []T, _ *[4][]complex128, _, _ int, _ fl
 }
 
 func storeRow[T float32 | float64](_ []T, _ []complex128, _ float64) bool { return false }
+
+func scatterInverse(_ []complex128, _ *[4][]complex128, _, _ int) bool { return false }

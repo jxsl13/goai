@@ -30,6 +30,9 @@ var outputFFTCases = []outputFFTCase{
 	{"fullhd", 1, 1080, 1920, tensor.F32},
 	{"square", 1, 512, 512, tensor.F32},
 	{"odd", 2, 135, 225, tensor.F64},
+	{"thirds", 1, 243, 243, tensor.F64},
+	{"fifths", 4, 125, 125, tensor.F64},
+	{"mixed", 2, 150, 250, tensor.F64},
 	{"prime", 1, 127, 257, tensor.F64},
 	{"power", 1, 256, 256, tensor.F64},
 }

@@ -67,7 +67,13 @@ func storeColumns[T float32 | float64](dst []T, src *[4][]complex128, stride, he
 		storeColumns32(&values[0], src, stride, height, scale)
 		return true
 	}
-	return false
+	scatterColumns(nil, &any(dst).([]float64)[0], src, stride, height, scale)
+	return true
+}
+
+func scatterInverse(dst []complex128, src *[4][]complex128, stride, height int) bool {
+	scatterColumns(&dst[0], nil, src, stride, height, 1)
+	return true
 }
 
 func storeRow[T float32 | float64](dst []T, src []complex128, scale float64) bool {
