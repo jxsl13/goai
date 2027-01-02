@@ -331,6 +331,7 @@ func knnParallelChunks(n int, body func(lo, hi int)) {
 // — the heap is truncated to zero length, the weights are written for all len(nb) entries, and
 // the scores are explicitly cleared.
 type knnScratch struct {
+	correction []float64
 	marks      []uint32
 	generation uint32
 	query      csrRow
