@@ -280,6 +280,12 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 			return err
 		}
 	}
+	return m.fitEM(x, labels, false)
+}
+
+// fitEM shares the dense kernels with fully populated CSR input.
+func (m *GaussianMixture) fitEM(x [][]float64, labels []int, strictDiag bool) error {
+	n, d, k := len(x), m.nFeat, m.cfg.k
 	m.initParameters(k, d)
 	var centered [][]float64
 	if m.cfg.covariance == GMMDiag {
@@ -311,14 +317,29 @@ func (m *GaussianMixture) Fit(x [][]float64) error {
 			}
 		}
 	}
-	if err := m.mStepGroups(x, resp, centered, errs, initial); err != nil {
+	update := func(g *gmmGroups) error {
+		if err := m.mStepGroups(x, resp, centered, errs, g); err != nil {
+			return err
+		}
+		if strictDiag {
+			for c, row := range m.cov {
+				for j, v := range row {
+					if !(v < math.Inf(1)) || math.IsInf(m.invCov[c][j], 1) {
+						return fmt.Errorf("classic: gmm invalid CSR variance or precision at feature %d", j)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := update(initial); err != nil {
 		return err
 	}
 
 	return m.runEM(resp, labels, func(logW []float64, out gmmOutputs) {
 		m.evaluate(x, logW, out)
 	}, func() error {
-		return m.mStepGroups(x, resp, centered, errs, groups.active(x, resp))
+		return update(groups.active(x, resp))
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"runtime"
 	"sort"
+	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
 )
@@ -25,15 +26,33 @@ func (m *GaussianMixture) FitCSR(x CSR) error {
 	if _, err := x.validate(); err != nil {
 		return err
 	}
+	next := GaussianMixture{cfg: m.cfg, nFeat: d}
 	var labels []int
+	// After validation each row has at most d entries. Equality proves
+	// every coordinate is present, including any explicitly stored zeros.
+	if len(x.Values)/n == d {
+		view := x.gmmView()
+		defer view.release()
+		if k > 1 {
+			var err error
+			_, labels, err = x.kmeansValidated(gmmKMeansPP(view.rows, k, m.cfg.seed), 100, view.rows)
+			if err != nil {
+				return err
+			}
+		}
+		if err := next.fitEM(view.rows, labels, true); err != nil {
+			return err
+		}
+		return m.commitCSR(&next)
+	}
 	if k > 1 {
 		var err error
-		_, labels, err = KMeansCSR(x, gmmSeedsCSR(x, k, m.cfg.seed), 100)
+		_, labels, err = x.kmeansValidated(gmmSeedsCSR(x, k, m.cfg.seed), 100, nil)
 		if err != nil {
 			return err
 		}
 	}
-	next := GaussianMixture{cfg: m.cfg, nFeat: d, cov: gmmRows(k, d), invCov: gmmRows(k, d)}
+	next.cov, next.invCov = gmmRows(k, d), gmmRows(k, d)
 	next.initParameters(k, d)
 	resp := gmmRows(n, k)
 	for i, r := range resp {
@@ -65,12 +84,16 @@ func (m *GaussianMixture) FitCSR(x CSR) error {
 	}, update); err != nil {
 		return err
 	}
+	return m.commitCSR(&next)
+}
+
+func (m *GaussianMixture) commitCSR(next *GaussianMixture) error {
 	for _, ll := range next.llHistory {
 		if math.IsNaN(ll) || math.IsInf(ll, 0) {
 			return fmt.Errorf("classic: gmm nonfinite CSR likelihood")
 		}
 	}
-	*m = next
+	*m = *next
 	return nil
 }
 
@@ -130,9 +153,6 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 	clear(v)
 	clear(seen)
 	var sum float64
-	// Each validated row has at most len(mean) entries. Division avoids
-	// overflowing the product of sparse dimensions.
-	full := len(x.Values)/len(resp) == len(mean)
 	active := 0
 	for i, r := range resp {
 		w := r[c]
@@ -141,12 +161,6 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 		}
 		sum += w
 		q := x.row(i)
-		if full {
-			for j, value := range q.vals {
-				mean[j] += w * value
-			}
-			continue
-		}
 		active++
 		for a, j := range q.cols {
 			mean[j] += w * q.vals[a]
@@ -158,9 +172,6 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 	m.Weights[c] = sum / float64(len(resp))
 	for j := range mean {
 		mean[j] *= inv
-		if full {
-			continue
-		}
 		missing := sum - seen[j]
 		// Nearly universal features can hide a tiny missing responsibility
 		// in the subtraction. Recover it directly before scaling by mean².
@@ -186,13 +197,6 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 			continue
 		}
 		q := x.row(i)
-		if full {
-			for j, value := range q.vals {
-				diff := value - mean[j]
-				v[j] += w * diff * diff
-			}
-			continue
-		}
 		for a, j := range q.cols {
 			diff := q.vals[a] - mean[j]
 			v[j] += w * diff * diff
@@ -225,7 +229,14 @@ func (m *GaussianMixture) EvaluateCSRInto(scores, probabilities []float64, label
 		clear(labels)
 		return nil
 	}
-	m.evaluateCSR(x, make([]float64, k), gmmOutputs{scores: scores, probabilities: probabilities, labels: labels})
+	out := gmmOutputs{scores: scores, probabilities: probabilities, labels: labels}
+	if len(x.Values)/n == x.Cols {
+		view := x.gmmView()
+		defer view.release()
+		m.evaluate(view.rows, nil, out)
+	} else {
+		m.evaluateCSR(x, make([]float64, k), out)
+	}
 	return nil
 }
 
@@ -354,4 +365,34 @@ func (out gmmOutputs) finishSeparated(i int, lr []float64) bool {
 		dst[winner] = 1
 	}
 	return true
+}
+
+// Only row headers are pooled. Never retain caller-owned values.
+type gmmCSRView struct {
+	rows [][]float64
+}
+
+var gmmViewPool sync.Pool
+
+func (x CSR) gmmView() *gmmCSRView {
+	n, d := len(x.RowPtr)-1, x.Cols
+	v, _ := gmmViewPool.Get().(*gmmCSRView)
+	if v == nil {
+		v = new(gmmCSRView)
+	}
+	if cap(v.rows) < n {
+		v.rows = make([][]float64, n)
+	}
+	v.rows = v.rows[:n]
+	for i := range v.rows {
+		v.rows[i] = x.Values[i*d:][:d:d]
+	}
+	return v
+}
+
+func (v *gmmCSRView) release() {
+	if cap(v.rows) <= 1<<16 {
+		clear(v.rows)
+		gmmViewPool.Put(v)
+	}
 }
