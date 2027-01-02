@@ -100,6 +100,9 @@ func rmsNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	if len(in) != 2 {
 		return nil, fmt.Errorf("cpu: rmsnorm wants (x, gamma), got %d", len(in))
 	}
+	if err := checkRMSDtypes(in); err != nil {
+		return nil, err
+	}
 	xc, rows, d, err := normData(in[0], in[1])
 	if err != nil {
 		return nil, err
@@ -112,6 +115,9 @@ func rmsNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 func rmsNormIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs backend.Attrs) error {
 	if len(in) != 2 {
 		return fmt.Errorf("cpu: rmsnorm wants (x, gamma), got %d", len(in))
+	}
+	if err := checkRMSDtypes(in); err != nil {
+		return err
 	}
 	xc, rows, d, err := normData(in[0], in[1])
 	if err != nil {
@@ -131,6 +137,8 @@ func rmsNormIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs
 		// overlapping destination.
 		saved := tensor.NewOn(gc.Device(), gc.Dtype(), gc.Shape())
 		switch gc.Dtype() {
+		case tensor.F16, tensor.BF16:
+			copy(halfInput(saved), halfInput(gc))
 		case tensor.F32:
 			copy(saved.Storage().F32(), gc.Storage().F32()[:d])
 		case tensor.F64:
@@ -145,6 +153,9 @@ func rmsNormIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs
 func rmsNormTo(xc, gc, out *tensor.Tensor, rows, d int, eps float64) {
 	if xc.Dtype() == gc.Dtype() {
 		switch xc.Dtype() {
+		case tensor.F16, tensor.BF16:
+			rmsHalf(xc, gc, nil, out, nil, rows, d, eps)
+			return
 		case tensor.F32:
 			if normF32ForwardFast || normF32ExactNEON && d >= normExactMinWidth {
 				rmsNormFwdF32Fast(xc.Storage().F32(), gc.Storage().F32(), out.Storage().F32(), rows, d, eps)
@@ -364,6 +375,9 @@ func rmsNormBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs b
 	if !g.Shape().Equal(x.Shape()) {
 		return nil, fmt.Errorf("cpu: rmsnorm-backward g %v mismatch x %v", g.Shape(), x.Shape())
 	}
+	if err := checkRMSDtypes(in); err != nil {
+		return nil, err
+	}
 	xc, rows, d, err := normData(x, gamma)
 	if err != nil {
 		return nil, err
@@ -374,6 +388,9 @@ func rmsNormBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs b
 	dgamma := tensor.NewOn(ctx.Device(), gamma.Dtype(), gamma.Shape())
 	if xc.Dtype() == gc.Dtype() && xc.Dtype() == gg.Dtype() {
 		switch xc.Dtype() {
+		case tensor.F16, tensor.BF16:
+			rmsHalf(xc, gc, gg, dx, dgamma, rows, d, eps)
+			return []*tensor.Tensor{dx, dgamma}, nil
 		case tensor.F32:
 			rmsNormBwd(xc.Storage().F32(), gc.Storage().F32(), gg.Storage().F32(), dx.Storage().F32(), dgamma.Storage().F32(), rows, d, eps)
 			return []*tensor.Tensor{dx, dgamma}, nil

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Enabled FP16 and BF16 CPU RMSNorm training. At 512 × 4,096, FP16 forward and both gradients took 2.48 ms on eight M2 Pro workers versus 15.24 ms with explicit FP64 conversion. [RMSNorm measurements](docs/benchmarking.md#half-rmsnorm-training-on-apple-m2-pro-2027-01-02)
+
 - Overlapped eligible SwiGLU workspace gradients on M2. At 256 × 256 × 768, FP32 training with Accelerate fell from 1.051 to 0.863 ms over eight workers. [Paired gradient measurements](docs/benchmarking.md#paired-swiglu-gradients-on-apple-m2-pro-2027-01-02)
 
 - Removed full transpose copies from eligible M2 FP32 products in the pure Go SIMD build. The wide eight-worker SwiGLU workspace training fixture fell from 3.226 to 1.790 ms in the longer control. [SIMD projection measurements](docs/benchmarking.md#pure-go-simd-projection-training-on-apple-m2-pro-2027-01-02)

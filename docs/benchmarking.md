@@ -15,6 +15,48 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half RMSNorm training on Apple M2 Pro, 2027-01-02
+
+CPU RMSNorm now accepts matching FP16 or BF16 input, scale and
+upstream gradient. The forward kernel supports reusable destinations.
+The backward kernel computes the sum of squares and gradient dot
+product in one row pass. It reduces scale gradients in 128-column
+blocks, visiting rows in order. Both kernels widen rows exactly to
+FP32, accumulate in FP64 and round once per output through FP32.
+The reference backend casts entire inputs to FP64 for comparison.
+
+At `62dc4b0f0` there was no direct half kernel. The GoAI baseline
+explicitly casts the three inputs to FP64 and converts all three
+results back. Each measurement includes the forward pass, tape and
+both gradients. PyTorch 2.12.1 eager CPU uses functional RMSNorm and
+autograd with either the same FP64 casts or native half inputs.
+All arms use the same values and epsilon of 1e-5. Native PyTorch
+may differ in intermediate precision and reduction order.
+
+Median microseconds over eight alternating rounds of six warm passes
+with eight workers on Go 1.27.5 follow.
+
+| Dtype | Rows × width | GoAI casts | GoAI direct | PyTorch casts | PyTorch native |
+| --- | --- | ---: | ---: | ---: | ---: |
+| FP16 | 32 × 128 | 55.1 | 25.7 | 71.3 | 67.8 |
+| FP16 | 128 × 1024 | 1160.2 | 293.3 | 816.7 | 799.3 |
+| FP16 | 512 × 4096 | 15244.5 | 2483.7 | 4958.2 | 2484.7 |
+| BF16 | 32 × 128 | 40.4 | 24.7 | 72.0 | 67.3 |
+| BF16 | 128 × 1024 | 797.4 | 292.2 | 817.1 | 773.6 |
+| BF16 | 512 × 4096 | 8615.1 | 2448.7 | 5175.8 | 2531.7 |
+
+The largest training pass allocated about 8.5 MB instead of 75.6 MB.
+The largest FP16 native comparison was effectively tied. At one worker
+native PyTorch was faster on both larger shapes in both dtypes.
+Combining the two backward reductions yielded 1.14–1.24× over the
+pilot with separate loops across the twelve cases.
+
+Run `CGO_ENABLED=0 go test -c -o /tmp/rms ./nn` followed by
+`python internal/benchcompare/rms_half_compare.py /tmp/rms`.
+To include the optional pilot, pass a second binary built with the
+sum of squares in a separate loop before the backward dot product.
+See [all RMSNorm trials](../internal/benchcompare/leadership/evidence/m2-half-rms-20270102/timings.csv).
+
 ## Paired SwiGLU gradients on Apple M2 Pro, 2027-01-02
 
 The CPU workspace uses the tape's existing matrix gradient eligibility
