@@ -1,0 +1,78 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow-12                    414            519892 ns/op           49695 B/op         17 allocs/op
+BenchmarkCSRPCA/tall-12                       99           2140971 ns/op          585843 B/op         21 allocs/op
+BenchmarkCSRPCA/scattered-12                  21           9655762 ns/op         3109059 B/op         22 allocs/op
+BenchmarkCSRPCA/inactive-12                  254            845166 ns/op          255167 B/op         21 allocs/op
+BenchmarkCSRPCA/wide-12                      250            853003 ns/op          651414 B/op         26 allocs/op
+BenchmarkCSRPCA/offset-12                    234            922103 ns/op          209913 B/op         21 allocs/op
+BenchmarkCSRPCA/control-12                   132           1627189 ns/op         2948906 B/op         34 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow-12                    435            496354 ns/op           34378 B/op         17 allocs/op
+BenchmarkCSRPCA/tall-12                      100           1932359 ns/op          326243 B/op         20 allocs/op
+BenchmarkCSRPCA/scattered-12                  24           8846851 ns/op         2105931 B/op         21 allocs/op
+BenchmarkCSRPCA/inactive-12                  284            753675 ns/op          202556 B/op         21 allocs/op
+BenchmarkCSRPCA/wide-12                      283            756200 ns/op          540824 B/op         25 allocs/op
+BenchmarkCSRPCA/offset-12                    258            832844 ns/op          139022 B/op         21 allocs/op
+BenchmarkCSRPCA/control-12                   140           1535693 ns/op         3010743 B/op         34 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow-12                    433            495358 ns/op           34380 B/op         17 allocs/op
+BenchmarkCSRPCA/tall-12                      100           1934324 ns/op          338036 B/op         20 allocs/op
+BenchmarkCSRPCA/scattered-12                  22           8823972 ns/op         1372836 B/op         20 allocs/op
+BenchmarkCSRPCA/inactive-12                  286            750899 ns/op          204183 B/op         21 allocs/op
+BenchmarkCSRPCA/wide-12                      282            763190 ns/op          580159 B/op         26 allocs/op
+BenchmarkCSRPCA/offset-12                    259            831950 ns/op          128797 B/op         21 allocs/op
+BenchmarkCSRPCA/control-12                   140           1527365 ns/op         3007061 B/op         34 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow-12                    411            523697 ns/op           49703 B/op         17 allocs/op
+BenchmarkCSRPCA/tall-12                       99           2139088 ns/op          573929 B/op         21 allocs/op
+BenchmarkCSRPCA/scattered-12                  21           9612708 ns/op         2210007 B/op         21 allocs/op
+BenchmarkCSRPCA/inactive-12                  253            848570 ns/op          276016 B/op         21 allocs/op
+BenchmarkCSRPCA/wide-12                      253            853328 ns/op          649996 B/op         26 allocs/op
+BenchmarkCSRPCA/offset-12                    232            930499 ns/op          205726 B/op         21 allocs/op
+BenchmarkCSRPCA/control-12                   132           1634143 ns/op         2956441 B/op         34 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow-12                    397            527190 ns/op           49746 B/op         17 allocs/op
+BenchmarkCSRPCA/tall-12                       99           2137548 ns/op          573978 B/op         21 allocs/op
+BenchmarkCSRPCA/scattered-12                  21           9615875 ns/op         3333761 B/op         22 allocs/op
+BenchmarkCSRPCA/inactive-12                  254            846716 ns/op          265505 B/op         21 allocs/op
+BenchmarkCSRPCA/wide-12                      254            842847 ns/op          618419 B/op         26 allocs/op
+BenchmarkCSRPCA/offset-12                    232            923112 ns/op          212484 B/op         21 allocs/op
+BenchmarkCSRPCA/control-12                   133           1620853 ns/op         2975887 B/op         34 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRPCA/narrow-12                    435            494205 ns/op           34378 B/op         17 allocs/op
+BenchmarkCSRPCA/tall-12                      100           1935660 ns/op          302573 B/op         20 allocs/op
+BenchmarkCSRPCA/scattered-12                  24           8810231 ns/op         1122580 B/op         20 allocs/op
+BenchmarkCSRPCA/inactive-12                  285            752522 ns/op          202453 B/op         21 allocs/op
+BenchmarkCSRPCA/wide-12                      282            758742 ns/op          548526 B/op         25 allocs/op
+BenchmarkCSRPCA/offset-12                    258            836569 ns/op          141061 B/op         21 allocs/op
+BenchmarkCSRPCA/control-12                   140           1532002 ns/op         3056240 B/op         34 allocs/op
+PASS

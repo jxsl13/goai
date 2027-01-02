@@ -46,9 +46,8 @@ func pcaTall(x [][]float64, mean []float64, k int) ([]float64, [][]float64) {
 
 func pcaFromLower(cov [][]float64, n, k int) ([]float64, [][]float64) {
 	for i, row := range cov {
-		for j := 0; j <= i; j++ {
+		for j := range row[:i+1] {
 			row[j] /= float64(n - 1)
-			cov[j][i] = row[j]
 		}
 	}
 	return linalg.SymEigTop(cov, k)

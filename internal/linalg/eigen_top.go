@@ -50,6 +50,7 @@ func (s *topScratch) release() {
 }
 
 // SymEigTop returns the k largest eigenpairs, with 1 <= k <= len(a).
+// Only the lower triangle is read. Row i may end after entry i.
 // The QL iteration computes the same eigenvalues as SymEig. Recording its
 // rotations lets us reconstruct only the requested columns of Q instead
 // of rotating the complete matrix at every step.
