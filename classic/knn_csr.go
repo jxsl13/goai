@@ -10,10 +10,11 @@ type csrKNN struct {
 	x   CSR
 	cfg knnConfig
 	csrPostings
-	norms   []neighbour
-	longest int
-	direct  bool
-	binary  bool
+	norms           []neighbour
+	longest         int
+	direct          bool
+	binary          bool
+	rowNorm, posted []float64
 }
 
 func (s *knnScratch) release() {
@@ -35,6 +36,9 @@ func newCSRNeighbors(x CSR, cfg knnConfig) knnIndex {
 		p.binary = true
 		slices.SortFunc(p.norms, compareNeighbors)
 		return knnIndex{sparse: p, search: p.dense}
+	}
+	if p.useBounds() {
+		p.indexBounds()
 	}
 	// Heapify in linear time. A lower bound at any node covers its
 	// entire subtree when we later examine disjoint rows.
@@ -125,54 +129,62 @@ func (p *csrKNN) nearest(q csrRow, s *knnScratch) []neighbour {
 			best, pivot = score, j
 		}
 	}
-	budget := n
-	if pivot >= 0 {
-		ids := p.list(q.cols[pivot])
-		for _, i := range ids {
-			if s.marks[i] != tag {
-				s.marks[i] = tag
-				visit(i)
-			}
-		}
-		v := q.vals[pivot]
-		cost := math.Abs(v)
-		if !l1 {
-			cost = v * v
-		}
-		if cost > limit {
-			return h.ranked()
-		}
-		budget -= len(ids)
-	}
 	var norm float64
-	for j, col := range q.cols {
-		if j != pivot {
-			ids := p.list(col)
-			budget -= len(ids)
-			if budget < 0 {
-				for i := range n {
-					if s.marks[i] != tag {
-						visit(i)
-					}
-				}
-				return h.ranked()
-			}
+	filtered := false
+	if p.posted != nil && len(q.cols) <= 32 && pivot >= 0 {
+		norm, filtered = p.filterCandidates(q, s, pivot, l1, visit)
+	}
+	if !filtered {
+		budget := n
+		if pivot >= 0 {
+			ids := p.list(q.cols[pivot])
 			for _, i := range ids {
 				if s.marks[i] != tag {
 					s.marks[i] = tag
 					visit(i)
 				}
 			}
+			v := q.vals[pivot]
+			cost := math.Abs(v)
+			if !l1 {
+				cost = v * v
+			}
+			if cost > limit {
+				return h.ranked()
+			}
+			budget -= len(ids)
 		}
-		v := q.vals[j]
-		if l1 {
-			norm += math.Abs(v)
-		} else {
-			norm += v * v
+		for j, col := range q.cols {
+			if j != pivot {
+				ids := p.list(col)
+				budget -= len(ids)
+				if budget < 0 {
+					for i := range n {
+						if s.marks[i] != tag {
+							visit(i)
+						}
+					}
+					return h.ranked()
+				}
+				for _, i := range ids {
+					if s.marks[i] != tag {
+						s.marks[i] = tag
+						visit(i)
+					}
+				}
+			}
+			v := q.vals[j]
+			if l1 {
+				norm += math.Abs(v)
+			} else {
+				norm += v * v
+			}
+			if norm > limit {
+				return h.ranked()
+			}
 		}
-		if norm > limit {
-			return h.ranked()
-		}
+	} else if norm > limit {
+		return h.ranked()
 	}
 	// Remaining rows are disjoint. Their costs are sums of the two norms
 	// in a different order. Bound rounding for at most 65536 terms, then
