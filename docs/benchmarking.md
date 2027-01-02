@@ -15,6 +15,59 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half attention training on Apple M2 Pro, 2027-01-02
+
+CPU and reference `OpMHA` and `OpMHABackward` now accept matching
+FP16 or BF16 operands. The CPU forward widens one batch into pooled
+FP64 scratch and reuses the query buffer for output. Each backward
+worker packs one KV group and accumulates its gradients across query
+heads in order. Eligible M2 matrix tiles resume from the preceding
+head's FP64 accumulator. Other shapes use the existing streaming
+backward kernel. Tests check the tile results before narrowing, plus
+the final tape outputs against an independent FP64 reference.
+
+At `f280ea65e` half attention required explicit casts. The table gives
+median milliseconds for causal attention with eight query heads of
+width 64 and two KV heads, including forward and all three gradients.
+The cast arms convert Q, K, V and the upstream gradient, then convert
+all results back. PyTorch 2.12.1 eager CPU uses scaled dot-product
+attention with grouped queries enabled where needed. Native and FP32
+arithmetic can round differently from GoAI's ordered FP64 reductions.
+
+| Workers | Tokens | Dtype | GoAI FP64 casts | GoAI FP32 casts | Direct | Torch native | Torch FP64 casts | Torch FP32 casts |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 512 | FP16 | 61.180 | 47.797 | 16.944 | 233.455 | 24.385 | 8.528 |
+| 1 | 512 | BF16 | 60.122 | 47.777 | 17.040 | 207.391 | 24.485 | 8.624 |
+| 8 | 128 | FP16 | 2.846 | 0.870 | 1.163 | 5.873 | 1.224 | 0.687 |
+| 8 | 128 | BF16 | 2.546 | 0.780 | 1.074 | 4.954 | 1.278 | 0.686 |
+| 8 | 256 | FP16 | 8.608 | 2.255 | 2.523 | 24.144 | 2.735 | 1.269 |
+| 8 | 256 | BF16 | 8.172 | 2.190 | 2.647 | 20.388 | 2.803 | 1.253 |
+| 8 | 512 | FP16 | 31.390 | 7.506 | 8.103 | 89.502 | 10.064 | 3.892 |
+| 8 | 512 | BF16 | 30.561 | 7.436 | 8.344 | 76.594 | 10.127 | 3.899 |
+
+Across the [final sweep](../internal/benchcompare/leadership/evidence/m2-half-mha-20270102/final.csv),
+direct GoAI beat native PyTorch in all 20 cases, peaking at 13.78×.
+PyTorch with FP32 casts won 18 cases. GoAI's FP32 casts also won nine
+of ten eight-worker cases. Direct execution improved over GoAI FP64
+casts by up to 3.87×, with a 2% loss at 32 tokens on one BF16 worker.
+Reusing query storage removed one FP64 query-sized scratch region.
+Against the separate-output pilot, eight-worker timings varied from
+11% slower to 10% faster. At 512 tokens, FP16 allocations fell from
+14.18 MB to 11.88 MB, still above 10.82 MB with GoAI FP32 casts.
+Pooled scratch allocations depend on scheduling and garbage collection.
+
+The [initial sweep](../internal/benchcompare/leadership/evidence/m2-half-mha-20270102/timings.csv)
+compares streaming gradients (pilot) with ordered matrix tiles (direct).
+The [forward control](../internal/benchcompare/leadership/evidence/m2-half-mha-20270102/control.csv)
+then lowers the half forward tile threshold from 256 to 128 tokens.
+This improved the 128-token cases by 1.13–1.54×.
+
+Reproduce on Go 1.27.5 with `CGO_ENABLED=0 go test -c -o /tmp/mha ./nn`
+and `python internal/benchcompare/mha_half_compare.py /tmp/mha`.
+The harness reverses implementation order each of eight rounds with
+four warm passes per sample. For the optional second binary, give
+`halfMHA.forward` a separate FP64 output slice of length `nq`.
+
 ## Half RoPE training on Apple M2 Pro, 2027-01-02
 
 GoAI now runs split-half rotary position embeddings and their input

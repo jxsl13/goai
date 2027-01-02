@@ -10,7 +10,7 @@ import (
 
 // §T599/§V9: the typed MHA forward/backward match ref within ulps across the
 // full attribute surface (causal, GQA/MQA, ALiBi, sliding window, KV-cache
-// offset) on serial and parallel shapes, both dtypes.
+// offset) on serial and parallel shapes, all four dtypes.
 func TestMHAKernelsMatchRefWithinUlps(t *testing.T) {
 	cpuB := cpuBackend(t)
 	refB, _ := backend.Get(backend.Ref)
@@ -31,7 +31,7 @@ func TestMHAKernelsMatchRefWithinUlps(t *testing.T) {
 		{"batched", 48, 48, 32, backend.AttnAttrs{Heads: 4, Batch: 3, Causal: true}},
 		{"kv-decode", 1, 24, 32, backend.AttnAttrs{Heads: 4, Causal: true}}, // forward only
 	}
-	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
 		for _, tc := range cases {
 			kvHeads := tc.attrs.KVHeads
 			if kvHeads == 0 {

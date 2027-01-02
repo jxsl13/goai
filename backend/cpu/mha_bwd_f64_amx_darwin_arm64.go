@@ -38,8 +38,12 @@ func mhaBackwardF64AMXCompute(q, k, v, g, dq, dk, dv []float64, geo mhaGeo) bool
 }
 
 func mhaAMXBackwardGeometry(geo mhaGeo) bool {
+	return mhaAMXBackwardMin(geo, 256)
+}
+
+func mhaAMXBackwardMin(geo mhaGeo, minimum int) bool {
 	seq, width := geo.sq, geo.dk
-	return seq >= 256 && seq <= 1024 && seq == geo.sk && seq%mhaAMXCols == 0 &&
+	return seq >= minimum && seq <= 1024 && seq == geo.sk && seq%mhaAMXCols == 0 &&
 		width >= mhaAMXCols && width%mhaAMXCols == 0 && geo.rep == 1 &&
 		geo.slopes == nil && geo.window == 0 && geo.scale > 0 && geo.scale <= 1
 }
@@ -61,10 +65,26 @@ func getMHAAMXBackwardScratch(size int) *[]float64 {
 	return work
 }
 
+func halfMHAHeadAMX(q, k, v, up, dq, dk, dv []float64, g mhaGeo, add bool) bool {
+	if !mhaAMXBackwardMin(g, 128) || !mhaBoundedF64Inputs(q, k, v, up) {
+		return false
+	}
+	size := mhaAMXBackwardSize(g.sq, g.dk) + g.sq*g.dk
+	work := getMHAAMXBackwardScratch(size)
+	defer mhaAMXBackwardScratch.Put(work)
+	mhaAMXBackwardHeadAccum(q, k, v, up, dq, dk, dv, alignF64GemmPanel(*work, size), g, 0, nil, add)
+	return true
+}
+
 // scoreRow, when supplied, fills a row with scaled scores and returns its
 // maximum. Each gradient is written after the last read of the input it
 // may replace: dQ for v, dK for k, and dV for q.
 func mhaAMXBackwardHead(q, k, v, g, dq, dk, dv, scratch []float64, geo mhaGeo, h int, scoreRow func([]float64, int) float64) {
+	mhaAMXBackwardHeadAccum(q, k, v, g, dq, dk, dv, scratch, geo, h, scoreRow, false)
+}
+
+// Shared KV gradients resume from the preceding query head's accumulator.
+func mhaAMXBackwardHeadAccum(q, k, v, g, dq, dk, dv, scratch []float64, geo mhaGeo, h int, scoreRow func([]float64, int) float64, add bool) {
 	seq, width := geo.sq, geo.dk
 	matrix, panel := seq*seq, seq*width
 	p, ds := scratch[:matrix], scratch[matrix:2*matrix]
@@ -83,8 +103,8 @@ func mhaAMXBackwardHead(q, k, v, g, dq, dk, dv, scratch []float64, geo mhaGeo, h
 	}
 	mhaAMXScoreAdjoint(q, g, p, ds, packedK, packedRight, packedLeft, geo, h, scoreRow)
 	mhaAMXQueryGrad(k, ds, dq, packedLeft, packedRight, geo)
-	mhaAMXKVGrad(q, ds, dk, packedLeft, packedRight, geo)
-	mhaAMXKVGrad(g, p, dv, packedLeft, packedRight, geo)
+	mhaAMXKVGrad(q, ds, dk, packedLeft, packedRight, geo, add)
+	mhaAMXKVGrad(g, p, dv, packedLeft, packedRight, geo, add)
 }
 
 // dS first holds the value adjoint dA. Each row is converted after its
@@ -159,7 +179,7 @@ func mhaAMXQueryGrad(k, ds, dq, left, right []float64, geo mhaGeo) {
 	}
 }
 
-func mhaAMXKVGrad(src, coeff, dst, left, right []float64, geo mhaGeo) {
+func mhaAMXKVGrad(src, coeff, dst, left, right []float64, geo mhaGeo, add bool) {
 	seq, width := geo.sq, geo.dk
 	for d := 0; d < width; d += mhaAMXCols {
 		packF64AMXPanel(right[d*seq:], src, d, mhaAMXCols, seq, geo.dm, true)
@@ -174,7 +194,11 @@ func mhaAMXKVGrad(src, coeff, dst, left, right []float64, geo mhaGeo) {
 		}
 		packF64AMXPanel(left, coeff[first*seq:], key, mhaAMXRows, seq-first, seq, true)
 		for d := 0; d < width; d += mhaAMXCols {
-			bf16amx.TileF64(&left[0], &right[d*seq+first*mhaAMXCols], &dst[key*geo.kvDM+d], seq-first, geo.kvDM)
+			if add {
+				bf16amx.TileF64Add(&left[0], &right[d*seq+first*mhaAMXCols], &dst[key*geo.kvDM+d], seq-first, geo.kvDM)
+			} else {
+				bf16amx.TileF64(&left[0], &right[d*seq+first*mhaAMXCols], &dst[key*geo.kvDM+d], seq-first, geo.kvDM)
+			}
 		}
 	}
 }

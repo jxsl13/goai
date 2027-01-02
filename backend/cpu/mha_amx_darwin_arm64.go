@@ -14,6 +14,10 @@ func init() {
 		mhaForwardF32AMX = mhaForwardF32AMXCompute
 		mhaForwardF64AMX = mhaForwardF64AMXCompute
 		mhaBackwardF64AMX = mhaBackwardF64AMXCompute
+		halfMHAHead = halfMHAHeadAMX
+		halfMHAForward = func(q, k, v, out []float64, g mhaGeo) bool {
+			return mhaForwardAMX(q, k, v, out, g, 128, 1, mhaBoundedF64Inputs, simd.ExpSumF64Exact)
+		}
 	}
 }
 
