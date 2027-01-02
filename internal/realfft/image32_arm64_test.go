@@ -33,10 +33,10 @@ func checkSingle(t *testing.T, got, want []float32) {
 
 func TestImage32Axes(t *testing.T) {
 	rng := rand.New(rand.NewPCG(719, 210))
-	for n := 64; n <= imageAxisLimit; n += 8 {
+	for n := 16; n <= imageAxisLimit; n += 4 {
 		p := axis32(n)
 		m := n
-		for _, r := range []int{2, 3, 5} {
+		for _, r := range []int{2, 3, 5, 7} {
 			for m%r == 0 {
 				m /= r
 			}
@@ -86,7 +86,22 @@ func TestImage32Range(t *testing.T) {
 }
 
 func TestImage32Layout(t *testing.T) {
-	for _, c := range []imageCase{{"tile", 3, 256, 128, tensor.F32}, {"mix", 2, 144, 480, tensor.F32}, {"wide", 1, 96, 384, tensor.F32}, {"five", 1, 200, 400, tensor.F32}, {"photo", 1, 480, 640, tensor.F32}, {"video", 1, 720, 1280, tensor.F32}} {
+	for _, c := range []imageCase{
+		{"patch", 13, 28, 28, tensor.F32},
+		{"tiles", 8, 56, 56, tensor.F32},
+		{"rect", 5, 32, 60, tensor.F32},
+		{"crop", 4, 112, 112, tensor.F32},
+		{"image", 1, 224, 224, tensor.F32},
+		{"large", 1, 448, 448, tensor.F32},
+		{"min", 16, 16, 16, tensor.F32},
+		{"oddQuarter", 7, 36, 20, tensor.F32},
+		{"tile", 3, 256, 128, tensor.F32},
+		{"mix", 2, 144, 480, tensor.F32},
+		{"wide", 1, 96, 384, tensor.F32},
+		{"five", 1, 200, 400, tensor.F32},
+		{"photo", 1, 480, 640, tensor.F32},
+		{"video", 1, 720, 1280, tensor.F32},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f, inv := c.inputs(t)
@@ -120,19 +135,29 @@ func TestImage32Layout(t *testing.T) {
 }
 
 func TestImage32Fallback(t *testing.T) {
-	f, inv := (imageCase{"edge", 2, 144, 480, tensor.F32}).inputs(t)
-	for _, g := range []Geometry{f, inv} {
-		src := g.Input.Storage().F32()
-		for _, i := range []int{0, len(src) / 2, len(src) - 1} {
-			for _, v := range []float32{math.SmallestNonzeroFloat32, 0x1p95} {
-				old := src[i]
-				src[i] = v
-				want := make([]float32, g.Output.Numel())
-				transform(g, src, want, false)
-				if !slices.Equal(Transform(tensor.CPU(), g, true).Storage().F32(), want) {
-					t.Fatalf("fallback missed at %d inverse %v", i, g.Inverse)
+	for _, tc := range []imageCase{
+		{"edge", 2, 144, 480, tensor.F32},
+		{"patchTail", 9, 28, 28, tensor.F32},
+		{"seven", 1, 224, 224, tensor.F32},
+	} {
+		f, inv := tc.inputs(t)
+		for _, g := range []Geometry{f, inv} {
+			src := g.Input.Storage().F32()
+			extended := append(slices.Clone(src), float32(math.NaN()))
+			if !image32(g, extended, make([]float32, g.Output.Numel()), true) {
+				t.Fatalf("%s read beyond the logical input", tc.name)
+			}
+			for _, i := range []int{0, len(src) / 2, len(src) - 1} {
+				for _, v := range []float32{math.SmallestNonzeroFloat32, 0x1p95} {
+					old := src[i]
+					src[i] = v
+					want := make([]float32, g.Output.Numel())
+					transform(g, src, want, false)
+					if !slices.Equal(Transform(tensor.CPU(), g, true).Storage().F32(), want) {
+						t.Fatalf("fallback missed at %d inverse %v", i, g.Inverse)
+					}
+					src[i] = old
 				}
-				src[i] = old
 			}
 		}
 	}
@@ -173,9 +198,44 @@ func TestImage32StructuredInputs(t *testing.T) {
 }
 
 func TestImage32Dispatch(t *testing.T) {
-	for _, n := range []int{32, 63, 73, 112, 224, 4096} {
+	for _, n := range []int{12, 18, 44, 63, 73, 104, 4096} {
 		if axis32(n) != nil {
 			t.Fatalf("unsupported axis %d accepted", n)
 		}
+	}
+}
+
+// A DC-only row next to a Nyquist-only row exercises separation of
+// both shared endpoints, including the overlapping two-bin tail.
+func TestImage32PatchEndpoints(t *testing.T) {
+	for _, w := range []int{16, 20, 28, 32, 56, 112} {
+		const h, batch = 16, 16
+		x := tensor.New(tensor.F32, tensor.Shape{batch, h, w})
+		in := x.Storage().F32()
+		for i := range in {
+			in[i] = 1
+			if i/w%2 != 0 && i%2 != 0 {
+				in[i] = -1
+			}
+		}
+		g, err := Validate([]*tensor.Tensor{x}, backend.FFT2Attrs{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spectrum := Transform(tensor.CPU(), g, true)
+		want := make([]float32, g.Output.Numel())
+		for i := range batch {
+			start := i * h * (w + 2)
+			mid := start + h/2*(w+2)
+			power := float32(w * h / 2)
+			want[start], want[start+w] = power, power
+			want[mid], want[mid+w] = power, -power
+		}
+		checkSingle(t, spectrum.Storage().F32(), want)
+		inv, err := Validate([]*tensor.Tensor{spectrum}, backend.FFT2Attrs{Width: w}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSingle(t, Transform(tensor.CPU(), inv, true).Storage().F32(), in)
 	}
 }
