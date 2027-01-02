@@ -80,3 +80,45 @@ func TestFloat64AMXAttentionBackwardMatchesNEON(t *testing.T) {
 		})
 	}
 }
+
+// Compare before half rounding so an incorrect intermediate store or a
+// reassociated shared gradient cannot hide behind the conversion.
+func TestHalfMHAHeadAccumulation(t *testing.T) {
+	if halfMHAHead == nil {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	const seq, width = 128, 64
+	rng := rand.New(rand.NewPCG(73, 119))
+	input := func() []float64 {
+		x := make([]float64, seq*width)
+		for i := range x {
+			x[i] = float64(rng.IntN(251)-125) / 128
+		}
+		return x
+	}
+	for _, causal := range []bool{false, true} {
+		geo := mhaGeo{sq: seq, sk: seq, dm: width, dk: width, kvDM: width, heads: 1, rep: 1, scale: 0.125, causal: causal}
+		k, v := input(), input()
+		scratch := mhaBwdScratch{a: make([]float64, seq), dA: make([]float64, seq), dqRow: make([]float64, width)}
+		var got, want [3][]float64
+		for i := range got {
+			got[i] = make([]float64, seq*width)
+			want[i] = make([]float64, seq*width)
+		}
+		for h := range 4 {
+			q, g := input(), input()
+			kernels := mhaSelectBackwardKernels(q, k, v, g, geo)
+			mhaBwdHead(q, k, v, g, want[0], want[1], want[2], &scratch, geo, 0, false, kernels)
+			if !halfMHAHead(q, k, v, g, got[0], got[1], got[2], geo, h != 0) {
+				t.Fatal("eligible head fell back")
+			}
+			for n := range got {
+				for i, x := range got[n] {
+					if math.Float64bits(x) != math.Float64bits(want[n][i]) {
+						t.Fatalf("causal=%v head=%d gradient %d[%d] got %g want %g", causal, h, n, i, x, want[n][i])
+					}
+				}
+			}
+		}
+	}
+}
