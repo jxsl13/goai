@@ -69,11 +69,12 @@ func decodeQ8Rows(x *tensor.Tensor, weight []byte, m, n, k, rb int) (*tensor.Ten
 	dst := result.Storage().F32()
 	qmatmulParallelChunks(n, m*k, func(lo, hi int) {
 		row := 0
-		for ; row+4 <= m; row += 4 {
+		for ; row+2 <= m; row += 4 {
+			count := min(4, m-row)
 			var sums [4]float32
 			for col := lo; col < hi; col++ {
-				dotQ8FourNeon(&src[row*k], &weight[col*rb], half.F16TableBase(), &qKByteToF32Indexes[0], k/blockElems, k*4, &sums[0])
-				for i, v := range sums {
+				dotQ8TileNeon(&src[row*k], &weight[col*rb], half.F16TableBase(), &qKByteToF32Indexes[0], k/blockElems, k*4, count, &sums[0])
+				for i, v := range sums[:count] {
 					dst[(row+i)*n+col] = v
 				}
 			}
@@ -88,5 +89,8 @@ func decodeQ8Rows(x *tensor.Tensor, weight []byte, m, n, k, rb int) (*tensor.Ten
 	return result, true
 }
 
+// dotQ8TileNeon reads count rows (2 to 4) and writes four sums.
+// The stride is in bytes. Ignore sums beyond count.
+//
 //go:noescape
-func dotQ8FourNeon(x *float32, raw *byte, scales *float32, indexes *byte, blocks, stride int, dst *float32)
+func dotQ8TileNeon(x *float32, raw *byte, scales *float32, indexes *byte, blocks, stride, count int, dst *float32)

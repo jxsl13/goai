@@ -32,7 +32,7 @@ func TestQMatMulDecodeRows(t *testing.T) {
 			for i := range src.Storage().F32() {
 				src.Storage().F32()[i] = rng.Float32()*2 - 1
 			}
-			for _, m := range []int{2, 3, 4, 5, 7, 8, 15, 32} {
+			for _, m := range []int{2, 3, 4, 5, 6, 7, 8, 14, 15, 31, 32} {
 				x, err := src.Slice(0, 1, m+1)
 				if err != nil {
 					t.Fatal(err)
@@ -99,7 +99,7 @@ func BenchmarkQMatMulDecodeRows(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		for _, m := range []int{2, 3, 4, 32} {
+		for _, m := range []int{2, 3, 4, 6, 7, 8, 15, 32} {
 			x := tensor.WrapFloat32(tensor.Shape{m, k}, benchF32(m*k))
 			for _, mode := range []string{"serial", "batch"} {
 				b.Run(fmt.Sprintf("%v/%d/%s", qt, m, mode), func(b *testing.B) {
@@ -150,5 +150,29 @@ func TestQMatMulDecodeRowsFallback(t *testing.T) {
 	x.Storage().F32()[3*k+1] = float32(math.NaN())
 	if y, ok := QMatMulDecodeRows(x, raw, Q4_K, 1, k); ok || y != nil {
 		t.Fatal("nonfinite dot must fall back")
+	}
+}
+
+func TestQ8DecodeRowsTailBounds(t *testing.T) {
+	const k, n = 96, 5
+	raw, err := Quantize(tensor.WrapFloat32(tensor.Shape{n, k}, benchF32(n*k)), Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rows := range []int{2, 3, 6, 7, 10, 11, 14, 15, 30, 31} {
+		storage := tensor.WrapFloat32(tensor.Shape{rows + 2, k}, benchF32((rows+2)*k))
+		input, err := storage.Slice(0, 1, 1+rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := storage.Storage().F32()
+		data[0], data[(rows+1)*k] = float32(math.NaN()), float32(math.Inf(1))
+		if _, ok := QMatMulDecodeRows(input, raw, Q8_0, n, k); !ok {
+			t.Fatalf("rows %d: rejected finite input view", rows)
+		}
+		data[(rows+1)*k-1] = float32(math.NaN())
+		if y, ok := QMatMulDecodeRows(input, raw, Q8_0, n, k); ok || y != nil {
+			t.Fatalf("rows %d: accepted nonfinite last row", rows)
+		}
 	}
 }

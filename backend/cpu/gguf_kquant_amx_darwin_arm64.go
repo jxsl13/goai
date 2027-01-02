@@ -15,6 +15,20 @@ func (*Backend) QMatMul(x *tensor.Tensor, weight []byte, code uint32, n, k int) 
 		return nil, backend.ErrQuantUnsupported
 	}
 	m := x.Shape()[0]
+	if qt == gguf.Q8_0 {
+		// Share each Q8_0 unpack across the remaining prompt rows below
+		// the AMX crossover. Single-token decode keeps its usual path.
+		if m < bf16amx.MinKQuantRows {
+			if y, ok := gguf.QMatMulDecodeRows(x, weight, qt, n, k); ok {
+				return y, nil
+			}
+			return nil, backend.ErrQuantUnsupported
+		}
+		if n%32 != 0 || !bf16amx.EligibleQuant(m, n, k) {
+			return nil, backend.ErrQuantUnsupported
+		}
+		return gguf.QMatMulF32(x, weight, qt, n, k)
+	}
 	if m == 1 {
 		if qt != gguf.Q5_0 || !bf16amx.EligibleQ50Direct(n, k) {
 			return nil, backend.ErrQuantUnsupported
@@ -23,11 +37,6 @@ func (*Backend) QMatMul(x *tensor.Tensor, weight []byte, code uint32, n, k int) 
 		return nil, backend.ErrQuantUnsupported
 	}
 	switch qt {
-	case gguf.Q8_0:
-		if m < bf16amx.MinKQuantRows || n%32 != 0 || !bf16amx.EligibleQuant(m, n, k) {
-			return nil, backend.ErrQuantUnsupported
-		}
-		return gguf.QMatMulF32(x, weight, qt, n, k)
 	case gguf.Q4_K, gguf.Q6_K, gguf.Q5_0:
 		return gguf.QMatMulF32(x, weight, qt, n, k)
 	default:

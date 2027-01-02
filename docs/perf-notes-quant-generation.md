@@ -432,3 +432,68 @@ incomplete column tile, truncated weights and nonfinite fallback.
 GOEXPERIMENT=simd go test ./format/gguf ./backend/cpu -run '^Test(KQuantAMXF32Prefill|Q8AMXPromptDispatch)$' -count=1
 GOEXPERIMENT=simd go test ./backend/cpu -run '^$' -bench '^BenchmarkQ8AMXPrompt$' -benchtime=100ms -count=3
 ```
+
+## Short Q8_0 prompts on ARM64
+
+The [AMX dispatch](#q8_0-prefill-with-fp32-amx-panels) starts
+at 16 inputs. Below that crossover the SIMD CPU backend on
+macOS can use the ARM64 decode-order kernel for two through
+fifteen rows. This changes accumulation order relative to the
+older general multi-row fallback. Single-token projections and
+the AMX route are unchanged.
+
+First route short prompts to the existing four-row kernel.
+Measure every length in the interval. Seven inputs took longer
+than eight because the three remaining rows unpacked each weight
+three times. In the revised kernel, two rows share one unpack.
+For three rows the last lane reads the third row again. Store
+only the three valid results. A single leftover row still uses
+the existing single-row kernel. This tail handling also applies
+to other users of `QMatMulDecodeRows` on ARM64.
+
+Use the [Qwen3 timing protocol](#qwen3-06b-cpu-timing) on M2 Pro,
+Go 1.27.5, SIMD and Qwen3 0.6B Q8_0. Run parent `366fc4bd1`,
+dispatch-only prototype, eight-thread llama.cpp with BLAS and
+revision, then reverse. Repeat twice, discarding runs overlapping
+active tests or builds. Sweep 1 through 17 and 32 inputs.
+Selected medians in milliseconds to one greedy token follow.
+
+| Inputs | Parent | Dispatch only | Revision | llama.cpp | Speedup over parent |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 15.43 | 15.28 | 15.14 | 7.24 | 1.02× |
+| 2 | 51.69 | 23.12 | 18.76 | 8.14 | 2.76× |
+| 3 | 66.39 | 28.57 | 21.83 | 9.30 | 3.04× |
+| 4 | 51.36 | 24.42 | 24.10 | 8.25 | 2.13× |
+| 5 | 59.44 | 29.65 | 29.47 | 9.21 | 2.02× |
+| 6 | 65.87 | 37.81 | 33.19 | 10.34 | 1.98× |
+| 7 | 64.84 | 46.52 | 39.72 | 12.12 | 1.63× |
+| 8 | 65.68 | 38.17 | 38.72 | 11.68 | 1.70× |
+| 11 | 75.74 | 58.10 | 52.07 | 13.90 | 1.45× |
+| 15 | 81.44 | 66.28 | 60.34 | 16.09 | 1.35× |
+| 16 | 53.88 | 53.03 | 52.84 | 15.27 | 1.02× |
+| 32 | 61.01 | 60.45 | 61.04 | 25.52 | 1.00× |
+
+The three-row tail improved 1.31× at three inputs and 1.17×
+at seven over routing alone. Seven inputs still took slightly
+longer than eight. llama.cpp led every measured length and
+selected a different token at 10 and 32 inputs.
+
+Hash the full sampler vectors for four greedy outputs after
+1, 2, 3, 4, 5, 7, 8, 12, 15, 16 and 17 prompt tokens. All 44
+vectors matched between the dispatch-only and final builds.
+The parent matched all 44 token selections, with some score
+changes. A second check used four known continuation tokens
+after each prompt length from 2 through 15 on multilingual,
+code and prose inputs. All 56 top choices matched the parent.
+Mean KL divergence was 1.52e-12 nats. These checks cover a
+small sample of possible continuations.
+
+Run the Q8_0 projection tests on nonzero-offset views, uneven
+output widths, truncated buffers, nonfinite tails and sentinels
+outside the input view. Repeat the trained CPU state comparisons
+on Pythia 70M, Mamba 370M and Qwen3.5 2B.
+
+```sh
+GOEXPERIMENT=simd go test -race -cpu=1,4 ./format/gguf ./backend/cpu -run 'TestQMatMulDecodeRows|TestQ8DecodeRowsTailBounds|TestQ8AMXPromptDispatch'
+CGO_ENABLED=0 go test ./format/gguf -run 'TestQMatMulDecodeRows|TestQ8DecodeRowsTailBounds'
+```
