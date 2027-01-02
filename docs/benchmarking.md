@@ -15,6 +15,80 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## SwiGLU training workspace on Apple M2 Pro, 2027-01-02
+
+Use `nn.NewSwiGLUWorkspace` for repeated CPU training of a fixed
+number of rows. Forward and Backward reuse the gate, up and hidden
+buffers once their last readers have finished. The result and three
+weight gradients remain valid until the next Forward. Backward accepts
+an explicit cotangent or seeds ones and optionally computes the input
+gradient. Keep the input and weights fixed between Forward and Backward.
+Use separate workspaces for concurrent passes and the tape for hooks,
+shared parameters or recording.
+
+With an explicit gradient and input gradients enabled, the workspace
+retains five hidden matrices, four input-sized matrices and the three
+weight gradients. In the largest FP32 fixture this is 13.75 MiB plus
+metadata and backend scratch. Using a nil cotangent also retains a
+matrix of ones. On eight workers this FP32 case went from 17.06 MB to
+2.94 KB allocated per pass after warmup. These figures measure heap
+traffic, not peak resident memory.
+
+All 24 workspace medians improved over GoAI's tape by 1.04–1.36×.
+GoAI beat the fastest tested PyTorch 2.12.1 CPU variant in three cases,
+peaking at 1.74× for 32 × 128 × 384 BF16 on eight workers. PyTorch won
+all single-worker cases. On the largest BF16 case with eight workers,
+GoAI took 3.417 ms with the workspace versus 3.887 ms with the tape,
+and PyTorch took 2.659 ms with FP32 conversion.
+
+Median milliseconds after warmup over eight alternating rounds of four
+calls. Shape gives tokens, model width and hidden width. Each call
+runs all three projections, SiLU, the gate product and backward for
+the input and all three matrices with a nonuniform cotangent. It
+excludes optimizer updates. The pilot uses allocating FP32 and FP64
+SiLU kernels with a copy to the workspace. The final implementation
+writes those results directly. PyTorch uses autograd with native
+products or conversion for each matrix product, rounding back to the
+original dtype. FP64 inputs are never downcast for the comparison.
+
+| Workers | Type | Shape | Tape | Pilot | Workspace | Torch FP64 | Torch FP32 | Torch native | Tape KB | Workspace KB |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | F16 | 32 × 128 × 384 | 0.4036 | 0.3078 | 0.3024 | 0.2964 | 0.2326 | 2.3688 | 533.31 | 2.44 |
+| 1 | F16 | 128 × 256 × 768 | 2.6274 | 2.3709 | 2.3699 | 1.8711 | 0.9514 | 45.0627 | 3023.71 | 2.44 |
+| 1 | F16 | 128 × 512 × 1536 | 8.8091 | 8.3899 | 8.3990 | 5.7368 | 2.8513 | 235.3884 | 8397.66 | 2.44 |
+| 1 | BF16 | 32 × 128 × 384 | 0.3375 | 0.2987 | 0.2997 | 0.3561 | 0.2569 | 2.2052 | 533.30 | 2.44 |
+| 1 | BF16 | 128 × 256 × 768 | 2.4797 | 2.3307 | 2.3357 | 2.2256 | 1.1220 | 41.5943 | 3023.71 | 2.44 |
+| 1 | BF16 | 128 × 512 × 1536 | 8.6259 | 8.3383 | 8.3195 | 6.8607 | 3.2946 | 220.3799 | 8397.63 | 2.44 |
+| 1 | F32 | 32 × 128 × 384 | 0.4156 | 0.3585 | 0.3531 | 0.2911 | 0.1283 | 0.1289 | 1057.79 | 2.56 |
+| 1 | F32 | 128 × 256 × 768 | 2.9488 | 2.7715 | 2.7160 | 1.8119 | 0.6731 | 0.6858 | 6038.87 | 2.94 |
+| 1 | F32 | 128 × 512 × 1536 | 10.1099 | 9.5559 | 9.3772 | 5.9273 | 1.8279 | 1.9193 | 16786.80 | 2.94 |
+| 1 | F64 | 32 × 128 × 384 | 0.8348 | 0.7643 | 0.7523 | 0.2587 | — | 0.2515 | 2270.17 | 166.38 |
+| 1 | F64 | 128 × 256 × 768 | 3.0421 | 2.7885 | 2.7039 | 1.8283 | — | 1.8086 | 12068.09 | 2.82 |
+| 1 | F64 | 128 × 512 × 1536 | 10.9102 | 9.8527 | 9.5999 | 5.8157 | — | 5.8049 | 33563.93 | 2.82 |
+| 8 | F16 | 32 × 128 × 384 | 0.3683 | 0.2708 | 0.2711 | 0.5410 | 0.4209 | 2.3662 | 578.69 | 55.69 |
+| 8 | F16 | 128 × 256 × 768 | 1.5583 | 1.3504 | 1.3547 | 2.0001 | 1.3040 | 42.3206 | 3353.14 | 2.44 |
+| 8 | F16 | 128 × 512 × 1536 | 4.3261 | 3.5157 | 3.4342 | 5.4912 | 2.6029 | 226.9607 | 8689.10 | 2.45 |
+| 8 | BF16 | 32 × 128 × 384 | 0.2953 | 0.2599 | 0.2609 | 0.5726 | 0.4531 | 2.1052 | 533.28 | 2.44 |
+| 8 | BF16 | 128 × 256 × 768 | 1.5837 | 1.3483 | 1.3304 | 2.1272 | 1.3357 | 37.5778 | 3328.51 | 2.45 |
+| 8 | BF16 | 128 × 512 × 1536 | 3.8872 | 3.5108 | 3.4167 | 5.6081 | 2.6593 | 206.1596 | 8508.85 | 2.44 |
+| 8 | F32 | 32 × 128 × 384 | 0.3794 | 0.3185 | 0.3065 | 0.5267 | 0.1307 | 0.1293 | 1084.41 | 30.93 |
+| 8 | F32 | 128 × 256 × 768 | 1.8541 | 1.6419 | 1.5048 | 2.0042 | 0.7422 | 0.7122 | 6253.52 | 2.94 |
+| 8 | F32 | 128 × 512 × 1536 | 5.1686 | 4.1675 | 3.8464 | 5.7045 | 1.5970 | 1.6009 | 17058.85 | 2.94 |
+| 8 | F64 | 32 × 128 × 384 | 0.7146 | 0.5599 | 0.5467 | 0.2641 | — | 0.2532 | 2365.85 | 175.89 |
+| 8 | F64 | 128 × 256 × 768 | 2.3794 | 1.9485 | 1.7725 | 1.4919 | — | 1.4761 | 12646.45 | 2.82 |
+| 8 | F64 | 128 × 512 × 1536 | 7.2386 | 5.8464 | 5.5975 | 4.9385 | — | 4.8597 | 33768.39 | 2.82 |
+
+Build with Go 1.27.5. The same binary measures both the tape and the
+workspace. To include the pilot, build a second binary with the CPU
+backend changes reverted to `ada125bf7` and pass its path last.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/swiglu_workspace_compare.py /tmp/after
+```
+
+[Workspace timings and allocations](../internal/benchcompare/leadership/evidence/m2-swiglu-workspace-20270102/timings.csv)
+
 ## Direct half panel conversion on Apple M2 Pro, 2027-01-02
 
 The M2 half matrix path now rounds each 16 × 32 FP64 result tile

@@ -13,7 +13,13 @@ import (
 )
 
 func BenchmarkHalfProjection(b *testing.B) {
-	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+	benchProjections(b, []tensor.Dtype{tensor.F16, tensor.BF16}, []string{"MatMul", "Forward", "Training"})
+}
+func BenchmarkSwiGLUWorkspace(b *testing.B) {
+	benchProjections(b, []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64}, []string{"Training", "Workspace"})
+}
+func benchProjections(b *testing.B, types []tensor.Dtype, kinds []string) {
+	for _, dt := range types {
 		for _, size := range [][3]int{{32, 128, 384}, {128, 256, 768}, {128, 512, 1536}} {
 			m, k, n := size[0], size[1], size[2]
 			fixture := func(rows, cols, offset int) *tensor.Tensor {
@@ -25,13 +31,29 @@ func BenchmarkHalfProjection(b *testing.B) {
 			}
 			x, g := fixture(m, k, 0), fixture(m, k, 41)
 			layer := &nn.SwiGLU{Wgate: fixture(k, n, 11), Wup: fixture(k, n, 37), Wdown: fixture(n, k, 79)}
-			for _, kind := range []string{"MatMul", "Forward", "Training"} {
+			for _, kind := range kinds {
 				b.Run(fmt.Sprintf("%s-%s-%dx%dx%d", kind, dt, m, k, n), func(b *testing.B) {
 					ctx := backend.NewContext()
 					inputs := []*tensor.Tensor{x, layer.Wgate}
 					requested := append(layer.Params(), x)
+					var ws *nn.SwiGLUWorkspace
+					if kind == "Workspace" {
+						cpu, _ := backend.Get(backend.CPU)
+						var err error
+						ws, err = nn.NewSwiGLUWorkspace(cpu, layer, m)
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
 					run := func() {
 						switch kind {
+						case "Workspace":
+							if _, err := ws.Forward(x); err != nil {
+								b.Fatal(err)
+							}
+							if _, _, _, _, err := ws.Backward(g, true); err != nil {
+								b.Fatal(err)
+							}
 						case "MatMul":
 							if _, err := backend.Execute(ctx, backend.OpMatMul, inputs, nil); err != nil {
 								b.Fatal(err)

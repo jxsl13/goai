@@ -616,11 +616,20 @@ func parallelSiLU(n int, body func(lo, hi int)) {
 }
 
 func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
-	xc := in[0].Contiguous()
+	if len(in) != 1 {
+		return nil, fmt.Errorf("cpu: SiLU expects one input")
+	}
 	out := tensor.NewOn(ctx.Device(), in[0].Dtype(), in[0].Shape())
-	switch in[0].Dtype() {
+	if err := siluTo(out, in[0]); err != nil {
+		return nil, err
+	}
+	return []*tensor.Tensor{out}, nil
+}
+
+func siluTo(out, x *tensor.Tensor) error {
+	switch x.Dtype() {
 	case tensor.F64:
-		d, o := xc.Storage().F64(), out.Storage().F64()
+		d, o := binaryF64(x), out.Storage().F64()[:x.Numel()]
 		if vsiluF64Fast {
 			// The default ARM64 path keeps the exact scalar formula.
 			// Experimental SIMD builds use their native activation kernels.
@@ -635,7 +644,7 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 			}
 		})
 	case tensor.F32:
-		d, o := xc.Storage().F32(), out.Storage().F32()
+		d, o := binaryF32(x), out.Storage().F32()[:x.Numel()]
 		if vexpF32Fast {
 			// SIMD perf build: f32-native vectorized SiLU on the vexp exp primitive
 			// (4-wide NEON on arm64 / 8-wide AVX2 on amd64; vexp.go / vexp_amd64.go,
@@ -656,9 +665,9 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 			}
 		})
 	default:
-		return nil, fmt.Errorf("cpu: silu unsupported dtype %v", in[0].Dtype())
+		return fmt.Errorf("cpu: silu unsupported dtype %v", x.Dtype())
 	}
-	return []*tensor.Tensor{out}, nil
+	return nil
 }
 
 // softplusKernelCPU is the F64 CPU softplus (Mamba/Jamba Δ). softplus was scalar
@@ -785,26 +794,29 @@ func softCapKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 func siluBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && in[0].Dtype() == tensor.F32 && in[1].Dtype() == tensor.F32 &&
 		in[1].Shape().Equal(in[0].Shape()) {
-		xc, gc := in[0].Contiguous(), in[1].Contiguous()
 		dx := tensor.NewOn(ctx.Device(), tensor.F32, in[0].Shape())
-		xs, gs, ds := xc.Storage().F32(), gc.Storage().F32(), dx.Storage().F32()
-		if vexpF32Fast {
-			parallelSiLU(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
-		} else {
-			parallelWork(len(ds), 8, func(lo, hi int) {
-				if wideActivation && hi-lo >= 32 {
-					lo += simd.ActivationPrefix(ds[lo:hi], xs[lo:hi], gs[lo:hi], true)
-				}
-				for i := lo; i < hi; i++ {
-					x := float64(xs[i])
-					sigmoid := stableSigmoid64(x)
-					ds[i] = float32(float64(gs[i]) * sigmoid * (1 + x*(1-sigmoid)))
-				}
-			})
-		}
+		siluGradToF32(dx, in[0], in[1])
 		return []*tensor.Tensor{dx}, nil
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpSiLUBackward, in, attrs)
+}
+
+func siluGradToF32(dx, x, g *tensor.Tensor) {
+	xs, gs, ds := binaryF32(x), binaryF32(g), dx.Storage().F32()[:x.Numel()]
+	if vexpF32Fast {
+		parallelSiLU(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+	} else {
+		parallelWork(len(ds), 8, func(lo, hi int) {
+			if wideActivation && hi-lo >= 32 {
+				lo += simd.ActivationPrefix(ds[lo:hi], xs[lo:hi], gs[lo:hi], true)
+			}
+			for i := lo; i < hi; i++ {
+				x := float64(xs[i])
+				sigmoid := stableSigmoid64(x)
+				ds[i] = float32(float64(gs[i]) * sigmoid * (1 + x*(1-sigmoid)))
+			}
+		})
+	}
 }
 
 // softplusBackwardKernelCPU computes g·σ(x) in parallel. The default

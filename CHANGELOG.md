@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added a reusable CPU SwiGLU training workspace and direct FP32 and FP64 SiLU outputs. Warm FP32 allocation for the 128 × 512 × 1,536 training pass fell from 17.06 MB to 2.94 KB on eight M2 Pro workers. [Workspace measurements](docs/benchmarking.md#swiglu-training-workspace-on-apple-m2-pro-2027-01-02)
+
 - Accelerated M2 half matrix output conversion and transposed panel packing. A 128-token BF16 SwiGLU forward and backward pass at width 512 and hidden width 1,536 fell from 4.343 to 4.084 ms on eight M2 Pro workers. [Half panel measurements](docs/benchmarking.md#direct-half-panel-conversion-on-apple-m2-pro-2027-01-02)
 
 - Enabled FP16 and BF16 CPU matrix products with ordered FP64 accumulation. A 128-token BF16 SwiGLU layer with width 512 and hidden width 1,536 took 4.35 ms for forward and all gradients on eight M2 Pro workers. [Half projection measurements](docs/benchmarking.md#half-projection-training-on-apple-m2-pro-2027-01-02)

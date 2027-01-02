@@ -67,6 +67,10 @@ func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKer
 	}
 	if dtype == tensor.F32 || dtype == tensor.F64 {
 		switch op {
+		case backend.OpSiLU:
+			return siluInto, true
+		case backend.OpSiLUBackward:
+			return siluGradInto, true
 		case backend.OpRFFT2:
 			return forwardFFTInto, true
 		case backend.OpIRFFT2:
