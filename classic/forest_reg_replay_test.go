@@ -67,7 +67,7 @@ func TestRegForestSparseReplay(t *testing.T) {
 			if got.cost != want.cost || got.threshold != want.threshold || got.cut != want.cut {
 				t.Fatalf("feature %d leaf %d: got %+v want %+v", f, minLeaf, got, want)
 			}
-			if r.masked != nil && !slices.Equal(r.masked, y) {
+			if r.replay.masked != nil && !slices.Equal(r.replay.masked, y) {
 				t.Fatal("target mask leaked to next column")
 			}
 		}
