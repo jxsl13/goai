@@ -150,18 +150,18 @@ func tridiagonalize(z []float64, n int, d, e []float64) []int {
 // the common prefix, leaving its diagonal corner to the scalar loop.
 func rankTwoTriangle(z []float64, n int, u, e []float64, start int) {
 	j := start
-	if useEigenPanels {
-		for ; j+4 <= len(u); j += 4 {
-			width := j &^ 3
-			if width > 0 {
-				rankTwo4(&z[j*n], &u[0], &e[0], n, j, width)
-			}
-			for r := j; r < j+4; r++ {
-				row := z[r*n:][:r+1]
-				a, b := u[r], e[r]
-				for k := width; k <= r; k++ {
-					row[k] -= float64(a*e[k]) + b*u[k]
-				}
+	for ; j+4 <= len(u); j += 4 {
+		width := j &^ 3
+		if width > 0 && useEigenPanels {
+			rankTwo4(&z[j*n], &u[0], &e[0], n, j, width)
+		} else if width > 0 {
+			rankTwoRows(z[j*n:], n, u, e, j, width)
+		}
+		for r := j; r < j+4; r++ {
+			row := z[r*n:][:r+1]
+			a, b := u[r], e[r]
+			for k := width; k <= r; k++ {
+				row[k] -= float64(a*e[k]) + b*u[k]
 			}
 		}
 	}
@@ -172,6 +172,19 @@ func rankTwoTriangle(z []float64, n int, u, e []float64, start int) {
 		for ; k < len(row); k++ {
 			row[k] -= float64(a*e[k]) + b*u[k]
 		}
+	}
+}
+
+func rankTwoRows(rows []float64, n int, u, e []float64, j, width int) {
+	r0, r1, r2, r3 := rows[:width], rows[n:][:width], rows[2*n:][:width], rows[3*n:][:width]
+	a, b, c, d := u[j], u[j+1], u[j+2], u[j+3]
+	f, g, h, l := e[j], e[j+1], e[j+2], e[j+3]
+	for i, x := range u[:width] {
+		y := e[i]
+		r0[i] -= float64(a*y) + f*x
+		r1[i] -= float64(b*y) + g*x
+		r2[i] -= float64(c*y) + h*x
+		r3[i] -= float64(d*y) + l*x
 	}
 }
 
