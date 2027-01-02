@@ -155,7 +155,7 @@ func (p *PCA) sparseFeatureGram(x CSR, active []int, common int, index []int) []
 	for i, j := range active {
 		index[j] = i
 	}
-	gram := nbMatrix(a, a)
+	gram := pcaLower(a)
 	dense := make([]float64, common)
 	sums := make([]float64, common)
 	if common == 0 && a == x.Cols {
@@ -237,7 +237,7 @@ func (p *PCA) sparseSampleGram(x CSR, k int, count []int) bool {
 			}
 		}
 	}
-	gram := nbMatrix(n, n)
+	gram := pcaLower(n)
 	shift := make([]float64, n)
 	dense := make([]float64, n)
 	var norm float64
@@ -321,4 +321,16 @@ func (p *PCA) sparseSampleGram(x CSR, k int, count []int) bool {
 	}
 	p.Components, p.ExplainedVariance = components, vals
 	return true
+}
+
+// Both Gram builders visit each pair in lower-triangle order.
+// SymEigTop accepts these short rows even for a full spectrum.
+func pcaLower(n int) [][]float64 {
+	rows := make([][]float64, n)
+	data := make([]float64, n*(n+1)/2)
+	for i := range rows {
+		rows[i] = data[: i+1 : i+1]
+		data = data[i+1:]
+	}
+	return rows
 }

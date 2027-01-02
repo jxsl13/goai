@@ -373,7 +373,15 @@ func tql2(z []float64, n int, d, e []float64, tape *rotationLog, scratch []float
 			for i := m - 1; i >= l; i-- { // chase the bulge, Givens rotations
 				f := s * e[i]
 				b := c * e[i]
-				r = math.Hypot(f, g)
+				// A direct norm saves a division on the dependency chain.
+				// Keep 62 exponent bits above the normal threshold so
+				// underflow in the smaller square is below one ulp.
+				square := f*f + g*g
+				if square >= 0x1p-960 && square < math.Inf(1) {
+					r = math.Sqrt(square)
+				} else {
+					r = math.Hypot(f, g)
+				}
 				e[i+1] = r
 				if r == 0.0 {
 					//perfscan:ignore PS3075 line beyond file; stale, tiny-matrix eigensolve not hot
