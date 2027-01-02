@@ -25,7 +25,8 @@
 //   - [A2C] — the unclipped advantage-actor-critic baseline (Mnih et al. 2016).
 //   - [QLearning] / [SARSA] — the classic tabular TD-control algorithms (Watkins
 //     1989; Rummery & Niranjan 1994): off-policy vs on-policy value iteration over
-//     a Q-table.
+//     a Q-table. [NewIndexedEnv] lets both agents use integer states directly
+//     without constructing or scanning one-hot vectors.
 //
 // This is the same policy-optimization machinery that underlies RLHF for language
 // models: PPO (proximal policy optimization) with GAE advantages is the standard RLHF optimizer, and the

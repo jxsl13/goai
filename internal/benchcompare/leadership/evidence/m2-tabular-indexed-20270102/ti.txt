@@ -1,0 +1,276 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/tiny/q-onehot             33426              4256 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-index              55615              2594 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-onehot         33523              4279 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index          51739              2827 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-onehot             18120              7919 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-index              44240              3237 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-onehot         18927              7614 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-index          38390              3274 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-onehot            7317             19135 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-index            33412              4298 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-onehot        7528             19285 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-index        38329              3777 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-onehot             1506             94345 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-index             41444              3670 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-onehot         1519             94035 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index         45385              3121 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-onehot               166            854143 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-index              25828              5774 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-onehot           170            841496 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-index          32695              4239 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-onehot           6456             20955 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-index           15412              9339 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-onehot       6715             21136 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-index       14799              9741 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-onehot              3079             39744 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-index              10152             14101 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-onehot          3361             37839 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-index          10491             13470 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-onehot            3568             39153 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-index             4549             30665 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-onehot        4141             33102 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index         5290             25772 ns/op               0 B/op          0 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/tiny/q-direct             55455              2602 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-onehot             30283              4397 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-index              56376              2504 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-direct         64362              2236 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-onehot         34722              4172 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index          52958              2714 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-direct             57368              2499 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-onehot             18800              7654 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-index              45904              3351 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-direct         56371              2533 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-onehot         19519              7368 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-index          47910              2996 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-direct           46844              3196 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-onehot            7513             19813 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-index            34748              4148 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-direct       47589              3076 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-onehot        7657             18405 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-index        38814              3707 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-direct            55203              2788 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-onehot             1548             90977 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-index             43040              3336 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-direct        57601              2491 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-onehot         1570             92392 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index         45853              3084 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-direct             40096              3463 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-onehot               160            873280 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-index              26055              5400 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-direct         45202              3085 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-onehot           186            770179 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-index          34974              3919 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-direct          20568              6962 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-onehot           6734             19955 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-index           15931              9041 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-direct      19712              7303 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-onehot       6930             19949 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-index       15219              9464 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-direct             12607             11386 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-onehot              3261             38573 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-index              10614             13498 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-direct         13452             10707 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-onehot          3610             36425 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-index          11605             12403 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-direct            5023             27907 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-onehot            3744             37522 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-index             4647             30444 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-direct        5692             23837 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-onehot        4219             32650 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index         5409             25293 ns/op               0 B/op          0 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/tiny/q-direct             55461              2585 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-onehot             35216              4089 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-index              57724              2554 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-direct         62751              2250 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-onehot         34638              4171 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index          51717              2772 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-direct             56986              2513 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-onehot             18823              7650 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-index              46600              3123 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-direct         58047              2483 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-onehot         19542              7367 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-index          46560              3024 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-direct           46807              3074 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-onehot            7593             18350 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-index            35328              4064 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-direct       47629              3022 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-onehot        7904             17793 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-index        38817              3706 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-direct            55398              2598 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-onehot             1530             92467 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-index             42715              3361 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-direct        57891              2481 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-onehot         1564             91035 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index         47912              2994 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-direct             44166              3152 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-onehot               182            784147 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-index              26791              5256 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-direct         45100              3093 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-onehot           186            771768 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-index          35097              3997 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-direct          20839              6979 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-onehot           6790             20204 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-index           15510              9213 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-direct      19692              7311 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-onehot       6930             19874 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-index       15045              9609 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-direct             12632             11356 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-onehot              3292             38206 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-index              10592             13524 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-direct         13294             10836 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-onehot          3589             36208 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-index          11620             12380 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-direct            5052             27722 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-onehot            3748             37456 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-index             4646             30202 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-direct        5664             24290 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-onehot        4128             33199 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index         5340             25927 ns/op               0 B/op          0 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/tiny/q-onehot             34342              4155 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-index              57404              2512 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-onehot         33886              4237 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index          51822              2782 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-onehot             18374              7849 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-index              45076              3218 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-onehot         19014              7562 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-index          46741              3096 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-onehot            7345             19160 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-index            33754              4259 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-onehot        7646             18340 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-index        38984              3705 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-onehot             1530             93143 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-index             40929              3467 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-onehot         1524             93659 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index         46916              3075 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-onehot               177            804020 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-index              26214              5418 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-onehot           180            797311 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-index          33450              4187 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-onehot           6511             20510 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-index           15726              9147 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-onehot       6747             20916 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-index       15194              9501 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-onehot              3250             38542 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-index              10579             13555 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-onehot          3556             37070 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-index          11662             12346 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-onehot            3777             37294 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-index             4744             29619 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-onehot        4282             32450 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index         5104             26554 ns/op               0 B/op          0 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/tiny/q-onehot             34716              4108 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-index              57334              2523 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-onehot         33115              4288 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index          52455              2772 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-onehot             18262              7922 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-index              44062              3237 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-onehot         18684              8416 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-index          46346              3114 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-onehot            7362             19436 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-index            33912              4241 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-onehot        7563             18833 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-index        28527              5943 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-onehot             1528             95907 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-index             41176              3482 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-onehot         1518             95649 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index         45142              3197 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-onehot               176            813968 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-index              26008              5580 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-onehot           178            793698 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-index          23604              5543 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-onehot           6375             27084 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-index           13099             10220 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-onehot       6834             20813 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-index       14797              9905 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-onehot              3096             42646 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-index              10357             13734 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-onehot          3535             38007 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-index          11574             12423 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-onehot            3661             38266 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-index             4623             30488 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-onehot        4126             35402 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index         3474             35900 ns/op               0 B/op          0 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/tiny/q-direct             41766              3023 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-onehot             28620              4461 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/q-index              56671              2549 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-direct         62811              2348 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-onehot         31185              4580 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/tiny/sarsa-index          53175              2693 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-direct             57447              2539 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-onehot             18576              7721 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/q-index              45438              3158 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-direct         56840              2521 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-onehot         19449              7375 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/grid/sarsa-index          48103              3047 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-direct           46410              3151 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-onehot            6872             18476 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/q-index            35107              4091 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-direct       47114              3087 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-onehot        7656             17980 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/medium/sarsa-index        39160              3714 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-direct            55438              2647 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-onehot             1567             91137 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/q-index             42478              3386 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-direct        56624              2578 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-onehot         1516            131878 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/large/sarsa-index         35719              3758 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-direct             41809              3289 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-onehot               174            834466 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/q-index              26026              5435 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-direct         42694              3203 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-onehot           163            862575 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/long/sarsa-index          33285              4193 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-direct          19795              7245 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-onehot           6195             19956 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/q-index           12512             11384 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-direct      18517              7681 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-onehot       6692             21002 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/actions/sarsa-index       14844              9674 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-direct             11881             11902 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-onehot              3104             51491 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/q-index               8044             16376 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-direct         12217             11651 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-onehot          3502             36804 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/wide/sarsa-index          11198             13106 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-direct            4932             28346 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-onehot            2992             40124 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/q-index             4450             31427 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-direct        5601             25251 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-onehot        4066             33846 ns/op               0 B/op          0 allocs/op
+BenchmarkTabularWorkload/bandit/sarsa-index         5288             25710 ns/op               0 B/op          0 allocs/op
+PASS

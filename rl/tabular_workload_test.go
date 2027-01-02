@@ -66,9 +66,9 @@ type tdAgent interface {
 	PolicyInto([]int)
 }
 
-func (tc tabularCase) agent(e *tabularCycle, sarsa bool, epsilon float64) tdAgent {
+func (tc tabularCase) agent(e rl.Env, sarsa bool, epsilon float64) tdAgent {
 	var opts []rl.TabularOption
-	if e.indexed {
+	if e.ObsDim() == 1 {
 		opts = []rl.TabularOption{rl.WithNumStates(tc.n), rl.WithStateIndexFunc(func(x []float64) (int, error) { return int(x[0]), nil })}
 	}
 	if sarsa {
@@ -109,6 +109,16 @@ func BenchmarkTabularWorkload(b *testing.B) {
 			}
 		})
 		for _, sarsa := range []bool{false, true} {
+			b.Run(tc.name+"/"+map[bool]string{false: "q-direct", true: "sarsa-direct"}[sarsa], func(b *testing.B) {
+				env := tc.direct()
+				a := tc.agent(env, sarsa, 0)
+				seedTabular(a.QTable())
+				for b.Loop() {
+					if _, err := a.Episode(env); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 			for _, indexed := range []bool{false, true} {
 				name := fmt.Sprintf("%s/%s-%s", tc.name, map[bool]string{false: "q", true: "sarsa"}[sarsa], map[bool]string{false: "onehot", true: "index"}[indexed])
 				b.Run(name, func(b *testing.B) {
@@ -148,6 +158,9 @@ func TestExportTabular(t *testing.T) {
 				a := tc.agent(e, sarsa, eps)
 				indexed := tc.env(true)
 				ref := tc.agent(indexed, sarsa, eps)
+				direct := tc.direct()
+				fast := tc.agent(direct, sarsa, eps)
+				seedTabular(fast.QTable())
 				seedTabular(a.QTable())
 				seedTabular(ref.QTable())
 				for _, v := range a.Policy() {
@@ -162,10 +175,16 @@ func TestExportTabular(t *testing.T) {
 					if err != nil || check != reward {
 						t.Fatalf("%s indexed reward mismatch: %v", name, err)
 					}
+					if v, err := fast.Episode(direct); err != nil || v != reward {
+						t.Fatalf("%s direct reward mismatch: %v", name, err)
+					}
 					write(reward)
 				}
 				if !slices.EqualFunc(a.QTable(), ref.QTable(), slices.Equal[[]float64]) || !slices.Equal(a.Policy(), ref.Policy()) {
 					t.Fatalf("%s indexed table or policy mismatch", name)
+				}
+				if !slices.EqualFunc(a.QTable(), fast.QTable(), slices.Equal[[]float64]) || !slices.Equal(a.Policy(), fast.Policy()) {
+					t.Fatalf("%s direct table or policy mismatch", name)
 				}
 				for _, row := range a.QTable() {
 					write(row)
@@ -179,4 +198,16 @@ func TestExportTabular(t *testing.T) {
 			}
 		}
 	}
+}
+
+func (tc tabularCase) direct() rl.Env {
+	var state, steps int
+	return rl.NewIndexedEnv(tc.n, tc.k, func() int {
+		state, steps = tc.n/3, 0
+		return state
+	}, func(a int) (int, float64, bool) {
+		state = (state*17 + 3*a + 5) % tc.n
+		steps++
+		return state, float64((state+a)%9-4) / 8, steps == 256
+	})
 }

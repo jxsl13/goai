@@ -240,8 +240,11 @@ func oneHotExact(obs []float64) int {
 // greedyAction returns argmax_a Q[s][a], breaking ties toward the lowest index for
 // determinism.
 func (a *tabularAgent) greedyAction(s int) int {
-	row := a.Q[s]
-	if a.numActions == 2 {
+	return greedyRow(a.Q[s][:a.numActions])
+}
+
+func greedyRow(row []float64) int {
+	if len(row) == 2 {
 		if row[1] > row[0] {
 			return 1
 		}
@@ -249,7 +252,7 @@ func (a *tabularAgent) greedyAction(s int) int {
 	}
 	best, bv := 0, row[0]
 	//perfscan:ignore PS3068 argmax over small numActions, low trip count
-	for act, v := range row[1:a.numActions] {
+	for act, v := range row[1:] {
 		if v > bv {
 			bv, best = v, act+1
 		}
@@ -443,6 +446,9 @@ func NewQLearning(env Env, alpha, gamma, epsilon float64, seed uint64, opts ...T
 // once at the end if decay is configured. An error from the state-index function
 // aborts the episode.
 func (q *QLearning) Episode(env Env) (float64, error) {
+	if e, ok := env.(*indexedEnv); ok && q.defaultIndex && q.numStates == e.states {
+		return q.indexedEpisode(e, false)
+	}
 	chain, s, err := q.start(env)
 	if err != nil {
 		return 0, err
@@ -517,6 +523,9 @@ func NewSARSA(env Env, alpha, gamma, epsilon float64, seed uint64, opts ...Tabul
 // bootstraps from the actual next ε-greedy action rather than the greedy max. It
 // decays ε once at the end if decay is configured.
 func (s *SARSA) Episode(env Env) (float64, error) {
+	if e, ok := env.(*indexedEnv); ok && s.defaultIndex && s.numStates == e.states {
+		return s.indexedEpisode(e, true)
+	}
 	chain, st, err := s.start(env)
 	if err != nil {
 		return 0, err

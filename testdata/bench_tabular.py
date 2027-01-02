@@ -107,7 +107,7 @@ def compare(args, directory):
     raw = subprocess.check_output(
         [args.binary, "-test.run=^$", "-test.bench=^BenchmarkTabularWorkload$/.*/^(policy|reuse|q-.*|sarsa-.*)$",
          f"-test.benchtime={EPISODES}x", f"-test.count={args.rounds+1}"], env=env, text=True)
-    pattern = r"^BenchmarkTabularWorkload/(\w+)/(policy|reuse|(?:q|sarsa)-(?:index|onehot))(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = r"^BenchmarkTabularWorkload/(\w+)/(policy|reuse|(?:q|sarsa)-(?:index|onehot|direct))(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     times = {}
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
@@ -147,8 +147,11 @@ def compare(args, directory):
                 cpp_ns = ""
                 if args.native and encoding == "index":
                     cpp_ns = measure_native(args, values, (rewards, q), method == "sarsa")
-                emit(f"{method}-{encoding}", measure_episode(
-                    values, (rewards, q, final), method == "sarsa", encoding == "index", args.rounds), cpp_ns=cpp_ns)
+                numpy_ns = measure_episode(values, (rewards, q, final), method == "sarsa",
+                                           encoding == "index", args.rounds)
+                emit(f"{method}-{encoding}", numpy_ns, cpp_ns=cpp_ns)
+                if encoding == "index" and (case, f"{method}-direct") in times:
+                    emit(f"{method}-direct", numpy_ns, cpp_ns=cpp_ns)
 
 
 if __name__ == "__main__":
