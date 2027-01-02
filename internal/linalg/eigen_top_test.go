@@ -56,3 +56,37 @@ func TestSymEigTop(t *testing.T) {
 		}
 	}
 }
+
+func TestSymEigTopReuse(t *testing.T) {
+	// Keep previous results live across solves of different sizes.
+	// A diagonal input also has a zero rotation budget.
+	var saved [][]float64
+	var want [][]float64
+	for _, n := range []int{129, 64, 97, 48, 129} {
+		a := make([][]float64, n)
+		for i := range a {
+			a[i] = make([]float64, n)
+			a[i][i] = float64(i + 1)
+			if n%2 == 1 && i > 0 {
+				a[i-1][i], a[i][i-1] = .25, .25
+			}
+		}
+		vals, q := SymEigTop(a, 7)
+		for c, v := range q {
+			for i, row := range a {
+				var sum float64
+				for j, u := range row {
+					sum += u * v[j]
+				}
+				if !(math.Abs(sum-vals[c]*v[i]) < 1e-10) {
+					t.Fatalf("n=%d col=%d row=%d residual", n, c, i)
+				}
+			}
+			saved = append(saved, v)
+			want = append(want, slices.Clone(v))
+		}
+	}
+	if !slices.EqualFunc(saved, want, slices.Equal[[]float64]) {
+		t.Fatal("later solve overwrote returned vectors")
+	}
+}

@@ -2,6 +2,7 @@ package linalg
 
 import (
 	"slices"
+	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
 )
@@ -17,6 +18,37 @@ type rotationLog struct {
 	full   bool
 }
 
+// A top-k solve returns separately allocated vectors. Its overwritten
+// input matrix and rotation log are private until all workers finish.
+// Retain at most 2 MiB of matrix and 4 MiB of rotations per entry.
+type topScratch struct {
+	matrix []float64
+	pairs  []rotation
+}
+
+var topPool sync.Pool
+
+func borrowTop(n int) *topScratch {
+	s, _ := topPool.Get().(*topScratch)
+	if s == nil {
+		s = new(topScratch)
+	}
+	if cap(s.matrix) < n*n {
+		s.matrix = make([]float64, n*n)
+	}
+	return s
+}
+
+func (s *topScratch) release() {
+	if cap(s.matrix) > 1<<18 {
+		s.matrix = nil
+	}
+	if cap(s.pairs) > 1<<18 {
+		s.pairs = nil
+	}
+	topPool.Put(s)
+}
+
 // SymEigTop returns the k largest eigenpairs, with 1 <= k <= len(a).
 // The QL iteration computes the same eigenvalues as SymEig. Recording its
 // rotations lets us reconstruct only the requested columns of Q instead
@@ -28,9 +60,15 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 		clear(q[k:])
 		return v[:k:k], q[:k:k]
 	}
-	z := make([]float64, n*n)
+	scratch := borrowTop(n)
+	defer scratch.release()
+	z := scratch.matrix[:n*n]
 	for i, row := range a {
-		copy(z[i*n:(i+1)*n], row)
+		// The upper triangle only holds scaled reflectors. Reduction
+		// writes every coefficient read during back-projection.
+		dst := z[i*n:][:i+1]
+		copied := copy(dst, row)
+		clear(dst[copied:])
 	}
 	d, e, h := make([]float64, n), make([]float64, n), make([]float64, n)
 	first := tridiagonalize(z, n, h, e)
@@ -38,7 +76,11 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 		d[i] = z[i*n+i]
 	}
 	// Bound storage even if the implicit shifts converge slowly.
-	tape := rotationLog{pairs: make([]rotation, 0, rotationBudget(e)), sweeps: make([]sweep, 0, 3*n)}
+	budget := rotationBudget(e)
+	if cap(scratch.pairs) < budget {
+		scratch.pairs = make([]rotation, budget)
+	}
+	tape := rotationLog{pairs: scratch.pairs[:0:budget], sweeps: make([]sweep, 0, 3*n)}
 	tql2(nil, n, d, e, &tape, nil)
 	if tape.full {
 		v, q := SymEig(a)
@@ -63,7 +105,7 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 	}
 	data := make([]float64, n*k)
 	width := 1
-	if useEigenPanels && k >= 4 && len(tape.pairs) >= n*4 {
+	if k >= 4 && len(tape.pairs) >= n*4 {
 		width = 4
 	}
 	// Dense reflectors can act directly on four interleaved vectors.
@@ -82,7 +124,11 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 				if densePanel {
 					for i := 1; i < n; i++ {
 						if h[i] != 0 {
-							basis4(&panel[0], &z[i*n], i, &scaledReflector(z, n, i)[0])
+							if useEigenPanels {
+								basis4(&panel[0], &z[i*n], i, &scaledReflector(z, n, i)[0])
+							} else {
+								reflectTopFour(panel, z[i*n:][:i], scaledReflector(z, n, i))
+							}
 						}
 					}
 				}
@@ -164,4 +210,23 @@ func rotationBudget(e []float64) int {
 		}
 	}
 	return total * 3 / 2
+}
+
+// Interleave independent dots without reassociating their sums.
+func reflectTopFour(panel, v, scale []float64) {
+	var a, b, c, d float64
+	for i, t := range v {
+		q := panel[i*4:][:4]
+		a += q[0] * t
+		b += q[1] * t
+		c += q[2] * t
+		d += q[3] * t
+	}
+	for i, t := range scale[:len(v)] {
+		q := panel[i*4:][:4]
+		q[0] -= a * t
+		q[1] -= b * t
+		q[2] -= c * t
+		q[3] -= d * t
+	}
 }

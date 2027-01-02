@@ -132,9 +132,6 @@ func TestEigenSymmetricProductOrder(t *testing.T) {
 }
 
 func TestEigenPanelTails(t *testing.T) {
-	if !useEigenPanels {
-		t.Skip("no native eigen panels")
-	}
 	rng := rand.New(rand.NewPCG(146, 17))
 	for _, n := range []int{96, 97, 111, 113, 257} {
 		var tape rotationLog
