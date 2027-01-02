@@ -34,7 +34,7 @@ func (m *RandomForestClassifier) FitCSR(x CSR, y []int) error {
 	return nil
 }
 
-// PredictCSR predicts majority-vote labels for compressed sparse rows.
+// PredictCSR uses the fitted voting rule on compressed sparse rows.
 // Ties go to the lowest label, as in Predict.
 func (m *RandomForestClassifier) PredictCSR(x CSR) ([]int, error) {
 	if m.trees == nil || x.Cols != m.nFeature {
@@ -58,6 +58,18 @@ func (m *RandomForestClassifier) PredictCSR(x CSR) ([]int, error) {
 		return out, nil
 	}
 	work := func(lo, hi int) {
+		if m.trees.soft != nil {
+			votes := make([]float64, len(m.classes))
+			for i := lo; i < hi; i++ {
+				clear(votes)
+				q := x.row(i)
+				for t, root := range m.trees.roots {
+					m.trees.soft[t].add(votes, int(m.trees.nodes[root:].predictSparse(q)))
+				}
+				out[i] = m.classes[mostVotes(votes)]
+			}
+			return
+		}
 		votes := make([]int, len(m.classes))
 		// Reuse a single row across trees. Keep storage independent of
 		// feature width on very wide queries by looking up splits directly.
@@ -180,6 +192,7 @@ type sparseForestBuilder struct {
 	entries          []cartEntry
 	nodes            forestTree
 	permutation      map[int]int
+	maxWeight        int
 	active           [16]uint64 // used only until the current split is chosen
 }
 
@@ -234,6 +247,7 @@ func (b *sparseForestBuilder) build(idx []int, seed uint64) forestTree {
 	// Compact bootstrap draws in place. Positions are one-based so
 	// zero can denote samples absent from this tree.
 	clear(b.position)
+	b.maxWeight = 1
 	unique := idx[:0]
 	for _, i := range idx {
 		if b.position[i] == 0 {
@@ -242,6 +256,7 @@ func (b *sparseForestBuilder) build(idx []int, seed uint64) forestTree {
 			b.counts[i] = 1
 		} else {
 			b.counts[i]++
+			b.maxWeight = max(b.maxWeight, b.counts[i])
 		}
 	}
 	root := b.grow(unique, 1, len(idx), 0)
@@ -315,9 +330,8 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 	}
 	pred := mostVotes(b.totCnt)
 	imp := b.impurityCounts(b.totCnt, n)
-	leaf := forestNode{value: float64(pred)}
 	if b.stop(n, depth, imp) {
-		return leaf
+		return forestNode{value: float64(b.leafClass(pred, n))}
 	}
 	lower, gainPerRow, totalSq := b.sparseBounds(n, imp)
 	feat, thr, cost := -1, 0., math.Inf(1)
@@ -335,6 +349,7 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 		}
 	}
 	large := len(idx)*8 >= len(b.position)
+	minRows := 0
 	var winner []cartEntry
 	for _, f := range features {
 		if filter && active[f/64]&(1<<uint(f%64)) == 0 {
@@ -344,6 +359,9 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 		// A node owns a contiguous range in the unique-row permutation.
 		// Filter the sorted posting once, leaving multiplicity in counts.
 		source := b.columns.column(f)
+		if len(source) < minRows {
+			continue
+		}
 		col := b.entries[:len(source)]
 		stored, used := 0, 0
 		if large {
@@ -375,6 +393,11 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 		b.sweepSparse(col, n, totalSq, &best, b.counts, stored)
 		if best.col != nil {
 			feat, thr, cost = f, best.threshold, best.cost
+			// Each posting can contribute at most maxWeight draws.
+			// Round down to keep borderline features for the exact sweep.
+			if lower > cost {
+				minRows = int((lower - cost) / (gainPerRow * float64(b.maxWeight)))
+			}
 			if !large {
 				// The live prefix is at most len(idx), so the unused tail
 				// can preserve the winner until partitioning.
@@ -387,7 +410,7 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 		}
 	}
 	if feat < 0 {
-		return leaf
+		return forestNode{value: float64(b.leafClass(pred, n))}
 	}
 	// Move only the stored rows on the side opposite the implicit
 	// zeros. Update both positions after each swap so other feature

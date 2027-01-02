@@ -7,7 +7,8 @@ import "slices"
 const walkBlock = 128
 
 // Siblings occupy adjacent slots. An offset of zero marks a leaf, whose value
-// is its mean target or class index. A leaf keeps feature zero so that reading
+// is its mean target, class index or negative soft-vote reference.
+// A leaf keeps feature zero so that reading
 // its feature is valid for every row.
 //
 // Offsets are relative to the node itself, so trees can be concatenated without
@@ -23,6 +24,7 @@ type forestTree []forestNode
 
 // forest stores all trees back to back. Tree i starts at roots[i].
 type forest struct {
+	soft  []leafVotes
 	depth int // nonzero for complete level-order storage
 	nodes forestTree
 	roots []int

@@ -381,3 +381,19 @@ func ExampleGaussianMixture_FitCSR() {
 	fmt.Println(m.Means[0], labels)
 	// Output: [1 0 2] [0 0 0]
 }
+
+// Average the class frequencies in reached leaves. The same voting
+// option works with FitCSR and PredictCSR.
+func ExampleWithForestSoftVoting() {
+	model := classic.NewRandomForestClassifier(classic.WithForestSoftVoting(), classic.WithNumTrees(25), classic.WithSeed(17))
+	x := [][]float64{{0}, {0}, {0}, {1}, {1}, {1}}
+	if err := model.Fit(x, []int{-1, -1, -1, 7, 7, 7}); err != nil {
+		panic(err)
+	}
+	labels, err := model.Predict([][]float64{{0}, {1}})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(labels)
+	// Output: [-1 7]
+}

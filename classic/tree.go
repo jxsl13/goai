@@ -142,6 +142,7 @@ func nonzero(s uint64) uint64 {
 // splits, because thresholds only ever fall between DISTINCT adjacent values, so
 // the ordering of tied values never affects a split decision.
 type cartBuilder struct {
+	soft       *leafVotes
 	regBits    *regressionBits
 	binary     *cartBits
 	ranks      *forestRanks
@@ -649,11 +650,13 @@ func (b *cartBuilder) build(start, end, depth int) *cartNode {
 
 	// Stopping rules mirror scikit-learn's DepthFirstTreeBuilder (§C21).
 	if b.stop(n, depth, imp) {
+		node.predClass = b.leafClass(node.predClass, n)
 		return node
 	}
 
 	feat, thr, ok := b.bestSplit(start, end)
 	if !ok {
+		node.predClass = b.leafClass(node.predClass, n)
 		return node // no admissible split (e.g. constant features)
 	}
 
@@ -715,11 +718,17 @@ func (b *cartBuilder) buildIdx(idx []int, depth int) forestNode {
 	}
 
 	if b.stop(n, depth, imp) {
+		if b.soft != nil {
+			node.value = float64(b.leafClass(int(node.value), n))
+		}
 		return node
 	}
 
 	feat, thr, ok := b.bestSplitIdx(idx)
 	if !ok {
+		if b.soft != nil {
+			node.value = float64(b.leafClass(int(node.value), n))
+		}
 		return node
 	}
 
