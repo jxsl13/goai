@@ -25,6 +25,11 @@ func embedKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]
 	// Only read selected rows. Materializing a sliced or transposed table
 	// copies the whole vocabulary even for a single token.
 	switch table.Dtype() {
+	case tensor.F16, tensor.BF16:
+		if err := gatherEmbeddingRows(out.Storage().U16(), table.Storage().U16(), table, idx); err != nil {
+			return nil, err
+		}
+		return []*tensor.Tensor{out}, nil
 	case tensor.F64:
 		err := gatherEmbeddingRows(out.Storage().F64(), table.Storage().F64(), table, idx)
 		if err != nil {
@@ -51,7 +56,7 @@ func embedKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]
 	return []*tensor.Tensor{out}, nil
 }
 
-func gatherEmbeddingRows[T float32 | float64](dst, src []T, table, idx *tensor.Tensor) error {
+func gatherEmbeddingRows[T float32 | float64 | uint16](dst, src []T, table, idx *tensor.Tensor) error {
 	rows, cols := table.Shape()[0], table.Shape()[1]
 	offset, rs, cs := table.Offset(), table.Strides()[0], table.Strides()[1]
 	if cs != 1 && cols != 0 {
@@ -167,6 +172,11 @@ func embedBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.At
 }
 
 func init() {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpEmbed, dt, embedKernel)
+		std.add(backend.OpEmbedBackward, dt, embedBackwardKernel)
+	}
+
 	//perfscan:ignore PS3062 reference oracle: intentionally simple, correctness baseline not an optimization target
 	std.add(backend.OpEmbed, tensor.F32, embedKernel)
 	std.add(backend.OpEmbed, tensor.F64, embedKernel)

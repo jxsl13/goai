@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `nlp.NewLlamaWithDtype` and enabled FP16 and BF16 CPU Llama training through embedding, cross-entropy and all gradients. A 128-token two-block FP16 pass took 5.77 ms on eight M2 Pro workers. [Llama training measurements](docs/benchmarking.md#half-llama-training-on-apple-m2-pro-2027-01-02)
+
 - Accelerated FP32 and FP64 grouped attention training on M2. At 512 tokens with eight query heads and two KV heads, eight-worker FP32 forward and backward fell from 7.31 to 3.45 ms and FP64 from 29.60 to 7.86 ms. [Grouped attention measurements](docs/benchmarking.md#grouped-attention-training-on-apple-m2-pro-2027-01-02)
 
 - Enabled FP16 and BF16 CPU multi-head, grouped-query and multi-query attention training. At 512 tokens with eight query heads and two KV heads, FP16 forward and backward took 8.10 ms on eight M2 Pro workers versus 31.39 ms with FP64 casts and 7.51 ms with FP32 casts. [Attention measurements](docs/benchmarking.md#half-attention-training-on-apple-m2-pro-2027-01-02)

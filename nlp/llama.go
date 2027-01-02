@@ -90,6 +90,16 @@ func (c LlamaConfig) kvHeads() int {
 // projections, ones for the RMSNorm gains), for training or as a target to load
 // weights into. It errors on an inconsistent geometry.
 func NewLlama(cfg LlamaConfig, seed uint64) (*Llama, error) {
+	return NewLlamaWithDtype(cfg, seed, tensor.F64)
+}
+
+// NewLlamaWithDtype initializes a [Llama] directly in F16, BF16, F32 or F64.
+// For half-precision CPU training, supply targets in F64 so large vocabulary
+// indices remain exact. The default [NewLlama] uses F64.
+func NewLlamaWithDtype(cfg LlamaConfig, seed uint64, dt tensor.Dtype) (*Llama, error) {
+	if !dt.IsFloat() {
+		return nil, fmt.Errorf("nlp: unsupported Llama dtype %v", dt)
+	}
 	if cfg.Heads <= 0 || cfg.Dim%cfg.Heads != 0 {
 		return nil, fmt.Errorf("nlp: Llama dim %d not divisible by heads %d", cfg.Dim, cfg.Heads)
 	}
@@ -103,18 +113,18 @@ func NewLlama(cfg LlamaConfig, seed uint64) (*Llama, error) {
 	}
 	kvDim := kv * dk
 	m := &Llama{Config: cfg}
-	m.TokEmb = tensor.New(tensor.F64, tensor.Shape{cfg.Vocab, cfg.Dim})
+	m.TokEmb = tensor.New(dt, tensor.Shape{cfg.Vocab, cfg.Dim})
 	nn.XavierUniform(m.TokEmb, cfg.Vocab, cfg.Dim, seed)
 	s := seed + 1
 	ones := func(n int) *tensor.Tensor {
-		t := tensor.New(tensor.F64, tensor.Shape{n})
+		t := tensor.New(dt, tensor.Shape{n})
 		for i := range n {
 			t.SetF64(1, i)
 		}
 		return t
 	}
 	proj := func(in, out int) *tensor.Tensor {
-		t := tensor.New(tensor.F64, tensor.Shape{in, out})
+		t := tensor.New(dt, tensor.Shape{in, out})
 		nn.XavierUniform(t, in, out, s)
 		s++
 		return t
@@ -127,7 +137,7 @@ func NewLlama(cfg LlamaConfig, seed uint64) (*Llama, error) {
 			Wv:       proj(cfg.Dim, kvDim),
 			Wo:       proj(cfg.Dim, cfg.Dim),
 			FFNNorm:  &nn.RMSNorm{Gamma: ones(cfg.Dim), Eps: cfg.Eps},
-			FFN:      nn.NewSwiGLU(tensor.F64, cfg.Dim, cfg.Hidden, s),
+			FFN:      nn.NewSwiGLU(dt, cfg.Dim, cfg.Hidden, s),
 		})
 		s += 3
 	}
@@ -143,7 +153,12 @@ func (m *Llama) Embed(ctx *backend.Context, tokens []int) (*tensor.Tensor, error
 	if seq == 0 || seq > m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: prompt length %d outside (0,%d]", seq, m.Config.Ctx)
 	}
-	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{seq})
+	// IDs are independent of weight precision. BF16 rounds even token 257.
+	indexType := m.TokEmb.Dtype()
+	if indexType.IsFloat16() {
+		indexType = tensor.F64
+	}
+	idx := tensor.New(indexType, tensor.Shape{seq})
 	for i, t := range tokens {
 		if t < 0 || t >= m.Config.Vocab {
 			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, m.Config.Vocab)

@@ -15,6 +15,61 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half Llama training on Apple M2 Pro, 2027-01-02
+
+`nlp.NewLlamaWithDtype` initializes the untied Llama model directly in
+FP16, BF16, FP32 or FP64. The existing constructor defaults to FP64.
+The half path keeps token IDs in FP64 to distinguish, for example,
+2048 from 2049. Supply targets as FP64 indices. Cross-entropy returns
+the logits dtype. It widens a vocabulary row at a time, sums in FP64
+and saves exponentials for the gradient within each backward row.
+Embedding gradients accumulate repeated tokens in input order.
+
+The base revision `8ea3b923d` lacked half embedding and cross-entropy
+registrations. The baseline below is the first working half model with
+generic reference loss and embedding access, before the CPU kernels
+and initialization changes. On the larger BF16 fixture, a CPU profile
+attributed 20.9% of samples to reference loss and 30.9% to its backward
+pass, including callees. The optimized path sped up the complete passes
+by 3.84–7.59× over that baseline. Block conversion during seeded
+initialization improved setup by 1.47–1.60×.
+
+The small fixture has 32 tokens, width 64, vocabulary 2048 and one
+block. The larger one has 128 tokens, width 128, vocabulary 4096 and
+two blocks. Both use four query heads, two KV heads, causal attention,
+RoPE, RMSNorm and SwiGLU with hidden width three times the model width.
+Median milliseconds include embedding through logits, mean token
+cross-entropy and every parameter gradient. Setup and AdamW are
+excluded. These small CPU fixtures do not establish large-model throughput.
+
+| Workers | Fixture | Dtype | Baseline | GoAI | Torch half | Torch FP32 |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Small | FP16 | 5.898 | 1.165 | 4.994 | 0.688 |
+| 1 | Small | BF16 | 4.497 | 1.102 | 4.346 | 0.655 |
+| 1 | Larger | FP16 | 47.457 | 9.806 | 122.777 | 4.249 |
+| 1 | Larger | BF16 | 37.391 | 9.735 | 119.631 | 4.321 |
+| 8 | Small | FP16 | 5.711 | 0.981 | 4.847 | 0.976 |
+| 8 | Small | BF16 | 4.271 | 0.882 | 4.487 | 0.891 |
+| 8 | Larger | FP16 | 43.810 | 5.772 | 106.144 | 3.664 |
+| 8 | Larger | BF16 | 33.098 | 5.595 | 95.262 | 3.582 |
+
+GoAI led eager PyTorch 2.12.1 with matching half storage by 3.94–18.39×.
+PyTorch with the same initial values held in FP32 won seven of eight
+cases. Both small eight-worker FP32 comparisons were within 2%.
+Accumulation precision and intermediate rounding differ across libraries.
+Tests separately compare all GoAI parameter gradients with the reference
+backend over two AdamW steps, and check padded logits, ignoring targets,
+smoothing, z-loss and all three loss reductions.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/after ./nlp`.
+For the baseline keep the typed constructor, test fixture and half
+reference registrations on the base revision. Build that as `/tmp/before`.
+Run `python internal/benchcompare/llama_half_compare.py /tmp/before /tmp/after`.
+The optional third binary is the row kernel without the NEON gradient
+shortcut. Eight rounds reverse implementation order on alternate rounds,
+with four warm passes per sample.
+See [training and initialization trials](../internal/benchcompare/leadership/evidence/m2-llama-half-20270102/timings.csv).
+
 ## Grouped attention training on Apple M2 Pro, 2027-01-02
 
 The default CPU build now uses M2 matrix tiles for eligible grouped

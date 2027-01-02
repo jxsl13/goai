@@ -409,6 +409,11 @@ func crossEntropyBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs
 }
 
 func init() {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpCrossEntropy, dt, crossEntropyKernel)
+		std.add(backend.OpCrossEntropyBackward, dt, crossEntropyBackwardKernel)
+	}
+
 	std.add(backend.OpCrossEntropy, tensor.F32, crossEntropyKernel)
 	std.add(backend.OpCrossEntropy, tensor.F64, crossEntropyKernel)
 	std.add(backend.OpCrossEntropyBackward, tensor.F32, crossEntropyBackwardKernel)
