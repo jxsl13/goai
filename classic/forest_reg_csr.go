@@ -80,6 +80,7 @@ type sparseRegForest struct {
 	source CSR
 	masked []float64
 	active []int
+	single []cartEntry
 	epoch  int
 }
 
@@ -100,6 +101,10 @@ func (c *forestColumns) regBuilder(cfg cartConfig, x [][]float64, y []float64, s
 	}
 	if source.Cols <= 1<<16 && cfg.maxFeatures >= 8 {
 		r.active = make([]int, source.Cols)
+		if source.Cols <= 4096 {
+			sc.regSingle = grownTo(sc.regSingle, source.Cols)
+			r.single = sc.regSingle
+		}
 	}
 	return r
 }
@@ -127,9 +132,6 @@ func (r *sparseRegForest) grow(idx []int, depth int) forestNode {
 	if r.stop(n, depth, variance) {
 		return leaf
 	}
-	for _, i := range idx {
-		r.counts[i]++
-	}
 	margin := regressionMargin(n, peak)
 	best := cartSparseSplit{cost: math.Inf(1)}
 	limit := math.Inf(1)
@@ -140,9 +142,30 @@ func (r *sparseRegForest) grow(idx []int, depth int) forestNode {
 	if filter {
 		r.epoch++
 		for _, i := range idx {
-			for _, j := range r.source.row(i).cols {
+			r.counts[i]++
+			if r.counts[i] != 1 {
+				continue
+			}
+			q := r.source.row(i)
+			for h, j := range q.cols {
+				if q.vals[h] == 0 {
+					continue
+				}
+				if r.single != nil {
+					// Repeated bootstrap draws count as one source row.
+					// A second source row invalidates the singleton shortcut.
+					if r.active[j] != r.epoch {
+						r.single[j] = cartEntry{row: uint32(i), value: q.vals[h]}
+					} else {
+						r.single[j].value = 0
+					}
+				}
 				r.active[j] = r.epoch
 			}
+		}
+	} else {
+		for _, i := range idx {
+			r.counts[i]++
 		}
 	}
 	for _, f := range r.features() {
@@ -157,7 +180,11 @@ func (r *sparseRegForest) grow(idx []int, depth int) forestNode {
 			r.exact(idx, col, &best)
 			continue
 		}
-		estimate := r.estimate(col, n, sum, sq)
+		entries := col
+		if filter && r.single != nil && r.single[f].value != 0 {
+			entries = r.single[f : f+1]
+		}
+		estimate := r.estimate(entries, n, sum, sq)
 		if estimate > limit || math.IsInf(estimate, 1) {
 			continue
 		}
@@ -281,38 +308,47 @@ func (r *sparseRegForest) exact(idx []int, col []cartEntry, best *cartSparseSpli
 		}
 		slices.SortFunc(order, func(a, b cartEntry) int { return cmp.Compare(a.value, b.value) })
 	} else {
-		// Sort the nonzeros only. The draw index breaks ties in the same
-		// order as the stable radix passes, including repeated samples.
-		nz := r.replay.tmp[:0]
-		pos, neg := 0, 0
-		for h, i := range idx {
+		// Reserve a contiguous run for each active nonzero value.
+		// position maps source rows to their run's cursor. A second
+		// pass in draw order then reproduces stable radix ties.
+		runs := r.replay.tmp[:0]
+		size, neg := 0, 0
+		for _, e := range col {
+			w := r.counts[e.row]
+			if w == 0 {
+				continue
+			}
+			if len(runs) == 0 || runs[len(runs)-1].value != e.value {
+				runs = append(runs, cartEntry{value: e.value, feature: uint32(size)})
+			}
+			r.position[e.row] = len(runs) - 1
+			size += w
+			if e.value < 0 {
+				neg = size
+			}
+		}
+		zeros := len(idx) - size
+		// Negative zeros precede positive zeros, but each sign must
+		// retain its own draw order. Buffer positive zeros separately.
+		positive := r.replay.tmp[len(runs):][:0]
+		for _, i := range idx {
 			v := r.keyByID[i]
 			if v != 0 {
-				nz = append(nz, cartEntry{value: v, row: uint32(i), feature: uint32(h)})
+				run := &runs[r.position[i]]
+				dst := int(run.feature)
+				run.feature++
+				if v > 0 {
+					dst += zeros
+				}
+				order[dst] = cartEntry{value: v, row: uint32(i)}
 			} else if math.Signbit(v) || r.x != nil && math.Signbit(r.x[i][f]) {
 				order[neg] = cartEntry{row: uint32(i), value: math.Copysign(0, -1)}
 				neg++
 			} else {
-				r.position[pos] = i
-				pos++
+				positive = append(positive, cartEntry{row: uint32(i)})
 			}
 		}
-		slices.SortFunc(nz, func(a, b cartEntry) int {
-			if a.value != b.value {
-				return cmp.Compare(a.value, b.value)
-			}
-			return cmp.Compare(a.feature, b.feature)
-		})
-		split := 0
-		for split < len(nz) && nz[split].value < 0 {
-			split++
-		}
-		copy(order[split:], order[:neg])
-		copy(order, nz[:split])
-		for h, i := range r.position[:pos] {
-			order[split+neg+h] = cartEntry{row: uint32(i)}
-		}
-		copy(order[split+neg+pos:], nz[split:])
+		copy(order[neg:], positive)
 	}
 	for _, e := range col {
 		r.keyByID[e.row] = 0
