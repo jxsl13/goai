@@ -564,8 +564,8 @@ A caller that configures `WithQwen35PrefixCache` on
 `NewQuantQwen35MetalFromGGUF` can reuse the same recurrent checkpoints
 when calling `Generate`, `StepNLast` or `StepNLastInto` at position zero.
 On d3668e1ad the two scoring calls always evaluated the complete prompt.
-An exact hit now restores the recurrent state and downloads the saved
-vocabulary. A partial hit restores a checkpoint compatible with the new
+An exact hit can restore the recurrent state and download the saved
+vocabulary. A [live score hit](#live-qwen35-score-hits) avoids that restore. A partial hit restores a checkpoint compatible with the new
 prompt's physical chunk boundaries and scores the suffix. A live manual
 checkpoint preserves ordinary scoring restart semantics. Changing the
 fast cached attention mode clears the automatic checkpoints.
@@ -612,6 +612,52 @@ score digests matched cache-disabled execution throughout.
 export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
 go test ./nlp/gpu -run '^TestQwen35FinalScoresReusePrefix$' -count=1
 go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35RepeatedPromptScores$' -benchtime=2x
+```
+
+### Live Qwen3.5 score hits
+
+A successful `StepNLast` or `StepNLastInto` at position zero can
+leave both the recurrent state and the vocabulary row resident.
+Track the exact scored checkpoint that owns that result. Consume
+the marker on the next prefill and invalidate it before a state
+update, a restore or a cache clear. Keep the existing token,
+physical chunk and mode checks. Only a full match at the current
+position can skip the restore. A caller-owned state-only checkpoint
+can restore the same position while leaving unrelated logits on
+the device, so checking the position alone would be incorrect.
+
+On an M2 Pro with Go 1.27.5, cgo and SIMD, use the Metal decoder
+with two checkpoint slots and the first 4,096 tokens of the
+decoder source fixture. Warm once, then repeatedly read the full
+final vocabulary row into caller-owned storage. Run `e260aed80`,
+revision, revision and parent in separate processes per model.
+The table reports mean microseconds per repeat over the two
+processes per version. The first prefill and model loading are
+outside the timer.
+
+| Qwen3.5 GGUF | Parent µs | Revision µs | Speedup |
+| --- | --- | --- | --- |
+| 2B Q4_K_M | 491.13 | 21.09 | 23.29× |
+| 9B Q4_K_M | 857.13 | 20.19 | 42.44× |
+| 9B IQ4_XS | 885.49 | 21.27 | 41.64× |
+
+The exact repeat submitted zero new recorders instead of one.
+Each call still downloads the vocabulary row and allocated 56
+host bytes in three allocations on both builds. These results
+apply to consecutive live hits. Cold prompts, forks and prompts
+repeated after ordinary continuation still need computation or
+restoration. This benchmark does not measure HTTP throughput.
+
+On all three trained files, compare every score bit after 1,025
+inputs, a repeat and a cold restart. Compare the next token's
+complete score vector after each path. The smaller fixture
+also checks even and odd lengths, forks, manually restored
+state without logits, caller buffer reuse and cache invalidation.
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-2B-Q4_K_M.gguf
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^TestQwen35(MetalRepeatedScores|LiveScore.*|FinalScoresReusePrefix)$' -count=1
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' -bench '^BenchmarkQwen35RepeatedPromptScores/slots2$' -benchtime=500ms -benchmem
 ```
 
 ## DeepSeek speculative prefill

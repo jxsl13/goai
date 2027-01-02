@@ -114,6 +114,9 @@ func (s *qwen35Decoder) beginStep(pos int) error {
 	if pos == 0 {
 		s.discardCheckpointsAfter(0)
 	}
+	if s.prefix != nil {
+		s.prefix.liveScores = nil
+	}
 	// A failed GPU operation may have applied only part of the update.
 	s.nextPos = -1
 	return nil

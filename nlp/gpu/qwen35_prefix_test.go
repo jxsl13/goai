@@ -337,8 +337,8 @@ func TestQwen35FinalScoresReusePrefix(t *testing.T) {
 	}
 	calls = 0
 	read(prompt, 0)
-	if calls != 1 {
-		t.Fatalf("exact repeat used %d recorders, want one restore", calls)
+	if calls != 0 {
+		t.Fatalf("exact repeat used %d recorders, want none", calls)
 	}
 	manual, err := d.CheckpointQwen35()
 	if err != nil {
@@ -432,4 +432,70 @@ func TestQwen35SpeculativeDraftPrefix(t *testing.T) {
 		t.Fatal("draft restart retained a caller-owned checkpoint")
 	}
 	compareNext(len(prompt))
+}
+
+// A state-only checkpoint restores the recurrent position but leaves the
+// logits from the later step in the output buffer. Position equality alone
+// must never let that row escape.
+func TestQwen35LiveScoreRewind(t *testing.T) {
+	d := qwen35PrefixTestDecoder(t, 2)
+	prompt := []int{1, 2, 3, 4, 5, 6, 7, 8}
+	want, err := d.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := d.CheckpointQwen35()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Release()
+	later, err := d.Step(9, len(prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Equal(later, want) {
+		t.Fatal("fixture did not distinguish continuation scores")
+	}
+	if err := d.RestoreQwen35(saved); err != nil {
+		t.Fatal(err)
+	}
+	saved.Release()
+	calls := 0
+	newRecorder := d.ops.newRecorder
+	d.ops.newRecorder = func() (recorder, error) { calls++; return newRecorder() }
+	for _, expected := range []int{1, 0, 0} {
+		calls = 0
+		got, err := d.StepNLast(prompt, 0)
+		if err != nil || !slices.Equal(got, want) || calls != expected {
+			t.Fatalf("replayed wrong scores or used %d recorders, want %d: %v", calls, expected, err)
+		}
+		clear(got)
+	}
+}
+
+func TestQwen35LiveScoreContinuation(t *testing.T) {
+	d, cold := qwen35PrefixTestDecoder(t, 2), qwen35PrefixTestDecoder(t, 0)
+	tokens := []int{3, 17, 42, 5, 6, 8, 11, 12, 4, 20, 7, 9}
+	for _, length := range []int{1, 3, 4, 6, 7, 8, 9, 12} {
+		prompt := tokens[:length]
+		want, err := cold.StepNLast(prompt, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			got, err := d.StepNLast(prompt, 0)
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("length %d call %d: %v", length, i, err)
+			}
+			clear(got)
+		}
+		want, err = cold.Step(15, length)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.Step(15, length)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("continuation at %d: %v", length, err)
+		}
+	}
 }

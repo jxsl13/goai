@@ -2460,6 +2460,13 @@ Compare complete output and response time in both cases.
      separate and caller-owned results, then time both a single
      output and a longer reply.
      [Grouped Q8_0 dispatch](perf-notes-quant-generation.md#sharing-q8_0-projection-dispatches).
+245. Profile what a cache hit still copies. Separate a checkpoint
+     that can be restored from one already installed on the device.
+     Count submitted commands and measure the caller-visible result.
+     Rewind with a state-only checkpoint to the same position and
+     check that a different score row cannot leak through. Verify a
+     continuation after both a live hit and a cold restart.
+     [Live Qwen3.5 score hits](perf-notes-omlx.md#live-qwen35-score-hits).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

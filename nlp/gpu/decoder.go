@@ -4657,6 +4657,15 @@ func (d *Decoder) StepNLastInto(tokens []int, pos int, out []float32) error {
 	}
 	if pos == 0 && d.qwen35 != nil && d.qwen35.canReusePrefixOnRestart() {
 		_, err := d.prefillQwen35(tokens, out, nil, false)
+		// Only a successful host scoring call can establish this shortcut.
+		// A single-slot cache may retain an earlier chunk instead of the tip.
+		p := d.qwen35.prefix
+		if err == nil && len(p.entries) > 0 {
+			c := p.entries[len(p.entries)-1]
+			if c.position == len(tokens) && c.hasLogits && !c.hasDraftHidden {
+				p.liveScores = c
+			}
+		}
 		return err
 	}
 	return d.stepNInto(tokens, pos, true, out)
