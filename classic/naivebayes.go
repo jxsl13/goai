@@ -79,6 +79,9 @@ type GaussianNB struct {
 	fitted   bool
 	halfSafe bool
 	zero     []nbZero
+
+	exclusive []int
+	zeroBound float64
 }
 
 // NewGaussianNB constructs an unfitted Gaussian Naive Bayes classifier. The

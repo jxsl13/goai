@@ -153,6 +153,8 @@ func (m *GaussianNB) scoreCSR(x CSR, labelsOnly, normalize bool) ([]int, [][]flo
 	}
 	work := func(lo, hi int) {
 		var dense []float64
+		var replay nbReplay
+		var buf *nbBuffer
 		for i := lo; i < hi; i++ {
 			q := x.row(i)
 			if (labelsOnly || normalize) && m.zero != nil && len(q.cols) <= m.nFeat/4 {
@@ -164,6 +166,18 @@ func (m *GaussianNB) scoreCSR(x CSR, labelsOnly, normalize bool) ([]int, [][]flo
 					}
 					continue
 				}
+			}
+			if normalize && n >= 16 && m.zero != nil && k >= 8 && k <= 512 && m.nFeat <= nbWideFeatures {
+				if buf == nil {
+					buf = nbScratch(m.nFeat)
+				}
+				row := buf.packed[replay.count*m.nFeat:][:m.nFeat]
+				clear(row)
+				for j, c := range q.cols {
+					row[c] = q.vals[j]
+				}
+				replay.add(m, row, rows[i])
+				continue
 			}
 			if dense == nil {
 				dense = make([]float64, m.nFeat)
@@ -183,6 +197,10 @@ func (m *GaussianNB) scoreCSR(x CSR, labelsOnly, normalize bool) ([]int, [][]flo
 				dense[c] = 0
 			}
 		}
+		replay.finish(m)
+		if buf != nil {
+			buf.release()
+		}
 	}
 	if n >= 32 && n*m.nFeat*k >= 1<<16 && runtime.GOMAXPROCS(0) > 1 {
 		parallel.Rows(n, work)
@@ -195,7 +213,21 @@ func (m *GaussianNB) scoreCSR(x CSR, labelsOnly, normalize bool) ([]int, [][]flo
 func (m *GaussianNB) csrTiles(x CSR, out []float64, normalize bool) {
 	n, k := len(x.RowPtr)-1, len(m.classes)
 	work := func(lo, hi int) {
-		tile := nbMatrix(16, m.nFeat)
+		var tile [16][]float64
+		var data []float64
+		if m.nFeat <= nbWideFeatures {
+			// The same pool also serves packed scores. Clear its active
+			// prefix once before scattering the first sparse tile.
+			buf := nbScratch(m.nFeat)
+			defer buf.release()
+			data = buf.packed[:16*m.nFeat]
+			clear(data)
+		} else {
+			data = make([]float64, 16*m.nFeat)
+		}
+		for i := range tile {
+			tile[i] = data[i*m.nFeat:][:m.nFeat:m.nFeat]
+		}
 		step := 4
 		if !nbVectorFit || m.nFeat <= nbWideFeatures {
 			step = 16
