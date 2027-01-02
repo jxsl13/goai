@@ -251,25 +251,55 @@ func (m *SVC) PredictCSR(x CSR) ([]float64, error) {
 	return m.scoreCSR(x, true)
 }
 
-func (m *SVC) scoreCSR(x CSR, labels bool) ([]float64, error) {
-	if !m.fitted || x.Cols != m.nFeat {
-		return nil, fmt.Errorf("classic: SVC needs a fitted model and matching CSR width")
+// EvaluateCSRInto computes [SVC.DecisionFunctionCSR] and [SVC.PredictCSR]
+// in one pass. Each non-nil destination needs one entry per row.
+// The same disjointness and validation rules as [SVC.EvaluateInto] apply.
+func (m *SVC) EvaluateCSRInto(scores, labels []float64, x CSR) error {
+	if err := m.validateCSRQueries(x); err != nil {
+		return err
 	}
-	if _, err := x.validate(); err != nil {
+	if err := checkSVCOutputs(scores, labels, len(x.RowPtr)-1); err != nil {
+		return err
+	}
+	if scores != nil {
+		m.scoreCSRInto(scores, x, false)
+		if labels != nil {
+			m.labelsFromScores(labels, scores)
+		}
+	} else if labels != nil {
+		m.scoreCSRInto(labels, x, true)
+	}
+	return nil
+}
+
+func (m *SVC) validateCSRQueries(x CSR) error {
+	if !m.fitted || x.Cols != m.nFeat {
+		return fmt.Errorf("classic: SVC needs a fitted model and matching CSR width")
+	}
+	_, err := x.validate()
+	return err
+}
+
+func (m *SVC) scoreCSR(x CSR, labels bool) ([]float64, error) {
+	if err := m.validateCSRQueries(x); err != nil {
 		return nil, err
 	}
-	n := len(x.RowPtr) - 1
+	out := make([]float64, len(x.RowPtr)-1)
+	m.scoreCSRInto(out, x, labels)
+	return out, nil
+}
+
+func (m *SVC) scoreCSRInto(out []float64, x CSR, labels bool) {
+	n := len(out)
 	if n == 0 {
-		return []float64{}, nil
+		return
 	}
 	if x.Cols > 0 && len(x.Values)/n == x.Cols {
-		rows := make([][]float64, n)
-		for i := range rows {
-			rows[i] = x.Values[i*x.Cols:][:x.Cols:x.Cols]
-		}
-		return m.scores(rows, labels)
+		view := x.fullView()
+		defer view.release()
+		m.scoreDenseInto(out, view.rows, labels)
+		return
 	}
-	out := make([]float64, n)
 	if labels && m.linear != nil {
 		p := m.linear
 		var tmp, row []float64
@@ -297,31 +327,47 @@ func (m *SVC) scoreCSR(x CSR, labels bool) ([]float64, error) {
 			out[i] = score
 		}
 		m.scoreLabels(out)
-		return out, nil
-	}
-	work := func(lo, hi int) {
-		if m.sparse != nil {
-			tmp := svcPanelBuffer(len(m.dualCoef))
-			defer releaseSVCBuffer(tmp)
-			for i := lo; i < hi; i++ {
-				out[i] = m.sparseScore(x.row(i), tmp)
-			}
-			return
-		}
-		row := make([]float64, x.Cols)
-		for i := lo; i < hi; i++ {
-			out[i] = m.denseQueryScore(x.row(i), row)
-		}
+		return
 	}
 	if n*len(m.dualCoef) >= 16384 && runtime.GOMAXPROCS(0) > 1 {
-		parallel.Rows(n, work)
+		m.scoreCSRParallel(out, x)
 	} else {
-		work(0, n)
+		m.scoreCSRRange(out, x, 0, n)
 	}
 	if labels {
 		m.scoreLabels(out)
 	}
-	return out, nil
+}
+
+// Keep the captured CSR header out of the serial path.
+func (m *SVC) scoreCSRParallel(out []float64, x CSR) {
+	parallel.Rows(len(out), func(lo, hi int) { m.scoreCSRRange(out, x, lo, hi) })
+}
+
+func (m *SVC) scoreCSRRange(out []float64, x CSR, lo, hi int) {
+	if m.sparse == nil {
+		row := svcPanelBuffer(x.Cols)
+		defer releaseSVCBuffer(row)
+		clear(row)
+		for i := lo; i < hi; i++ {
+			out[i] = m.denseQueryScore(x.row(i), row)
+		}
+		return
+	}
+	// Most batches need only a short list of kernel products. Larger
+	// models borrow a single buffer for the entire worker range.
+	var local [1024]float64
+	var tmp []float64
+	if n := len(m.dualCoef); n <= len(local) {
+		tmp = local[:n]
+	} else {
+		pooled := svcPanelBuffer(n)
+		defer releaseSVCBuffer(pooled)
+		tmp = pooled
+	}
+	for i := lo; i < hi; i++ {
+		out[i] = m.sparseScore(x.row(i), tmp)
+	}
 }
 
 func (m *SVC) denseQueryScore(q csrRow, row []float64) float64 {

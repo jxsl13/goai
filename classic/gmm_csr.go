@@ -6,7 +6,6 @@ import (
 	"math/rand"
 	"runtime"
 	"sort"
-	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
 )
@@ -31,7 +30,7 @@ func (m *GaussianMixture) FitCSR(x CSR) error {
 	// After validation each row has at most d entries. Equality proves
 	// every coordinate is present, including any explicitly stored zeros.
 	if len(x.Values)/n == d {
-		view := x.gmmView()
+		view := x.fullView()
 		defer view.release()
 		if k > 1 {
 			var err error
@@ -231,7 +230,7 @@ func (m *GaussianMixture) EvaluateCSRInto(scores, probabilities []float64, label
 	}
 	out := gmmOutputs{scores: scores, probabilities: probabilities, labels: labels}
 	if len(x.Values)/n == x.Cols {
-		view := x.gmmView()
+		view := x.fullView()
 		defer view.release()
 		m.evaluate(view.rows, nil, out)
 	} else {
@@ -365,34 +364,4 @@ func (out gmmOutputs) finishSeparated(i int, lr []float64) bool {
 		dst[winner] = 1
 	}
 	return true
-}
-
-// Only row headers are pooled. Never retain caller-owned values.
-type gmmCSRView struct {
-	rows [][]float64
-}
-
-var gmmViewPool sync.Pool
-
-func (x CSR) gmmView() *gmmCSRView {
-	n, d := len(x.RowPtr)-1, x.Cols
-	v, _ := gmmViewPool.Get().(*gmmCSRView)
-	if v == nil {
-		v = new(gmmCSRView)
-	}
-	if cap(v.rows) < n {
-		v.rows = make([][]float64, n)
-	}
-	v.rows = v.rows[:n]
-	for i := range v.rows {
-		v.rows[i] = x.Values[i*d:][:d:d]
-	}
-	return v
-}
-
-func (v *gmmCSRView) release() {
-	if cap(v.rows) <= 1<<16 {
-		clear(v.rows)
-		gmmViewPool.Put(v)
-	}
 }

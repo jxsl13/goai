@@ -97,28 +97,73 @@ func (m *SVC) predictLinear(out []float64, x [][]float64) {
 	}
 }
 
-func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
+// EvaluateInto computes [SVC.DecisionFunction] and [SVC.Predict] for
+// the same rows. Pass nil for either unwanted output. Each non-nil
+// destination must have len(x) entries and be disjoint from the other
+// destination and the input. Validation errors leave both unchanged.
+// With both outputs requested, labels come from the signed scores.
+// Requesting only labels retains the linear and polynomial shortcuts.
+func (m *SVC) EvaluateInto(scores, labels []float64, x [][]float64) error {
+	if err := m.validateQueries(x); err != nil {
+		return err
+	}
+	if err := checkSVCOutputs(scores, labels, len(x)); err != nil {
+		return err
+	}
+	if scores != nil {
+		m.scoreDenseInto(scores, x, false)
+		if labels != nil {
+			m.labelsFromScores(labels, scores)
+		}
+	} else if labels != nil {
+		m.scoreDenseInto(labels, x, true)
+	}
+	return nil
+}
+
+func checkSVCOutputs(scores, labels []float64, n int) error {
+	if scores != nil && len(scores) != n {
+		return fmt.Errorf("classic: SVC scores length %d, want %d", len(scores), n)
+	}
+	if labels != nil && len(labels) != n {
+		return fmt.Errorf("classic: SVC labels length %d, want %d", len(labels), n)
+	}
+	return nil
+}
+
+func (m *SVC) validateQueries(x [][]float64) error {
 	if !m.fitted {
-		return nil, fmt.Errorf("classic: svc DecisionFunction before Fit")
+		return fmt.Errorf("classic: svc DecisionFunction before Fit")
 	}
 	for i, row := range x {
 		if m.sparse != nil && m.sv == nil && !finiteQuery(row) {
-			return nil, fmt.Errorf("classic: nonfinite query at row %d", i)
+			return fmt.Errorf("classic: nonfinite query at row %d", i)
 		}
 		if len(row) != m.nFeat {
-			return nil, fmt.Errorf("classic: SVC.DecisionFunction row %d width %d, want %d", i, len(row), m.nFeat)
+			return fmt.Errorf("classic: SVC.DecisionFunction row %d width %d, want %d", i, len(row), m.nFeat)
 		}
 	}
+	return nil
+}
+
+func (m *SVC) scores(x [][]float64, labels bool) ([]float64, error) {
+	if err := m.validateQueries(x); err != nil {
+		return nil, err
+	}
 	out := make([]float64, len(x))
+	m.scoreDenseInto(out, x, labels)
+	return out, nil
+}
+
+func (m *SVC) scoreDenseInto(out []float64, x [][]float64, labels bool) {
 	if len(m.sv) >= 8 && !(labels && m.linear != nil) {
 		if b := compactQueries(x); b != nil {
 			m.scoreQueries(out[:len(b.rows)], b.rows, labels)
 			expandPredictions(b, out)
-			return out, nil
+			return
 		}
 	}
 	m.scoreQueries(out, x, labels)
-	return out, nil
 }
 
 func (m *SVC) scoreQueries(out []float64, x [][]float64, labels bool) {
@@ -189,7 +234,11 @@ func (m *SVC) scoreRows(out []float64, x [][]float64, labels bool) {
 }
 
 func (m *SVC) scoreLabels(out []float64) {
-	for i, v := range out {
+	m.labelsFromScores(out, out)
+}
+
+func (m *SVC) labelsFromScores(out, scores []float64) {
+	for i, v := range scores {
 		label := m.classNeg
 		if v >= 0 {
 			label = m.classPos
