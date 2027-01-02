@@ -1,0 +1,120 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        374           1264347 ns/op          593468 B/op        144 allocs/op
+BenchmarkCSRRegForest/quantized-12                   181           2634513 ns/op         1144262 B/op        213 allocs/op
+BenchmarkCSRRegForest/all-12                         235           2048500 ns/op         3401499 B/op        216 allocs/op
+BenchmarkSparseRegForest/wide-12                     342           1391841 ns/op          476520 B/op        115 allocs/op
+BenchmarkSparseRegForest/quantized-12                207           2299045 ns/op         1100603 B/op        164 allocs/op
+BenchmarkSparseRegForest/all-12                      224           2121275 ns/op         3783919 B/op        232 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        334           1443410 ns/op          559892 B/op        140 allocs/op
+BenchmarkCSRRegForest/quantized-12                   154           3119974 ns/op         1159127 B/op        215 allocs/op
+BenchmarkCSRRegForest/all-12                         214           2154037 ns/op         3401928 B/op        216 allocs/op
+BenchmarkSparseRegForest/wide-12                     331           1424777 ns/op          475316 B/op        115 allocs/op
+BenchmarkSparseRegForest/quantized-12                158           2991105 ns/op         1087253 B/op        153 allocs/op
+BenchmarkSparseRegForest/all-12                      218           2172957 ns/op         3778143 B/op        233 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        342           1305408 ns/op          569428 B/op        142 allocs/op
+BenchmarkCSRRegForest/quantized-12                   160           3053526 ns/op         1198524 B/op        221 allocs/op
+BenchmarkCSRRegForest/all-12                         241           1942460 ns/op         3400377 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     385           1190691 ns/op          470740 B/op        113 allocs/op
+BenchmarkSparseRegForest/quantized-12                164           2905728 ns/op         1127568 B/op        156 allocs/op
+BenchmarkSparseRegForest/all-12                      249           1923162 ns/op         3785873 B/op        233 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        417           1177551 ns/op          594515 B/op        144 allocs/op
+BenchmarkCSRRegForest/quantized-12                   174           2762095 ns/op         1179994 B/op        215 allocs/op
+BenchmarkCSRRegForest/all-12                         249           1913764 ns/op         3398534 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     385           1143885 ns/op          475648 B/op        114 allocs/op
+BenchmarkSparseRegForest/quantized-12                200           2428214 ns/op         1125353 B/op        159 allocs/op
+BenchmarkSparseRegForest/all-12                      242           1973792 ns/op         3776013 B/op        233 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        418           1199652 ns/op          574164 B/op        139 allocs/op
+BenchmarkCSRRegForest/quantized-12                   182           2624285 ns/op         1218540 B/op        225 allocs/op
+BenchmarkCSRRegForest/all-12                         253           1883931 ns/op         3399860 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     441           1104401 ns/op          475282 B/op        115 allocs/op
+BenchmarkSparseRegForest/quantized-12                220           2170528 ns/op         1177489 B/op        171 allocs/op
+BenchmarkSparseRegForest/all-12                      253           1956438 ns/op         3783956 B/op        232 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        348           1430885 ns/op          558367 B/op        140 allocs/op
+BenchmarkCSRRegForest/quantized-12                   145           3290164 ns/op         1106983 B/op        202 allocs/op
+BenchmarkCSRRegForest/all-12                         218           2185045 ns/op         3402946 B/op        216 allocs/op
+BenchmarkSparseRegForest/wide-12                     322           1463910 ns/op          477661 B/op        116 allocs/op
+BenchmarkSparseRegForest/quantized-12                162           2967329 ns/op         1118544 B/op        158 allocs/op
+BenchmarkSparseRegForest/all-12                      222           2149956 ns/op         3777456 B/op        233 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        346           1327683 ns/op          556272 B/op        139 allocs/op
+BenchmarkCSRRegForest/quantized-12                   162           2942079 ns/op         1193349 B/op        220 allocs/op
+BenchmarkCSRRegForest/all-12                         252           1904298 ns/op         3400289 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     438           1089101 ns/op          473746 B/op        115 allocs/op
+BenchmarkSparseRegForest/quantized-12                192           2497197 ns/op         1210123 B/op        173 allocs/op
+BenchmarkSparseRegForest/all-12                      256           1827110 ns/op         3776551 B/op        232 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        411           1181942 ns/op          605237 B/op        146 allocs/op
+BenchmarkCSRRegForest/quantized-12                   181           2662698 ns/op         1223747 B/op        225 allocs/op
+BenchmarkCSRRegForest/all-12                         254           1892549 ns/op         3398667 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     444           1163979 ns/op          475358 B/op        114 allocs/op
+BenchmarkSparseRegForest/quantized-12                210           2274856 ns/op         1151669 B/op        165 allocs/op
+BenchmarkSparseRegForest/all-12                      259           1827604 ns/op         3790015 B/op        232 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        398           1190840 ns/op          595590 B/op        144 allocs/op
+BenchmarkCSRRegForest/quantized-12                   184           2576891 ns/op         1149839 B/op        214 allocs/op
+BenchmarkCSRRegForest/all-12                         249           1910353 ns/op         3399637 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     442           1070215 ns/op          476617 B/op        115 allocs/op
+BenchmarkSparseRegForest/quantized-12                219           2182195 ns/op         1193805 B/op        173 allocs/op
+BenchmarkSparseRegForest/all-12                      260           1819165 ns/op         3790096 B/op        232 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRRegForest/wide-12        414           1156175 ns/op          545690 B/op        137 allocs/op
+BenchmarkCSRRegForest/quantized-12                   158           3077792 ns/op         1186317 B/op        217 allocs/op
+BenchmarkCSRRegForest/all-12                         246           1958761 ns/op         3399027 B/op        215 allocs/op
+BenchmarkSparseRegForest/wide-12                     396           1202627 ns/op          472069 B/op        113 allocs/op
+BenchmarkSparseRegForest/quantized-12                168           2818990 ns/op         1160882 B/op        161 allocs/op
+BenchmarkSparseRegForest/all-12                      255           1840270 ns/op         3782734 B/op        232 allocs/op
+PASS

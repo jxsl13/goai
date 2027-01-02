@@ -197,6 +197,7 @@ type cartBuilder struct {
 // allocated bytes.
 type cartScratch struct {
 	sparseEntries     []cartEntry
+	regSingle         []cartEntry // at most 4096 columns, read only after an active mark
 	nodes             forestTree
 	sortBuf           []int
 	radixKeys         []uint64
