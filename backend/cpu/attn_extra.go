@@ -419,6 +419,8 @@ func ropeTo(q, out *tensor.Tensor, pr backend.RoPEAttrs, seq, width, heads, half
 		}
 		qc := q.Contiguous()
 		switch q.Dtype() {
+		case tensor.F16, tensor.BF16:
+			ropeHalf(qc, out, pr, seq, width, heads, inv, 1, gain, nil, ropeFreqKey{}, backward)
 		case tensor.F32:
 			ropeApplyProfile(qc.Storage().F32(), out.Storage().F32(), seq, width, heads, pr.PosOffset, inv, gain, backward)
 		case tensor.F64:
@@ -435,6 +437,8 @@ func ropeTo(q, out *tensor.Tensor, pr backend.RoPEAttrs, seq, width, heads, half
 	}
 	qc := q.Contiguous()
 	switch q.Dtype() {
+	case tensor.F16, tensor.BF16:
+		ropeHalf(qc, out, pr, seq, width, heads, inv, posDiv, 1, zeta, fk, backward)
 	case tensor.F32:
 		ropeApply(qc.Storage().F32(), out.Storage().F32(), seq, width, heads, half,
 			pr.PosOffset, posDiv, inv, zeta, fk, pr.XPosDownscale, backward)
@@ -889,6 +893,8 @@ func init() {
 		std.add(backend.OpFlashAttn, dt, flashAttnKernelCPU)
 		std.add(backend.OpRetention, dt, retentionKernelCPU)
 		std.add(backend.OpRetentionBackward, dt, retentionBackwardKernelCPU)
+	}
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
 		std.add(backend.OpRoPE, dt, ropeKernelCPU)
 		std.add(backend.OpRoPEBackward, dt, ropeBackwardKernelCPU)
 	}

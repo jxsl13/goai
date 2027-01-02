@@ -459,6 +459,8 @@ func rmsHalfKernel(kernel backend.Kernel, count int) backend.Kernel {
 
 func init() {
 	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpRoPE, dt, ropeKernel)
+		std.add(backend.OpRoPEBackward, dt, ropeBackwardKernel)
 		std.add(backend.OpRMSNorm, dt, rmsHalfKernel(rmsNormKernel, 2))
 		std.add(backend.OpRMSNormBackward, dt, rmsHalfKernel(rmsNormBackwardKernel, 3))
 	}
