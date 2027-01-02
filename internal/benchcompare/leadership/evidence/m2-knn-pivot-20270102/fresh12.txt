@@ -1,0 +1,14 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7110             44688 ns/op           49473 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7740             45076 ns/op           49482 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7982             45231 ns/op           49475 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7332             45451 ns/op           49458 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7281             46031 ns/op           49465 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7174             45324 ns/op           49482 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7544             46388 ns/op           49486 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7677             46143 ns/op           49483 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1-12                     7718             45277 ns/op           49464 B/op          5 allocs/op
+PASS
