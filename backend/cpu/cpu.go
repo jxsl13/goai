@@ -61,6 +61,8 @@ func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKer
 	}
 	if dtype == tensor.F32 || dtype == tensor.F64 || dtype.IsFloat16() {
 		switch op {
+		case backend.OpRoPE:
+			return ropeIntoKernel, true
 		case backend.OpMul:
 			return mulIntoKernel, true
 		case backend.OpAdd:
@@ -83,8 +85,6 @@ func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKer
 			return addBiasIntoKernel, true
 		case backend.OpRMSNorm:
 			return rmsNormIntoKernel, true
-		case backend.OpRoPE:
-			return ropeIntoKernel, true
 		}
 	}
 	return nil, false

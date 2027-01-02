@@ -11,7 +11,7 @@ import (
 
 func TestRoPEIntoMatchesAllocatingKernel(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(cpuBackend(t))
-	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+	for _, dtype := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
 		for _, attrs := range []backend.RoPEAttrs{
 			{Heads: 4, PosOffset: 13},
 			{Heads: 4, PosOffset: 7, XPos: true, XPosDownscale: true},
@@ -38,7 +38,7 @@ func TestRoPEIntoMatchesAllocatingKernel(t *testing.T) {
 
 // The cpu RoPE forward/backward match ref within ulps across the full
 // attribute surface: plain, multi-head, PosOffset (KV-cache decode), linear PI,
-// YaRN, xPos query/key paths — serial and parallel sizes, both dtypes. The cpu
+// YaRN, xPos query/key paths — serial and parallel sizes, all four dtypes. The cpu
 // kernel hoists the per-(row,pair) cos/sin out of the head loop; the values
 // come from the SAME math.Cos/Sin/Pow calls ref makes, so parity is ~exact.
 func TestRoPEKernelsMatchRefWithinUlps(t *testing.T) {
@@ -56,10 +56,11 @@ func TestRoPEKernelsMatchRefWithinUlps(t *testing.T) {
 		{"yarn", 16, 64, backend.RoPEAttrs{Heads: 4, YaRNScale: 8, YaRNOrigCtx: 128}},
 		{"xpos-q", 16, 64, backend.RoPEAttrs{Heads: 4, XPos: true}},
 		{"xpos-k", 16, 64, backend.RoPEAttrs{Heads: 4, XPos: true, XPosDownscale: true, PosOffset: 7}},
+		{"profile", 21, 64, backend.RoPEAttrs{Heads: 4, PosOffset: 13, Profile: &backend.RoPEProfile{Channels: 6, Factors: []float64{1, 2, 3}, Gain: 1.2}}},
 		{"parallel", 256, 512, backend.RoPEAttrs{Heads: 8}},
 	}
 	ctx := backend.NewContext()
-	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16, tensor.F32, tensor.F64} {
 		for _, tc := range cases {
 			q := tensor.Randn(dt, 11, tensor.Shape{tc.seq, tc.width})
 			for _, side := range []struct {

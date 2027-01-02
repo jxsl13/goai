@@ -15,6 +15,56 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half RoPE training on Apple M2 Pro, 2027-01-02
+
+GoAI now runs split-half rotary position embeddings and their input
+gradient directly on FP16 and BF16 CPU tensors. Workers widen one row
+at a time, rotate in FP64 with the existing angle cache and narrow
+through FP32. Forward also supports in-place output. Tests cover
+position offsets, interpolation, YaRN, xPos, partial rotation with
+frequency factors and gain, and strided tape inputs.
+
+The baseline at `d3b2049ac` requires explicit casts. The benchmark
+casts the input and upstream gradient to FP32 and converts both results
+back to the storage dtype. All timings include a warm forward pass and
+the input gradient through autograd. The PyTorch 2.12.1 eager CPU arms
+use cached split-half coefficients, two addcmul operations and a
+concatenation, with native or FP64 arithmetic. Native half rounding
+differs from GoAI. This comparison covers a single rotation, excluding
+attention, projections and angle setup.
+
+Median microseconds over eight alternating rounds of twelve passes on
+Go 1.27.5 with eight workers and position offset 17 follow. Shapes are
+tokens × heads × head width.
+
+| Dtype | Shape | GoAI FP32 casts | GoAI direct | PyTorch FP64 | PyTorch native |
+| --- | --- | ---: | ---: | ---: | ---: |
+| FP16 | 32 × 4 × 64 | 28.78 | 14.84 | 67.96 | 48.71 |
+| FP16 | 128 × 16 × 64 | 326.01 | 117.08 | 760.43 | 521.55 |
+| FP16 | 512 × 32 × 128 | 2247.70 | 784.07 | 3519.90 | 872.51 |
+| BF16 | 32 × 4 × 64 | 28.68 | 13.09 | 72.25 | 53.56 |
+| BF16 | 128 × 16 × 64 | 291.47 | 136.21 | 773.64 | 551.66 |
+| BF16 | 512 × 32 × 128 | 2204.79 | 774.55 | 3684.86 | 1255.39 |
+
+Direct execution reduced the largest pass from 41.95 MB to about
+8.4 MB allocated. Native PyTorch won the two larger single-worker
+FP16 cases by 1.54× and 2.04×. GoAI won the other ten cases.
+
+The [first sweep](../internal/benchcompare/leadership/evidence/m2-half-rope-20270102/timings.csv)
+compares the initial per-pair xPos branch (pilot) against separate
+loops (direct), a 1.08–1.21× improvement. The
+[scheduling control](../internal/benchcompare/leadership/evidence/m2-half-rope-20270102/control.csv)
+uses separate loops as the pilot. Counting cached rotations by element
+between 131072 and 262143 elements let the pool reuse active workers.
+This improved the medium eight-worker FP16 and BF16 cases by 1.22×
+and 1.05×. Single-worker medians drifted up to 11% slower even though
+the scheduling change only affects parallel execution.
+
+Run `CGO_ENABLED=0 go test -c -o /tmp/rope ./nn` followed by
+`python internal/benchcompare/rope_half_compare.py /tmp/rope`.
+For the optional pilot argument supply a second binary built with the
+original `width*8` scheduling weight for all shapes.
+
 ## Half RMSNorm training on Apple M2 Pro, 2027-01-02
 
 CPU RMSNorm now accepts matching FP16 or BF16 input, scale and
