@@ -215,8 +215,14 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 			if silu != nil {
 				// Match (g * sigmoid) * correction, with no intermediate narrowing.
 				for j, w := range words {
-					f := silu[w]
-					v[j] = float32(float64(v[j]) * f.sigmoid * f.correction)
+					f, upstream := silu[w], float64(v[j])
+					// When both factors are NaNs, operand placement can select
+					// a different sign or payload. Replay the scalar expression.
+					if math.IsNaN(f.sigmoid) && math.IsNaN(upstream) {
+						v[j] = float32(k.scalar(gateValue(dt, w), upstream))
+					} else {
+						v[j] = float32(upstream * f.sigmoid * f.correction)
+					}
 				}
 			} else {
 				for j, w := range words {
