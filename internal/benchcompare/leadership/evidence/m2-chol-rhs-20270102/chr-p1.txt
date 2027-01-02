@@ -1,0 +1,180 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkCholBatch/tail/first                 31           5500762 ns/op         4842168 B/op         11 allocs/op
+BenchmarkCholBatch/tail/warm                 235            763446 ns/op          106840 B/op          5 allocs/op
+BenchmarkCholBatch/multi/first                12          14615264 ns/op         8651449 B/op         11 allocs/op
+BenchmarkCholBatch/multi/warm                 49           3616853 ns/op          262488 B/op          5 allocs/op
+BenchmarkCholBatch/large/first                14          11894616 ns/op         8397473 B/op         10 allocs/op
+BenchmarkCholBatch/large/warm                234            768238 ns/op            8512 B/op          4 allocs/op
+BenchmarkCholBatch/uneven/first               25           7464632 ns/op         5096120 B/op         11 allocs/op
+BenchmarkCholBatch/uneven/warm                66           2564872 ns/op          164184 B/op          5 allocs/op
+BenchmarkCholBatch/wide/first                 19           9341443 ns/op         5112504 B/op         11 allocs/op
+BenchmarkCholBatch/wide/warm                  38           4527314 ns/op          393560 B/op          5 allocs/op
+BenchmarkCholBatch/dense/first               100           1749607 ns/op         2130590 B/op         10 allocs/op
+BenchmarkCholBatch/dense/warm                591            303366 ns/op           33088 B/op          4 allocs/op
+BenchmarkSPDReuse/mid/reuse                 1058            170457 ns/op            9792 B/op          4 allocs/op
+BenchmarkSPDReuse/tail/reuse                 240            745280 ns/op          106840 B/op          5 allocs/op
+BenchmarkSPDReuse/multi/reuse                 49           3623718 ns/op          262488 B/op          5 allocs/op
+BenchmarkSPDReuse/dense/reuse                584            303827 ns/op           33088 B/op          4 allocs/op
+BenchmarkSPDReuse/large/reuse                234            767922 ns/op            8512 B/op          4 allocs/op
+BenchmarkSPDReuse/many/reuse                 176           1012708 ns/op          262488 B/op          5 allocs/op
+BenchmarkSPDWorkload/mid/solve               231            772745 ns/op         1189767 B/op          9 allocs/op
+BenchmarkSPDWorkload/tail/solve               33           5488254 ns/op         4842144 B/op         10 allocs/op
+BenchmarkSPDWorkload/multi/solve              12          14702917 ns/op         8651425 B/op         10 allocs/op
+BenchmarkSPDWorkload/dense/solve              99           1727915 ns/op         2130565 B/op          9 allocs/op
+BenchmarkSPDWorkload/large/solve              14          11784298 ns/op         8397449 B/op          9 allocs/op
+BenchmarkSPDWorkload/many/solve              147           1213787 ns/op          787100 B/op         10 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkCholBatch/tail/first                 32           5354108 ns/op         4842193 B/op         12 allocs/op
+BenchmarkCholBatch/tail/warm                 295            618407 ns/op          106848 B/op          5 allocs/op
+BenchmarkCholBatch/multi/first                12          14135017 ns/op         8651520 B/op         13 allocs/op
+BenchmarkCholBatch/multi/warm                 69           2526126 ns/op          262496 B/op          5 allocs/op
+BenchmarkCholBatch/large/first                14          12020098 ns/op         8397458 B/op         11 allocs/op
+BenchmarkCholBatch/large/warm                231            774194 ns/op            8480 B/op          4 allocs/op
+BenchmarkCholBatch/uneven/first               25           7045108 ns/op         5096193 B/op         13 allocs/op
+BenchmarkCholBatch/uneven/warm                78           2245418 ns/op          164192 B/op          5 allocs/op
+BenchmarkCholBatch/wide/first                 24           7517708 ns/op         5112580 B/op         13 allocs/op
+BenchmarkCholBatch/wide/warm                  58           2940682 ns/op          393568 B/op          5 allocs/op
+BenchmarkCholBatch/dense/first               100           1651481 ns/op         2130565 B/op         10 allocs/op
+BenchmarkCholBatch/dense/warm                870            206547 ns/op           33056 B/op          4 allocs/op
+BenchmarkSPDReuse/mid/reuse                 1059            170525 ns/op            9760 B/op          4 allocs/op
+BenchmarkSPDReuse/tail/reuse                 288            623657 ns/op          106848 B/op          5 allocs/op
+BenchmarkSPDReuse/multi/reuse                 69           2542834 ns/op          262496 B/op          5 allocs/op
+BenchmarkSPDReuse/dense/reuse                849            207120 ns/op           33056 B/op          4 allocs/op
+BenchmarkSPDReuse/large/reuse                231            770131 ns/op            8480 B/op          4 allocs/op
+BenchmarkSPDReuse/many/reuse                 229            786561 ns/op          262496 B/op          5 allocs/op
+BenchmarkSPDWorkload/mid/solve               226            785746 ns/op         1189736 B/op          9 allocs/op
+BenchmarkSPDWorkload/tail/solve               32           5372327 ns/op         4842152 B/op         10 allocs/op
+BenchmarkSPDWorkload/multi/solve              12          13821403 ns/op         8651433 B/op         10 allocs/op
+BenchmarkSPDWorkload/dense/solve             100           1653747 ns/op         2130533 B/op          9 allocs/op
+BenchmarkSPDWorkload/large/solve              14          11798312 ns/op         8397417 B/op          9 allocs/op
+BenchmarkSPDWorkload/many/solve              180            999204 ns/op          787109 B/op         10 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkCholBatch/tail/first                 28           5491024 ns/op         4842193 B/op         12 allocs/op
+BenchmarkCholBatch/tail/warm                 286            625882 ns/op          106848 B/op          5 allocs/op
+BenchmarkCholBatch/multi/first                12          14348139 ns/op         8651520 B/op         13 allocs/op
+BenchmarkCholBatch/multi/warm                 69           2530842 ns/op          262496 B/op          5 allocs/op
+BenchmarkCholBatch/large/first                14          11963833 ns/op         8397457 B/op         11 allocs/op
+BenchmarkCholBatch/large/warm                231            774302 ns/op            8480 B/op          4 allocs/op
+BenchmarkCholBatch/uneven/first               24           7200859 ns/op         5096194 B/op         13 allocs/op
+BenchmarkCholBatch/uneven/warm                78           2244909 ns/op          164192 B/op          5 allocs/op
+BenchmarkCholBatch/wide/first                 24           7427368 ns/op         5112576 B/op         13 allocs/op
+BenchmarkCholBatch/wide/warm                  60           2911934 ns/op          393568 B/op          5 allocs/op
+BenchmarkCholBatch/dense/first               100           1610430 ns/op         2130565 B/op         10 allocs/op
+BenchmarkCholBatch/dense/warm                872            206308 ns/op           33056 B/op          4 allocs/op
+BenchmarkSPDReuse/mid/reuse                 1054            171931 ns/op            9760 B/op          4 allocs/op
+BenchmarkSPDReuse/tail/reuse                 286            624293 ns/op          106848 B/op          5 allocs/op
+BenchmarkSPDReuse/multi/reuse                 69           2547098 ns/op          262496 B/op          5 allocs/op
+BenchmarkSPDReuse/dense/reuse                846            207576 ns/op           33056 B/op          4 allocs/op
+BenchmarkSPDReuse/large/reuse                234            767821 ns/op            8480 B/op          4 allocs/op
+BenchmarkSPDReuse/many/reuse                 230            779982 ns/op          262496 B/op          5 allocs/op
+BenchmarkSPDWorkload/mid/solve               230            780929 ns/op         1189736 B/op          9 allocs/op
+BenchmarkSPDWorkload/tail/solve               33           5304736 ns/op         4842152 B/op         10 allocs/op
+BenchmarkSPDWorkload/multi/solve              13          13703747 ns/op         8651432 B/op         10 allocs/op
+BenchmarkSPDWorkload/dense/solve             100           1614511 ns/op         2130533 B/op          9 allocs/op
+BenchmarkSPDWorkload/large/solve              14          11720789 ns/op         8397417 B/op          9 allocs/op
+BenchmarkSPDWorkload/many/solve              180            990999 ns/op          787109 B/op         10 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkCholBatch/tail/first                 31           5537931 ns/op         4842168 B/op         11 allocs/op
+BenchmarkCholBatch/tail/warm                 234            765803 ns/op          106840 B/op          5 allocs/op
+BenchmarkCholBatch/multi/first                12          14829642 ns/op         8651449 B/op         11 allocs/op
+BenchmarkCholBatch/multi/warm                 49           3610883 ns/op          262488 B/op          5 allocs/op
+BenchmarkCholBatch/large/first                14          11914363 ns/op         8397476 B/op         10 allocs/op
+BenchmarkCholBatch/large/warm                232            770382 ns/op            8512 B/op          4 allocs/op
+BenchmarkCholBatch/uneven/first               25           7216668 ns/op         5096120 B/op         11 allocs/op
+BenchmarkCholBatch/uneven/warm                72           2455472 ns/op          164184 B/op          5 allocs/op
+BenchmarkCholBatch/wide/first                 20           9049606 ns/op         5112504 B/op         11 allocs/op
+BenchmarkCholBatch/wide/warm                  38           4477357 ns/op          393560 B/op          5 allocs/op
+BenchmarkCholBatch/dense/first               100           1751028 ns/op         2130589 B/op         10 allocs/op
+BenchmarkCholBatch/dense/warm                590            303382 ns/op           33088 B/op          4 allocs/op
+BenchmarkSPDReuse/mid/reuse                 1060            170484 ns/op            9792 B/op          4 allocs/op
+BenchmarkSPDReuse/tail/reuse                 236            762272 ns/op          106840 B/op          5 allocs/op
+BenchmarkSPDReuse/multi/reuse                 49           3619651 ns/op          262488 B/op          5 allocs/op
+BenchmarkSPDReuse/dense/reuse                583            304120 ns/op           33088 B/op          4 allocs/op
+BenchmarkSPDReuse/large/reuse                232            767965 ns/op            8512 B/op          4 allocs/op
+BenchmarkSPDReuse/many/reuse                 177           1011415 ns/op          262488 B/op          5 allocs/op
+BenchmarkSPDWorkload/mid/solve               229            785463 ns/op         1189767 B/op          9 allocs/op
+BenchmarkSPDWorkload/tail/solve               32           5520124 ns/op         4842144 B/op         10 allocs/op
+BenchmarkSPDWorkload/multi/solve              12          14844090 ns/op         8651425 B/op         10 allocs/op
+BenchmarkSPDWorkload/dense/solve             100           1751684 ns/op         2130565 B/op          9 allocs/op
+BenchmarkSPDWorkload/large/solve              14          11958726 ns/op         8397449 B/op          9 allocs/op
+BenchmarkSPDWorkload/many/solve              145           1230931 ns/op          787101 B/op         10 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkCholBatch/tail/first                 31           5534164 ns/op         4842168 B/op         11 allocs/op
+BenchmarkCholBatch/tail/warm                 234            767228 ns/op          106840 B/op          5 allocs/op
+BenchmarkCholBatch/multi/first                12          14819358 ns/op         8651449 B/op         11 allocs/op
+BenchmarkCholBatch/multi/warm                 49           3660833 ns/op          262488 B/op          5 allocs/op
+BenchmarkCholBatch/large/first                14          12191664 ns/op         8397473 B/op         10 allocs/op
+BenchmarkCholBatch/large/warm                222            792204 ns/op            8512 B/op          4 allocs/op
+BenchmarkCholBatch/uneven/first               25           7425743 ns/op         5096120 B/op         11 allocs/op
+BenchmarkCholBatch/uneven/warm                67           2510694 ns/op          164184 B/op          5 allocs/op
+BenchmarkCholBatch/wide/first                 20           9151788 ns/op         5112504 B/op         11 allocs/op
+BenchmarkCholBatch/wide/warm                  37           4664930 ns/op          393560 B/op          5 allocs/op
+BenchmarkCholBatch/dense/first               100           1786555 ns/op         2130589 B/op         10 allocs/op
+BenchmarkCholBatch/dense/warm                567            316528 ns/op           33088 B/op          4 allocs/op
+BenchmarkSPDReuse/mid/reuse                 1016            177571 ns/op            9792 B/op          4 allocs/op
+BenchmarkSPDReuse/tail/reuse                 228            785023 ns/op          106840 B/op          5 allocs/op
+BenchmarkSPDReuse/multi/reuse                 45           3774432 ns/op          262488 B/op          5 allocs/op
+BenchmarkSPDReuse/dense/reuse                556            317869 ns/op           33088 B/op          4 allocs/op
+BenchmarkSPDReuse/large/reuse                214            838084 ns/op            8512 B/op          4 allocs/op
+BenchmarkSPDReuse/many/reuse                 169           1058950 ns/op          262488 B/op          5 allocs/op
+BenchmarkSPDWorkload/mid/solve               220            810342 ns/op         1189768 B/op          9 allocs/op
+BenchmarkSPDWorkload/tail/solve               31           5756653 ns/op         4842144 B/op         10 allocs/op
+BenchmarkSPDWorkload/multi/solve              10          15224683 ns/op         8651425 B/op         10 allocs/op
+BenchmarkSPDWorkload/dense/solve              98           1788379 ns/op         2130565 B/op          9 allocs/op
+BenchmarkSPDWorkload/large/solve              14          12078554 ns/op         8397449 B/op          9 allocs/op
+BenchmarkSPDWorkload/many/solve              141           1258306 ns/op          787100 B/op         10 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/linalg
+cpu: Apple M2 Pro
+BenchmarkCholBatch/tail/first                 32           5398038 ns/op         4842193 B/op         12 allocs/op
+BenchmarkCholBatch/tail/warm                 288            624135 ns/op          106848 B/op          5 allocs/op
+BenchmarkCholBatch/multi/first                12          14293146 ns/op         8651526 B/op         13 allocs/op
+BenchmarkCholBatch/multi/warm                 69           2522659 ns/op          262496 B/op          5 allocs/op
+BenchmarkCholBatch/large/first                14          11810693 ns/op         8397458 B/op         11 allocs/op
+BenchmarkCholBatch/large/warm                214            836371 ns/op            8480 B/op          4 allocs/op
+BenchmarkCholBatch/uneven/first               25           7180622 ns/op         5096192 B/op         13 allocs/op
+BenchmarkCholBatch/uneven/warm                75           2246212 ns/op          164192 B/op          5 allocs/op
+BenchmarkCholBatch/wide/first                 24           7625257 ns/op         5112576 B/op         13 allocs/op
+BenchmarkCholBatch/wide/warm                  60           2981642 ns/op          393568 B/op          5 allocs/op
+BenchmarkCholBatch/dense/first               100           1641130 ns/op         2130565 B/op         10 allocs/op
+BenchmarkCholBatch/dense/warm                855            206408 ns/op           33056 B/op          4 allocs/op
+BenchmarkSPDReuse/mid/reuse                 1051            170658 ns/op            9760 B/op          4 allocs/op
+BenchmarkSPDReuse/tail/reuse                 286            625455 ns/op          106848 B/op          5 allocs/op
+BenchmarkSPDReuse/multi/reuse                 69           2542993 ns/op          262496 B/op          5 allocs/op
+BenchmarkSPDReuse/dense/reuse                856            206849 ns/op           33056 B/op          4 allocs/op
+BenchmarkSPDReuse/large/reuse                234            767133 ns/op            8480 B/op          4 allocs/op
+BenchmarkSPDReuse/many/reuse                 228            795174 ns/op          262496 B/op          5 allocs/op
+BenchmarkSPDWorkload/mid/solve               228            788694 ns/op         1189736 B/op          9 allocs/op
+BenchmarkSPDWorkload/tail/solve               33           5366949 ns/op         4842152 B/op         10 allocs/op
+BenchmarkSPDWorkload/multi/solve              12          13882830 ns/op         8651433 B/op         10 allocs/op
+BenchmarkSPDWorkload/dense/solve             100           1650534 ns/op         2130533 B/op          9 allocs/op
+BenchmarkSPDWorkload/large/solve              14          11976030 ns/op         8397417 B/op          9 allocs/op
+BenchmarkSPDWorkload/many/solve              177           1015326 ns/op          787108 B/op         10 allocs/op
+PASS
