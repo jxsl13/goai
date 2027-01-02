@@ -44,6 +44,12 @@ func SymEigInPlace(z []float64, n int) (vals []float64, vecs [][]float64) {
 	if n == 0 {
 		return nil, nil
 	}
+	if n >= 64 {
+		input := eigenInput{n: n, flat: z}
+		if cuts := input.cuts(); cuts != nil {
+			return input.blocks(n, cuts)
+		}
+	}
 	d := make([]float64, n) // diagonal / eigenvalues
 	e := make([]float64, n) // subdiagonal
 	zc := tred2(z, n, d, e)

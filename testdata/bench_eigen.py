@@ -16,7 +16,8 @@ from threadpoolctl import threadpool_limits
 
 SHAPES = {"small": (32, 4), "odd": (129, 9), "dense": (256, 16), "large": (512, 32),
           "clustered": (256, 12), "blocks": (512, 24), "diagonal": (512, 16),
-          "tridiagonal": (512, 16)}
+          "tridiagonal": (512, 16),
+          "uneven": (385, 13), "bridge": (385, 13)}
 
 
 def measure(run, rounds):

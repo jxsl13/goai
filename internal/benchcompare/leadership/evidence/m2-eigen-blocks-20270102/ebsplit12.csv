@@ -1,0 +1,7 @@
+case,operation,workers,numpy_split_ns,residual
+blocks,full,12,1186917,1.1302659059655151e-15
+blocks,top,12,1137208,3.8603803719876786e-16
+diagonal,full,12,21416,0.0
+diagonal,top,12,7541,0.0
+uneven,full,12,2324625,1.7867559005389804e-15
+uneven,top,12,2272708,5.544581841340239e-16
