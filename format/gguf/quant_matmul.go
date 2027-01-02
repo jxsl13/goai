@@ -240,7 +240,8 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 // QMatMulF32 permits native float32 accumulation for supported quantized
 // products. Short Q5_0 projections on M2 can use vector partial sums.
 // ARM64 can share Q4_K weight decoding across two input rows,
-// using the single-row block reduction for each. Eligible M2 products in
+// using the single-row block reduction for each. On M2, Q8_0 batches of at
+// least 16 rows can use F32 AMX panels in SIMD builds. Eligible M2 products in
 // macOS cgo builds can round operands to F16 before F32 accumulation. It falls back to QMatMul's
 // arithmetic if native accumulation is unavailable.
 func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.Tensor, error) {
@@ -599,6 +600,11 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 	}
 	dequantInto := func(scratch []float32, ni int) {
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
+	}
+	// Q8_0 reuses the F32 panel decoder. Keep both operands in F32 and
+	// leave short inputs on their original path.
+	if allowF32 && m >= 16 && qt == Q8_0 && xf32 != nil && quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) {
+		return out, nil
 	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
 		if m == 2 && qt == Q4_K && q4kTwoInputsNative != nil && q4kTwoInputsNative(xf32, weight, outf, n, k, rowBytes) {

@@ -352,3 +352,83 @@ export GOAI_BENCH_PYTHIA_GGUF=/path/to/pythia-70m.Q8_0.gguf
 export GOAI_BENCH_MAMBA_GGUF=/path/to/mamba-370m-hf.Q8_0.gguf
 GOEXPERIMENT=simd go test ./nlp -run 'TestQuantGPTNeoXPrefillState|TestQuantMambaPrefillState|TestPromptCacheSurvivesWorkspaceReuse|TestPromptRotaryMatchesCPU' -count=1
 ```
+
+## Q8_0 prefill with FP32 AMX panels
+
+On supported Apple Silicon, the SIMD CPU backend can use the
+existing float32 AMX panel kernel for Q8_0 projections with at
+least 16 input rows. The kernel checks the hardware, matrix
+size and 32-column alignment. The GGUF decoder widens Q8_0
+weights into temporary float32 panels. Activations stay in
+float32. The order of accumulation can change scores and tokens.
+This applies to eligible CPU dispatch with `GOEXPERIMENT=simd`
+and to `gguf.QMatMulF32`. The ordinary `gguf.QMatMul` and
+the single-row and decode-order interfaces are unchanged.
+
+Two experiments motivated that choice. The
+[ggml CPU type table](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/ggml-cpu.c)
+pairs Q8_0 weights with Q8_0 activations. An integer prototype
+changed 6 of 48 teacher-forced top choices on Pythia 70M and
+1 of 48 on Mamba 370M. A second prototype reproduced all 16
+floating-point partial sums of the NEON kernel with separate
+AMX products. It preserved the sampled scores but was slower.
+Neither prototype shipped.
+
+### Qwen3 0.6B CPU timing
+
+Use Go 1.27.5, M2 Pro, SIMD, 12 logical CPUs and
+`Qwen3-0.6B-Q8_0.gguf`. Follow the
+[Pythia timing protocol](#pythia-70m-q8_0-results), substituting
+`665c07f66` as parent. The two GoAI runs use QuantLlama.Generate
+on the CPU backend. Run parent, llama.cpp without BLAS, revision
+and then reverse, twice. Run a second control with BLAS loaded
+in four separate processes. Both llama.cpp controls use eight
+CPU threads and no GPU offload. Report median milliseconds to
+one greedy output after warming each process with three tokens.
+
+| Inputs | Parent | Revision | llama.cpp with BLAS | llama.cpp without BLAS |
+| --- | --- | --- | --- | --- |
+| 1 | 16.37 | 17.88 | 7.43 | 7.18 |
+| 2 | 51.43 | 55.39 | 8.48 | 8.14 |
+| 8 | 73.39 | 68.77 | 10.75 | 11.11 |
+| 16 | 70.34 | 56.22 | 16.84 | 18.74 |
+| 31 | 105.47 | 74.18 | 33.69 | 31.81 |
+| 32 | 98.20 | 64.98 | 29.16 | 29.01 |
+| 33 | 118.96 | 78.28 | 26.70 | 32.59 |
+| 64 | 178.80 | 110.24 | 56.51 | 68.09 |
+| 128 | 266.21 | 141.44 | 101.46 | 124.70 |
+| 256 | 456.19 | 258.09 | 248.46 | 307.81 |
+| 512 | 876.27 | 499.25 | 673.38 | 810.37 |
+
+At 512 inputs the revision led the faster control by 1.35×.
+Two additional BLAS runs per thread count averaged 923, 828
+and 790 ms at six, ten and twelve threads. llama.cpp led at
+256 inputs and below. One and two inputs were slower in the
+revision despite bypassing this change. Treat differences below
+16 inputs as run variation. At 32 inputs the two GoAI builds
+selected token 220 and llama.cpp selected 271.
+
+### Numerical checks
+
+Compare all-position Forward scores on Pythia 70M and Mamba
+370M Q8_0 for 8, 16, 31, 32, 64 and 128 inputs. The top choice
+agreed at all 558 positions across the two models. The maximum
+relative L2 error over the full matrices was below 0.000004.
+On Qwen3, all 36 greedy choices in the prior score protocol
+agreed with the parent. Use the same twelve prompts as the
+[IQ4_XS quality check](perf-notes-omlx.md#separate-arithmetic-and-quality-checks)
+and repeat with one to four copies of an instruction
+prepended so that even short examples trigger the new path.
+All 96 top choices agreed. The mean KL divergence from parent
+to revision was about 4.8e-12 nats. These screens do not
+establish quality parity on longer generations.
+
+Compare 512 × 512, 3072 × 1024 and 1024 × 3072 projections
+at 16, 32, 64 and 128 rows. Median speedups ranged from 1.18×
+to 2.22×. The tests also exercise nonzero storage offsets, an
+incomplete column tile, truncated weights and nonfinite fallback.
+
+```sh
+GOEXPERIMENT=simd go test ./format/gguf ./backend/cpu -run '^Test(KQuantAMXF32Prefill|Q8AMXPromptDispatch)$' -count=1
+GOEXPERIMENT=simd go test ./backend/cpu -run '^$' -bench '^BenchmarkQ8AMXPrompt$' -benchtime=100ms -count=3
+```

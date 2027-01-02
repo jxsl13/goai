@@ -37,7 +37,7 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 	for i := range matrix.Storage().F32() {
 		matrix.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
 	}
-	for _, qt := range []QuantType{Q4_K, Q6_K, Q5_0} {
+	for _, qt := range []QuantType{Q4_K, Q6_K, Q5_0, Q8_0} {
 		raw, err := Quantize(matrix, qt)
 		if err != nil {
 			t.Fatal(err)
@@ -65,7 +65,7 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if qt == Q5_0 {
+				if qt == Q5_0 || qt == Q8_0 && rows >= bf16amx.MinKQuantRows {
 					fast, err := QMatMulF32(x, raw, qt, n, k)
 					if err != nil {
 						t.Fatal(err)
@@ -73,7 +73,7 @@ func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
 					if rows <= 4 {
 						checkQ50Short(t, fast.Storage().F32(), data, raw, rows, n, k)
 					} else if !slices.Equal(fast.Storage().F32(), output) {
-						t.Fatal("Q5_0 skipped the FP32 tile")
+						t.Fatalf("quant type %v skipped the FP32 tile", qt)
 					}
 				}
 				for i, want := range exact.Storage().F32() {

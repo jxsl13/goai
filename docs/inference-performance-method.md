@@ -2440,6 +2440,13 @@ Compare complete output and response time in both cases.
      also removes conversions, and report allocation traffic and
      request latency separately.
      [Prompt workspace and rotary angles](perf-notes-quant-generation.md#prompt-workspace-and-rotary-angle-reuse).
+242. Inspect existing matrix kernels for formats excluded by the
+     dispatcher. Change only the format gate in the first experiment.
+     Compare integer activation rounding, reordered floating-point
+     accumulation and the original reduction order separately.
+     Check all-position scores and long prompts, then repeat against
+     the fastest external configuration for each input length.
+     [Q8_0 FP32 AMX panels](perf-notes-quant-generation.md#q8_0-prefill-with-fp32-amx-panels).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
