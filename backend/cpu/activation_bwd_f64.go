@@ -68,19 +68,22 @@ func geluGradFromGaussian(x, grad, erf, gaussian float64) float64 {
 // destination, then replaces it with g·σ(x)(1+x(1−σ(x))).
 func siluBackwardF64KernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && in[0].Dtype() == tensor.F64 && in[1].Dtype() == tensor.F64 && in[1].Shape().Equal(in[0].Shape()) {
-		xc, gc := in[0].Contiguous(), in[1].Contiguous()
 		dx := tensor.NewOn(ctx.Device(), tensor.F64, in[0].Shape())
-		xs, gs, ds := xc.Storage().F64(), gc.Storage().F64(), dx.Storage().F64()
-		parallel(len(ds), func(lo, hi int) {
-			vsigmoidF64(ds[lo:hi], xs[lo:hi]) // vectorized σ(x)
-			for i := lo; i < hi; i++ {
-				si := ds[i]
-				ds[i] = gs[i] * si * (1 + xs[i]*(1-si))
-			}
-		})
+		siluGradToF64(dx, in[0], in[1])
 		return []*tensor.Tensor{dx}, nil
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpSiLUBackward, in, attrs)
+}
+
+func siluGradToF64(dx, x, g *tensor.Tensor) {
+	xs, gs, ds := binaryF64(x), binaryF64(g), dx.Storage().F64()[:x.Numel()]
+	parallel(len(ds), func(lo, hi int) {
+		vsigmoidF64(ds[lo:hi], xs[lo:hi]) // vectorized σ(x)
+		for i := lo; i < hi; i++ {
+			si := ds[i]
+			ds[i] = gs[i] * si * (1 + xs[i]*(1-si))
+		}
+	})
 }
 
 func init() {
