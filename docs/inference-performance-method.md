@@ -2510,7 +2510,6 @@ Compare complete output and response time in both cases.
      reuse padding at the wrong stride. Compare the live rows
      with a complete tile and guard the residual beyond them.
      [Uneven cold prompts](perf-notes-omlx.md#uneven-cold-prompts-on-m2-pro).
-
 247. Separate the stride of a packed activation from the number
      of tiles a group consumes. Hold the stride fixed and vary the
      live tiles per group. Count packs, compare every output bit
@@ -2518,6 +2517,15 @@ Compare complete output and response time in both cases.
      row. Repeat just before and after the slice count changes.
      One correct first slice can conceal a wrong stride in later
      slices. [Shared K-quant packs](perf-notes-omlx.md#shared-k-quant-packs).
+
+248. Compare engines at the same inference boundary. Supply identical
+     token IDs from a deterministic integer sequence and the same GGUF.
+     Request the final vocabulary row only. Synchronize and copy it to
+     host memory before stopping the timer. Verify GPU offload and clear
+     the sequence before every call. Reverse the order of the engines.
+     Measure candidate drift against both the parent and an external
+     engine so existing differences are visible.
+     [Matched Metal prompts](perf-notes-omlx.md#matched-metal-prompts).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

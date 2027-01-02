@@ -431,9 +431,9 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				t.Fatal(err)
 			}
 			defer weight.Close()
-			referenceRows := 256
-			if !aligned && tc.qt != gguf.Q5_K {
-				referenceRows = 512
+			referenceRows := 512
+			if tc.qt == gguf.Q5_K {
+				referenceRows = 128
 			}
 			input := make([]float32, referenceRows*k)
 			for i := range input {
@@ -542,7 +542,12 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			if aligned {
 				// These widths also qualify for row-major expansion.
 				// Check both output grids at the direct crossover.
-				for _, rows := range []int{25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 128, 129, 144, 145, 168, 169, 192, 193, 224, 225, 255, 256} {
+				for _, rows := range []int{
+					25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 128,
+					129, 144, 145, 168, 169, 192, 193, 224, 225, 255, 256,
+					257, 280, 281, 320, 321, 336, 337, 384, 385, 392, 393, 448,
+					449, 457, 465, 473, 481, 489, 497, 511,
+				} {
 					check(rows)
 				}
 				return

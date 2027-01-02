@@ -8560,7 +8560,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
     // Keep the compact pack within 512 x 16384 half values (16 MiB).
     // The stride is rounded to a multiple of eight tiles. Q4_K and Q6_K
-    // divide only the live tiles across the slices, saving matrix work.
+    // use this upper bound per slice. The shader skips unused tiles.
     const bool sharedPack = m > 128;
     const uint16_t liveTiles = (m + 7) / 8;
     uint16_t packedTiles = liveTiles, tiles = liveTiles;
@@ -8576,7 +8576,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
                 return NO;
             }
             tiles = 8;
-        } else if ((qt == 12 || qt == 14) && m <= 256) {
+        } else if ((qt == 12 || qt == 14) && m < 512) {
             tiles = (liveTiles + slices - 1) / slices;
         } else {
             return NO;
@@ -10313,11 +10313,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if ((qtype == 8 || (qtype == 1000 && groupedPrefill)) &&
         encode_quant_prefill_f32(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype == 1000)) return 0;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
-    // One pack feeds up to four slices without expanding uncached
+    // One pack feeds up to eight slices without expanding uncached
     // weights. Preserve the existing 128-row path for wider inputs.
     const bool directTiles = gDeviceIsM2Pro && allowHalf && cacheWeights == MTLProjectionScratch &&
         K >= 2048 && (qtype == 12 || qtype == 14) &&
-        (M == 128 || (M > 128 && M <= 256 && K <= 16384 && N % 8 == 0));
+        (M == 128 || (M > 128 && M < 512 && K <= 16384 && N % 8 == 0));
     if (!ordinaryCache && !directTiles && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
             cacheWeights == MTLProjectionBatchCache, allowHalf)) return 0;

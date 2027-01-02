@@ -8633,3 +8633,101 @@ Minimum cosine was 0.9999985 and maximum softmax total variation
 was 0.001754. Within each build every replay matched bit for bit.
 This checks for regressions against the parent. Shared model or
 tokenizer errors require a separate external reference.
+
+## Matched Metal prompts
+
+At 257 tokens a Qwen3.5 2B Q4_K_M prompt took 195.5 ms, up
+from 159.4 ms at 256 on `6cd8d6a27`. Extend the
+[shared K-quant pack](#shared-k-quant-packs) through 511 rows.
+Keep the same device, format, cache and shape restrictions.
+A separate experiment moved mapped feed-forward fusion down
+to 257 rows. That raised 9B time at 257 rows from 766 to
+846 ms, so fusion still starts at 512.
+
+### Skip unused tiles within a pack
+
+The physical stride still covers whole 64-row slices. Let T
+be the number of live eight-row tiles, S the number of slices
+and W the ceiling of T/S. Give the first S×W−T slices W−1
+tiles each. The rest get W tiles. Subtract the count of earlier
+short slices from each slice's original start. Both loop bounds
+are compile-time constants for the Metal matrix accumulators.
+
+For example, 449 rows need 57 tiles across eight groups. Seven
+groups get seven tiles and the last gets eight. At 449 tokens
+on 9B, equal groups took 1314 ms and mixed lengths took 1243 ms
+in a single screen. Across 19 prompt lengths on each of 2B and
+9B, the two schedules returned byte-identical final score vectors.
+Test all eight possible counts of shorter groups with Q4_K and
+Q6_K. Compare against separate eight-row products bit for bit
+and verify the guard row after the live outputs.
+
+### Measure the same operation across engines
+
+On M2 Pro, compare Go 1.27.5 cgo SIMD against
+[llama.cpp b13895](https://github.com/ggml-org/llama.cpp/releases/tag/b13895).
+Use the same Q4_K_M files and 1024 context positions in both
+engines. At zero-based position `i` use the token ID
+`32 + (101*i + 71*(i/13)) % 4096` with integer division.
+Do not add a chat template or extra tokens.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/metal -run '^TestMappedPrefillSharedPack$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkMetalMatchedPrefill$' -benchtime=2x
+```
+
+Set `GOAI_BENCH_PREFILL_GGUF` to each checkpoint. GoAI uses
+`NewMetalFromGGUF` and `StepNLastInto` at position zero.
+In llama.cpp request all layers on Metal, with a 1024-token
+batch and 512-token microbatch. Clear sequence memory with
+`llama_memory_clear(mem, false)` before timing. Populate a
+`llama_batch_ext` for sequence zero with explicit positions.
+Enable logits only for the final token. Time `llama_process`
+in decode mode through synchronization and copying the complete
+final float vector to caller-owned host memory.
+
+Run the parent, candidate and llama.cpp in order and then in
+reverse order. Use a fresh process for each model and build.
+Warm each length once per process, time two calls and average
+the resulting four samples. The separate correctness harness
+also feeds GoAI the next two fixed IDs after the timed calls.
+No model loading, tokenization or sampling enters these timings.
+
+### Matched results and limits
+
+Measure 256, 257, 280, 281, 320, 321, 384, 385, 448, 449,
+511 and 512 tokens. Take the median of the ten ratios of mean
+times between 257 and 511 inclusive. The last three columns
+give milliseconds at 257 tokens.
+
+| Q4_K_M model | Speedup vs parent | Speedup vs llama.cpp | Parent | Revised | llama.cpp |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5 2B | 1.118× | 1.155× | 195.49 | 170.81 | 206.04 |
+| Qwen3.5 9B | 1.057× | 1.231× | 764.02 | 724.99 | 939.95 |
+| Qwen3 4B Instruct 2507 | 1.164× | 1.170× | 474.29 | 393.35 | 479.60 |
+| Phi-4 Mini Instruct | 1.129× | 1.078× | 443.72 | 384.51 | 430.76 |
+| LFM2.5 1.2B Instruct | 1.186× | 1.156× | 135.71 | 110.64 | 134.75 |
+
+All 50 interior cases improved over the parent. At 256 tokens
+latency rose by 0.3–1.2% across the five models. At 512 the
+largest absolute change was under 0.2%. GoAI took less time
+than llama.cpp across all 60 measured prompts. This covers
+one synthetic ID sequence, one device and final-row prefill.
+
+All 180 GoAI vectors retained the parent top token with minimum
+cosine 0.9999974 and maximum softmax total variation 0.001978.
+Within each build all replayed vectors matched byte for byte.
+The candidate and llama.cpp agreed on 58 of 60 prompt top tokens,
+with minimum cosine 0.997512 and maximum total variation 0.048204.
+The parent disagreed on the same two prompts.
+
+| Model and rows | Parent top ID and margin | Revised top ID and margin | llama.cpp top ID and margin |
+| --- | --- | --- | --- |
+| Qwen3.5 2B, 512 | 220 by 0.00430 | 220 by 0.00430 | 62 by 0.02405 |
+| Phi-4 Mini, 511 | 77 by 0.00057 | 77 by 0.00023 | 75 by 0.00584 |
+
+In both cases the two engines reversed the first two ranks.
+Margins are differences between the largest and second largest
+logits. Small distribution differences can still change greedy
+generation. The continuation checks use fixed history.
