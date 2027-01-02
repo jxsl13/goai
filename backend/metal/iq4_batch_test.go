@@ -171,14 +171,49 @@ func TestLegacyQ5FloatBatch(t *testing.T) {
 	}
 }
 
+func TestKQuantFloatGrid(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro profiling")
+	}
+	for _, format := range []struct {
+		qt    uint32
+		label string
+	}{{qtQ4_K, "qmatmul.q4_k.matrix"}, {qtQ6_K, "qmatmul.q6_k.matrix"}} {
+		for _, shape := range []struct{ k, n int }{
+			{768, 1024}, {1024, 1023}, {1024, 1152}, {2048, 1025}, {6912, 1152},
+		} {
+			k, n := shape.k, shape.n
+			t.Run(fmt.Sprintf("%s/K%d_N%d", format.label, k, n), func(t *testing.T) {
+				raw := mixedQGroupRaw(format.qt, n, k, 29)
+				w, err := uploadResident(raw, format.qt, n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+				decoded, err := gguf.Dequantize(raw, gguf.QuantType(format.qt), n*k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkQuantBatch(t, k, n, w, decoded.Storage().F32(), format.label)
+			})
+		}
+	}
+}
+
 func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float32, label string) {
 	legacy := weight.qt == qtQ5_0 || weight.qt == qtQ5_1
+	grid := weight.qt == qtQ4_K || weight.qt == qtQ6_K
 	counts := []int{2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 24, 25, 31}
 	if legacy {
 		counts = append(counts, 32, 33, 65)
 		if k == 512 && n == 256 {
 			counts = append(counts, 1024, 1025)
 		}
+	}
+	if grid {
+		// Alternate the old single-tile and new multi-tile routes to
+		// exercise the shared pipeline in either order.
+		counts = []int{9, 8, 15, 16, 17, 23, 24, 25, 31, 32, 33}
 	}
 	rows := counts[len(counts)-1]
 	rng := rand.New(rand.NewPCG(2363, 31))
@@ -218,7 +253,7 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 				t.Fatal(err)
 			}
 			defer rec.Free()
-			if err := rec.recordResidentProjection(x, weight, out, m, false, !legacy); err != nil {
+			if err := rec.recordResidentProjection(x, weight, out, m, false, !legacy && !grid); err != nil {
 				t.Fatal(err)
 			}
 			if err := rec.Finish(); err != nil {
@@ -248,6 +283,9 @@ func checkQuantBatch(t *testing.T, k, n int, weight *ResidentQWeight, w []float3
 			expected := k >= 2048 && n%32 == 0 && eligible
 			if legacy {
 				expected = k >= 512 && n >= 256 && n%32 == 0 && m >= 4 && m <= 1024
+			}
+			if grid {
+				expected = n >= 1024 && (m == 8 && k >= 2048 || m >= 9 && m <= 32 && k >= 1024)
 			}
 			if batch != expected {
 				t.Fatalf("unexpected dispatch: %v", prof.Events)

@@ -8730,24 +8730,28 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         mappedQ5Tile = q5MatrixBase + 8, singleQ5Base,
         legacyQ4MatrixBase = singleQ5Base + 8, legacyQ4MatrixTiles = 16,
         q8GateBase = legacyQ4MatrixBase + legacyQ4MatrixTiles,
-        q5Tail9 = q8GateBase + gateCount, q5Tail10, q5Tail17, q5Tail18, projectionCount
+        q5Tail9 = q8GateBase + gateCount, q5Tail10, q5Tail17, q5Tail18, q4Grid, q6Grid, projectionCount
     };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
     bool q5 = qt == 13;
     bool q6 = qt == 14;
     unsigned narrowGate = qt == 8 && mapped ? qwen_gate_shape(m, k, n) : noGate;
+    // FP32 K-quant projections reuse the eight-row pipeline. Independent
+    // groups on the second grid axis keep narrow outputs busy.
+    const bool fp32Grid = !allowHalf && (q4 || q6) && m >= 9 && m <= 32 &&
+        k >= 1024 && n >= 1024 && x != out;
     if (q4 || q5 || q6) {
-        if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > (q5 ? 64 : 8))
+        if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || (m > (q5 ? 64 : 8) && !fp32Grid))
             return false;
         // The small expert down projection benefits with two inputs.
         // Three rows amortize packing for wide output and FFN projections.
-        if (q4 && !(k == 512 && n >= 2048) &&
+        if (q4 && !fp32Grid && !(k == 512 && n >= 2048) &&
             !(m >= 3 && ((k >= 2048 && n >= 4096) || (k >= 5632 && n >= 2048))) &&
             !(m >= 4 && k >= 2048 && n >= 1024))
             return false;
         if (q5 && n < 256) return false;
-        if (q6) {
+        if (q6 && !fp32Grid) {
             // At M=2 only the vocabulary projection amortizes packing.
             int minRows = 4;
             if (k == 2048 && n >= 131072) minRows = 2;
@@ -8780,7 +8784,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     // Ordinary projections keep their full-precision one-tile pipeline.
     bool mappedTile = mapped && q5 && tiles == 1 && m >= 3 && allowHalf &&
         dense_quant_prefill_eligible(8, k, n, qt);
-    bool half = narrowGate || (legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2);
+    bool half = !fp32Grid && (narrowGate || (legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2));
     if (half && (!allowHalf || !rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
     half |= mappedTile;
     unsigned kind = q4 ? q4Matrix : q6 ? q6Matrix : (q5 ? q5MatrixBase : 0) + tiles - 1;
@@ -8791,6 +8795,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     if (tail) kind = (tiles == 2 ? q5Tail9 : q5Tail17) + tail - 1;
     else if (singleQ5) kind = singleQ5Base + tiles - 1;
     else if (mappedTile) kind = mappedQ5Tile;
+    if (fp32Grid) kind = q4 ? q4Grid : q6Grid;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
     if (narrowGate) kind = q8GateBase + narrowGate;
     static dispatch_once_t packInit, projectInit[projectionCount];
@@ -8811,10 +8816,13 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             uint16_t quant = qt;
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
-            [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+            const uint16_t groupTiles = fp32Grid ? 1 : tiles;
+            [values setConstantValue:&groupTiles type:MTLDataTypeUShort atIndex:0];
             [values setConstantValue:&singleQ5 type:MTLDataTypeBool atIndex:24];
             [values setConstantValue:&tail type:MTLDataTypeUShort atIndex:25];
-            fn = [lib newFunctionWithName:(half ? @"qk_projection_half_matrix" : @"qk_projection_matrix") constantValues:values error:NULL];
+            NSString *name = fp32Grid ? @"qk_projection_grid" :
+                half ? @"qk_projection_half_matrix" : @"qk_projection_matrix";
+            fn = [lib newFunctionWithName:name constantValues:values error:NULL];
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
@@ -8862,7 +8870,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     const NSUInteger outputs = (singleQ5 || narrowGate) ? 8 : 16;
-    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + outputs - 1) / outputs, narrowGate ? tiles : 1, 1)
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + outputs - 1) / outputs, (narrowGate || fp32Grid) ? tiles : 1, 1)
         threadsPerThreadgroup:MTLSizeMake(4 * outputs, 1, 1)];
     if (rec) recorder_end_compute_encoder(rec, enc);
     else [enc endEncoding];

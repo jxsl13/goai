@@ -129,6 +129,16 @@ func BenchmarkMetalMatchedPrefillBands(b *testing.B) {
 	})
 }
 
+// BenchmarkMetalMatchedPrefillGrid sweeps every second, third and fourth
+// eight-token tile, plus the single-tile and longer-prompt controls.
+func BenchmarkMetalMatchedPrefillGrid(b *testing.B) {
+	lengths := []int{4}
+	for n := 8; n <= 33; n++ {
+		lengths = append(lengths, n)
+	}
+	benchmarkMetalMatchedPrefill(b, 1280, lengths)
+}
+
 func benchmarkMetalMatchedPrefill(b *testing.B, capacity int, lengths []int) {
 	b.Helper()
 	path := os.Getenv("GOAI_BENCH_PREFILL_GGUF")
