@@ -1,6 +1,10 @@
 package classic
 
-import "math"
+import (
+	"cmp"
+	"math"
+	"slices"
+)
 
 // A high-frequency coordinate is worth factoring out only if its
 // value also repeats. Each row is checked again during construction.
@@ -60,6 +64,22 @@ func (p *csrRadius) prepareRadiusBounds() {
 	data := make([]float64, n+len(p.x.Values))
 	p.norms, p.posted = data[:n:n], data[n:]
 	p.fillValues(p.x, p.posted)
+	// Partition each collision-free posting into nonnegative and
+	// negative entries, keeping the values aligned with their row IDs.
+	p.signSplit = make([]int, p.x.Cols)
+	for col := range p.signSplit {
+		lo, hi := p.offsets[col], p.offsets[col+1]
+		for lo < hi {
+			if p.posted[lo] >= 0 {
+				lo++
+				continue
+			}
+			hi--
+			p.ids[lo], p.ids[hi] = p.ids[hi], p.ids[lo]
+			p.posted[lo], p.posted[hi] = p.posted[hi], p.posted[lo]
+		}
+		p.signSplit[col] = lo
+	}
 	for i, r := range p.ranges {
 		if p.l1 {
 			p.norms[i] = r.rest + math.Abs(r.value)
@@ -67,6 +87,17 @@ func (p *csrRadius) prepareRadiusBounds() {
 			p.norms[i] = r.rest + r.value*r.value
 		}
 	}
+	// Visiting the lightest rows first gives short core tests a chance
+	// to finish before constructing a posting union. For disjoint rows
+	// the norm sum also provides a monotone stopping condition.
+	slices.SortFunc(p.small, func(i, j int) int { return cmp.Compare(p.norms[i], p.norms[j]) })
+}
+
+func (p *csrRadius) signRange(col int, v float64) (int, int) {
+	if v < 0 {
+		return p.signSplit[col], p.offsets[col+1]
+	}
+	return p.offsets[col], p.signSplit[col]
 }
 
 // Every row has at most 32 entries. As in k-NN, twice the sum of
@@ -78,8 +109,9 @@ func (p *csrRadius) boundedRadius(i int, s *csrCandidates) ([]int, bool) {
 	q := p.x.row(i)
 	n := len(p.ranges)
 	budget := n
-	for _, col := range q.cols {
-		budget -= len(p.list(col))
+	for j, col := range q.cols {
+		lo, hi := p.signRange(col, q.vals[j])
+		budget -= hi - lo
 	}
 	if budget < 0 {
 		return nil, false
@@ -92,12 +124,18 @@ func (p *csrRadius) boundedRadius(i int, s *csrCandidates) ([]int, bool) {
 	}
 	tag := i + 1
 	touched := s.buf[:0]
+	// Opposite signs contribute no L1 correction. For L2 omitting
+	// negative products can only lower the distance estimate, so
+	// every accepted candidate still needs the exact predicate.
 	for j, col := range q.cols {
 		v := q.vals[j]
-		lo, hi := p.offsets[col], p.offsets[col+1]
+		lo, hi := p.signRange(col, v)
 		values := p.posted[lo:hi]
 		for a, id := range p.ids[lo:hi] {
-			term := sharedCost(v, values[a], p.l1)
+			term := v * values[a]
+			if p.l1 {
+				term = min(math.Abs(v), math.Abs(values[a]))
+			}
 			if s.seen[id] != tag {
 				s.seen[id] = tag
 				s.correction[id] = term
@@ -115,11 +153,15 @@ func (p *csrRadius) boundedRadius(i int, s *csrCandidates) ([]int, bool) {
 			out = append(out, j)
 		}
 	}
-	// A row outside the posting union has disjoint support. Both
-	// norms must fit the radius and their sum must fit up to rounding.
+	// Outside the same-sign union, every difference has magnitude
+	// at least that of either input. Both rows must be small, and
+	// the sum of their norms is a lower bound up to rounding.
 	if p.ranges[i].small {
 		for _, j := range p.small {
-			if s.seen[j] != tag && total+p.norms[j] <= p.upper {
+			if total+p.norms[j] > p.upper {
+				break
+			}
+			if s.seen[j] != tag {
 				out = append(out, j)
 			}
 		}
