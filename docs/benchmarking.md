@@ -15,6 +15,120 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Channel product gradients on Apple M2 Pro, 2027-01-02
+
+For contiguous CPU inputs and a broadcast channel vector, ARM64
+can accumulate each rounded product directly into its channel sum.
+The multiplication and addition remain separate. Half formats narrow
+twice per row to match the original multiply and reduction. The path
+requires at least 4,096 elements and a channel count divisible by 16.
+Half support requires Darwin ARM64 with the corresponding instructions.
+Non-default half rounding, half NaN results, routed operations and
+backend wrappers retain the original dispatch path.
+
+Compared with `7b3161c44`, forward and backward improved 1.20–1.88×
+for the scale alone with an explicit cotangent, 1.14–1.45× for both
+inputs and 1.10–1.46× for the scale with a unit cotangent. On eight
+workers the 512 × 2,048 FP64 scale-only case fell from 16.83 to
+8.44 MB allocated per call and from 0.776 to 0.511 ms. PyTorch 2.12.1
+CPU took 0.346 ms there. GoAI won 19 of 72 comparisons, with a peak
+4.16× lead on the eight-worker 4,096 × 16 BF16 scale-only case.
+
+Median milliseconds per forward and backward over eight alternating
+rounds of 16 calls. All cases multiply an activation matrix by a vector
+of channel weights. Scale and Both use the same nonuniform upstream
+gradient. Unit includes allocating the unit gradient. Tile is a portable
+pilot using local product buffers for half inputs. Its narrow half
+cases regressed, so unsupported targets keep the earlier implementation.
+GoAI preserves row order and storage precision. PyTorch can accumulate
+in another order or precision.
+
+| Workers | Mode | Type | Shape | Before | Tile | After | Torch |
+|---:|---|---|---|---:|---:|---:|---:|
+| 1 | Scale | F16 | 4096 × 16 | 0.0563 | 0.2362 | 0.0348 | 0.0279 |
+| 1 | Both | F16 | 4096 × 16 | 0.0613 | 0.2517 | 0.0536 | 0.0346 |
+| 1 | Unit | F16 | 4096 × 16 | 0.0731 | 0.2557 | 0.0595 | 0.0297 |
+| 1 | Scale | F16 | 1024 × 512 | 0.3103 | 0.7845 | 0.2477 | 0.0992 |
+| 1 | Both | F16 | 1024 × 512 | 0.3882 | 0.8738 | 0.3267 | 0.1215 |
+| 1 | Unit | F16 | 1024 × 512 | 0.4895 | 0.9708 | 0.4365 | 0.1146 |
+| 1 | Scale | F16 | 512 × 2048 | 0.5362 | 1.5492 | 0.4322 | 0.1893 |
+| 1 | Both | F16 | 512 × 2048 | 0.6864 | 1.6792 | 0.5719 | 0.2368 |
+| 1 | Unit | F16 | 512 × 2048 | 0.8813 | 1.8978 | 0.7754 | 0.2270 |
+| 1 | Scale | BF16 | 4096 × 16 | 0.0421 | 0.2030 | 0.0245 | 0.0408 |
+| 1 | Both | BF16 | 4096 × 16 | 0.0571 | 0.2240 | 0.0448 | 0.0561 |
+| 1 | Unit | BF16 | 4096 × 16 | 0.0686 | 0.2490 | 0.0561 | 0.0439 |
+| 1 | Scale | BF16 | 1024 × 512 | 0.2931 | 0.7505 | 0.2182 | 0.2208 |
+| 1 | Both | BF16 | 1024 × 512 | 0.3779 | 0.8344 | 0.3026 | 0.3140 |
+| 1 | Unit | BF16 | 1024 × 512 | 0.4864 | 0.9324 | 0.4072 | 0.2396 |
+| 1 | Scale | BF16 | 512 × 2048 | 0.5132 | 1.4536 | 0.3946 | 0.4407 |
+| 1 | Both | BF16 | 512 × 2048 | 0.6600 | 1.5998 | 0.5375 | 0.6215 |
+| 1 | Unit | BF16 | 512 × 2048 | 0.8589 | 1.8159 | 0.7560 | 0.4754 |
+| 1 | Scale | F32 | 4096 × 16 | 0.0783 | 0.0645 | 0.0417 | 0.0331 |
+| 1 | Both | F32 | 4096 × 16 | 0.1133 | 0.1009 | 0.0795 | 0.0433 |
+| 1 | Unit | F32 | 4096 × 16 | 0.1130 | 0.0985 | 0.0774 | 0.0369 |
+| 1 | Scale | F32 | 1024 × 512 | 0.4646 | 0.4230 | 0.2930 | 0.1513 |
+| 1 | Both | F32 | 1024 × 512 | 0.6646 | 0.6256 | 0.4884 | 0.1958 |
+| 1 | Unit | F32 | 1024 × 512 | 0.6544 | 0.6121 | 0.4924 | 0.1741 |
+| 1 | Scale | F32 | 512 × 2048 | 0.9517 | 0.8143 | 0.5999 | 0.3184 |
+| 1 | Both | F32 | 512 × 2048 | 1.3234 | 1.2077 | 0.9652 | 0.4807 |
+| 1 | Unit | F32 | 512 × 2048 | 1.2644 | 1.1555 | 0.9753 | 0.3656 |
+| 1 | Scale | F64 | 4096 × 16 | 0.1240 | 0.0852 | 0.0727 | 0.0512 |
+| 1 | Both | F64 | 4096 × 16 | 0.1762 | 0.1496 | 0.1291 | 0.0676 |
+| 1 | Unit | F64 | 4096 × 16 | 0.1673 | 0.1423 | 0.1258 | 0.0592 |
+| 1 | Scale | F64 | 1024 × 512 | 0.6219 | 0.4806 | 0.4442 | 0.3176 |
+| 1 | Both | F64 | 1024 × 512 | 0.8182 | 0.6980 | 0.6490 | 0.4724 |
+| 1 | Unit | F64 | 1024 × 512 | 0.7999 | 0.6622 | 0.6516 | 0.3697 |
+| 1 | Scale | F64 | 512 × 2048 | 1.5906 | 0.9514 | 1.3215 | 0.7518 |
+| 1 | Both | F64 | 512 × 2048 | 2.0739 | 1.3531 | 1.6939 | 1.1068 |
+| 1 | Unit | F64 | 512 × 2048 | 1.8989 | 1.2702 | 1.7023 | 0.8992 |
+| 8 | Scale | F16 | 4096 × 16 | 0.0589 | 0.2434 | 0.0357 | 0.1260 |
+| 8 | Both | F16 | 4096 × 16 | 0.0637 | 0.2706 | 0.0520 | 0.1535 |
+| 8 | Unit | F16 | 4096 × 16 | 0.0778 | 0.2650 | 0.0706 | 0.1496 |
+| 8 | Scale | F16 | 1024 × 512 | 0.2343 | 0.2996 | 0.1598 | 0.1442 |
+| 8 | Both | F16 | 1024 × 512 | 0.3144 | 0.3775 | 0.2383 | 0.1828 |
+| 8 | Unit | F16 | 1024 × 512 | 0.4446 | 0.4902 | 0.3718 | 0.1812 |
+| 8 | Scale | F16 | 512 × 2048 | 0.3398 | 0.4318 | 0.2225 | 0.1777 |
+| 8 | Both | F16 | 512 × 2048 | 0.4503 | 0.5149 | 0.3501 | 0.2369 |
+| 8 | Unit | F16 | 512 × 2048 | 0.7053 | 0.8103 | 0.6254 | 0.2228 |
+| 8 | Scale | BF16 | 4096 × 16 | 0.0469 | 0.2165 | 0.0295 | 0.1227 |
+| 8 | Both | BF16 | 4096 × 16 | 0.0673 | 0.2466 | 0.0483 | 0.1580 |
+| 8 | Unit | BF16 | 4096 × 16 | 0.0797 | 0.2425 | 0.0658 | 0.1574 |
+| 8 | Scale | BF16 | 1024 × 512 | 0.2370 | 0.2977 | 0.1597 | 0.1681 |
+| 8 | Both | BF16 | 1024 × 512 | 0.3053 | 0.3710 | 0.2357 | 0.2218 |
+| 8 | Unit | BF16 | 1024 × 512 | 0.4260 | 0.4860 | 0.3635 | 0.2054 |
+| 8 | Scale | BF16 | 512 × 2048 | 0.3265 | 0.4194 | 0.2170 | 0.2025 |
+| 8 | Both | BF16 | 512 × 2048 | 0.4425 | 0.5153 | 0.3334 | 0.2714 |
+| 8 | Unit | BF16 | 512 × 2048 | 0.7042 | 0.8034 | 0.6011 | 0.2443 |
+| 8 | Scale | F32 | 4096 × 16 | 0.0785 | 0.0920 | 0.0497 | 0.1155 |
+| 8 | Both | F32 | 4096 × 16 | 0.1237 | 0.1222 | 0.0853 | 0.1507 |
+| 8 | Unit | F32 | 4096 × 16 | 0.1239 | 0.1163 | 0.0926 | 0.1473 |
+| 8 | Scale | F32 | 1024 × 512 | 0.3338 | 0.2474 | 0.1957 | 0.1678 |
+| 8 | Both | F32 | 1024 × 512 | 0.4665 | 0.3856 | 0.3304 | 0.2179 |
+| 8 | Unit | F32 | 1024 × 512 | 0.5492 | 0.4528 | 0.4279 | 0.2138 |
+| 8 | Scale | F32 | 512 × 2048 | 0.4968 | 0.3698 | 0.3034 | 0.1963 |
+| 8 | Both | F32 | 512 × 2048 | 0.6791 | 0.5517 | 0.4830 | 0.2709 |
+| 8 | Unit | F32 | 512 × 2048 | 0.8681 | 0.7836 | 0.6783 | 0.2610 |
+| 8 | Scale | F64 | 4096 × 16 | 0.1354 | 0.1092 | 0.0817 | 0.1298 |
+| 8 | Both | F64 | 4096 × 16 | 0.1805 | 0.1638 | 0.1332 | 0.1683 |
+| 8 | Unit | F64 | 4096 × 16 | 0.1871 | 0.1551 | 0.1323 | 0.1588 |
+| 8 | Scale | F64 | 1024 × 512 | 0.4478 | 0.3049 | 0.2836 | 0.1934 |
+| 8 | Both | F64 | 1024 × 512 | 0.5966 | 0.4640 | 0.4392 | 0.2631 |
+| 8 | Unit | F64 | 1024 × 512 | 0.6507 | 0.5281 | 0.4993 | 0.2482 |
+| 8 | Scale | F64 | 512 × 2048 | 0.7764 | 0.5130 | 0.5110 | 0.3461 |
+| 8 | Both | F64 | 512 × 2048 | 1.0011 | 0.7232 | 0.7321 | 0.5087 |
+| 8 | Unit | F64 | 512 × 2048 | 1.1659 | 0.9444 | 0.8903 | 0.3940 |
+
+Build with Go 1.27.5. Repeat at the baseline with only
+`nn/product_reduce_bench_test.go` copied in, writing to `/tmp/before`.
+An optional third argument takes the intermediate tile pilot.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/product_reduce_compare.py /tmp/before /tmp/after
+```
+
+[Channel product trials and allocations](../internal/benchcompare/leadership/evidence/m2-product-reduce-20270102/timings.csv)
+
 ## Channel gradients on Apple M2 Pro, 2027-01-02
 
 BackwardOnce and BackwardOnceGrad skip multiplication gradients that

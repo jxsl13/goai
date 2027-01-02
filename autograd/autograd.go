@@ -254,11 +254,11 @@ func (t *Tape) backwardNode(i int, n node, firstUse gradientUses) error {
 				if needB {
 					a, b = b, a
 				}
-				g, err := exec1(t.exec, backend.OpMul, gout, b)
+				g, err := productGradient(t.exec, gout, b, a.Shape())
 				if err != nil {
 					return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
 				}
-				return t.accumulate(a, bcastReduce(g, a.Shape()))
+				return t.accumulate(a, g)
 			}
 		case backend.OpMatMul:
 			needA := firstUse[n.inputs[0]].needed

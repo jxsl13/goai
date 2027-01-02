@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reduced ARM64 channel-gradient memory traffic by accumulating rounded products directly. An eight-worker FP64 scale gradient over 1,048,576 activations fell from 16.83 to 8.44 MB allocated on M2 Pro. [Channel product measurements](docs/benchmarking.md#channel-product-gradients-on-apple-m2-pro-2027-01-02)
+
 - Skipped unused multiplication gradients in consuming backward passes and accelerated ordered channel reductions. Frozen BF16 scaling over 524,288 activations fell from 6.06 to 0.40 ms on eight M2 Pro workers. [Channel gradient measurements](docs/benchmarking.md#channel-gradients-on-apple-m2-pro-2027-01-02)
 
 - Enabled FP16 and BF16 CPU addition and multiplication for dropout and residual gradients. BF16 dropout forward and backward over 524,288 activations took 0.762 ms on eight M2 Pro workers. [Half training measurements](docs/benchmarking.md#half-precision-training-on-apple-m2-pro-2027-01-02)
