@@ -37,10 +37,13 @@ var (
 	bilinearFilter = resampleFilter{1, func(u float64) float64 { return max(0, 1-u) }}
 )
 
+type horizontalFilter func(out, in []byte, step int, taps []bicubicTap)
+
 // A nil kernel selects scalar filtering for that axis.
 type resampleKernels struct {
 	gray4      func(dst, src *byte, taps *bicubicTap, count, stride int)
-	horizontal func(out, in []byte, step int, taps []bicubicTap)
+	horizontal horizontalFilter
+	prepare    func([]bicubicTap, int) horizontalFilter
 	vertical   func(out, stage []byte, taps []bicubicTap, rowBytes int, size image.Point)
 }
 
@@ -90,6 +93,10 @@ func resizeWithKernels(img image.Image, size image.Point, filter resampleFilter,
 		align = 8
 	}
 	horizontal := resampleTaps(src.X, size.X, filter, align)
+	filterRow := kernels.horizontal
+	if align == 8 && channels != 1 && kernels.prepare != nil {
+		filterRow = kernels.prepare(horizontal, src.Y)
+	}
 	resizeRows(src.Y, size.X, func(lo, hi int) {
 		// Reuse one decoded source row per worker. Opaque RGBA rows can
 		// be read in place, just like NRGBA.
@@ -128,7 +135,7 @@ func resizeWithKernels(img image.Image, size image.Point, filter resampleFilter,
 				}
 			}
 			if align == 8 && step != 1 {
-				kernels.horizontal(out, in, step, horizontal)
+				filterRow(out, in, step, horizontal)
 			} else {
 				filterRGBRow(out, in, step, horizontal)
 			}
@@ -191,8 +198,15 @@ func filterRGBRow(out, in []byte, step int, taps []bicubicTap) {
 	if step == 1 {
 		for x, tap := range taps {
 			sum := int32(1 << 21)
-			for j, w := range tap.weights {
-				sum += w * int32(in[tap.start+j])
+			weights := tap.weights
+			row := in[tap.start:]
+			for len(weights) >= 4 {
+				w, p := (*[4]int32)(weights), (*[4]byte)(row)
+				sum += w[0]*int32(p[0]) + w[1]*int32(p[1]) + w[2]*int32(p[2]) + w[3]*int32(p[3])
+				weights, row = weights[4:], row[4:]
+			}
+			for j, w := range weights {
+				sum += w * int32(row[j])
 			}
 			out[x] = bicubicByte(sum)
 		}
@@ -201,7 +215,30 @@ func filterRGBRow(out, in []byte, step int, taps []bicubicTap) {
 	for x, tap := range taps {
 		r, g, b := int32(1<<21), int32(1<<21), int32(1<<21)
 		row := in[tap.start*step:]
-		for _, w := range tap.weights {
+		// Fixed pixel offsets let the compiler check one group at a time.
+		weights := tap.weights
+		if step == 4 {
+			for len(weights) >= 4 {
+				w := (*[4]int32)(weights)
+				p := (*[16]byte)(row)
+				r += w[0]*int32(p[0]) + w[1]*int32(p[4]) + w[2]*int32(p[8]) + w[3]*int32(p[12])
+				g += w[0]*int32(p[1]) + w[1]*int32(p[5]) + w[2]*int32(p[9]) + w[3]*int32(p[13])
+				b += w[0]*int32(p[2]) + w[1]*int32(p[6]) + w[2]*int32(p[10]) + w[3]*int32(p[14])
+				weights = weights[4:]
+				row = row[16:]
+			}
+		} else {
+			for len(weights) >= 4 {
+				w := (*[4]int32)(weights)
+				p := (*[12]byte)(row)
+				r += w[0]*int32(p[0]) + w[1]*int32(p[3]) + w[2]*int32(p[6]) + w[3]*int32(p[9])
+				g += w[0]*int32(p[1]) + w[1]*int32(p[4]) + w[2]*int32(p[7]) + w[3]*int32(p[10])
+				b += w[0]*int32(p[2]) + w[1]*int32(p[5]) + w[2]*int32(p[8]) + w[3]*int32(p[11])
+				weights = weights[4:]
+				row = row[12:]
+			}
+		}
+		for _, w := range weights {
 			r += w * int32(row[0])
 			g += w * int32(row[1])
 			b += w * int32(row[2])
