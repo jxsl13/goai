@@ -2383,6 +2383,13 @@ Compare complete output and response time in both cases.
      bytes per worker and test both matrix orientations. Measure
      dynamic scheduling separately from cache reuse.
      [IQ4_XS channel tiles](perf-notes-omlx.md#iq4_xs-channel-tiles).
+236. Check both operand types in the comparison runtime. A shared
+     model file can hide different activation precision. Keep a
+     precision change opt-in and test it against an independent
+     scalar implementation. Then feed identical known tokens to
+     both versions and compare full distributions and held-out
+     token losses. Report these separately from latency.
+     [IQ4_XS with Q8_K inputs](perf-notes-omlx.md#optional-q8_k-activations-for-iq4_xs).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -1,4 +1,4 @@
-//go:build cgo && (darwin || linux)
+//go:build cgo && (darwin || linux) && !goai_iq4q8
 
 package cpuq8k
 

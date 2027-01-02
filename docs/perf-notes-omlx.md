@@ -8291,3 +8291,80 @@ tested limit.
 ```sh
 GOEXPERIMENT=simd go test ./backend/cpuq8k -run '^TestIQ4XS' -bench BenchmarkIQ4XSChannelTiles -benchtime=5x -count=2
 ```
+
+### Optional Q8_K activations for IQ4_XS
+
+The [ggml CPU type table](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/ggml-cpu.c)
+pairs IQ4_XS weights with Q8_K activations. Default GoAI
+retains floating-point inputs and double sums for this format.
+To try the integer path on an ARM64 CPU with dot product support,
+build a cgo program that registers CPUQ8K with the additional tag
+`goai_iq4q8`. It applies to CPUQ8K IQ4_XS projections across
+the binary, including single-token decoding. It can change
+generated text. Omit the tag to keep the default arithmetic.
+
+Each 256-element input block uses CPUQ8K signed peak quantization
+with ties to even. Decode the two nonlinear nibble groups into
+signed bytes. Apply NEON dot products and the signed six-bit
+subscale to each group of 32. The absolute integer sum fits in
+32 bits even at 256 × 127 × 128 × 32. Apply the two block scales
+and accumulate in float32. Use the same order for one, two, four
+and eight prompt rows. No expanded copy of the model is required.
+
+#### Matched CPU timings
+
+Use the [CPU timing protocol](#cpu-timing-protocol) on M2 Pro,
+Go 1.27.5, SIMD, 12 logical CPUs and Qwen3.5-9B-IQ4_XS.gguf.
+Compare with `e6d0724b9` and the [BLAS-disabled llama.cpp control](#iq4_xs-channel-tiles) on eight CPU threads. Use the
+same input IDs and one greedy output. Run tagged, llama.cpp,
+parent, parent, llama.cpp, tagged. Repeat tagged, llama.cpp,
+llama.cpp, tagged after screening six, ten and twelve reference
+threads. Exclude samples overlapping active builds or test
+binaries. Median milliseconds follow, with two processes for
+the parent and four each for the tagged build and llama.cpp.
+
+| Input | Parent | Tagged | llama.cpp | Parent / tagged | llama.cpp / tagged |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 222 | 65.5 | 52 | 3.39× | 0.79× |
+| 2 | 427 | 72.5 | 82 | 5.89× | 1.13× |
+| 3 | 653.5 | 108.5 | 109 | 6.02× | 1.00× |
+| 4 | 360 | 105 | 133 | 3.43× | 1.27× |
+| 5 | 641 | 135.5 | 164 | 4.73× | 1.21× |
+| 8 | 688 | 170.5 | 237.5 | 4.04× | 1.39× |
+| 16 | 1168 | 302 | 447.5 | 3.87× | 1.48× |
+| 31 | 2169 | 583 | 850 | 3.72× | 1.46× |
+| 32 | 2120.5 | 588.5 | 871 | 3.60× | 1.48× |
+| 33 | 2624.5 | 603 | 903.5 | 4.35× | 1.50× |
+| 64 | 4564.5 | 1105 | 1732 | 4.13× | 1.57× |
+
+All timed runs selected the same token per input. The one-input
+control favors llama.cpp. Treat three inputs as a tie. The
+additional six, ten and twelve thread runs took 1158, 897 and
+1675 ms at 32 inputs. These single runs only screen thread
+choices. Twelve threads showed large outliers. The comparison
+covers this CPU checkpoint and excludes GPU and sustained decode.
+
+#### Separate arithmetic and quality checks
+
+Compare native results bitwise with a scalar reference that
+rounds each input block independently. Check every batch size
+from 1 through 32 against single rows. In a local overlay of
+`TestQwen35CPUCheckpointRows`, register and select CPUQ8K.
+The tagged build matched serial logits, key, value, convolution
+and recurrent state bitwise over successive 2, 3, 4, 7, 32 and
+1 token inputs.
+
+Across builds the 36 greedy choices from the [prior score screen](#iq4_xs-strict-prompt-batches) agreed, but scores changed.
+Separately tokenize twelve short examples spanning prose, code,
+SQL, numbers, German, Spanish and Japanese. Withhold the final
+four tokens per example. At each step record the full vocabulary
+scores and feed the known token to both builds. All 48 top choices
+agreed. Mean KL divergence from default to tagged was 0.00144
+nats. Mean negative log likelihood of the held-out tokens changed
+from 1.228 to 1.220 nats. This small sample cannot establish
+quality equivalence.
+
+```sh
+GOEXPERIMENT=simd go test -tags goai_iq4q8 -race -cpu=1,4 ./backend/cpuq8k
+GOEXPERIMENT=simd go test -tags goai_iq4q8 ./backend/cpuq8k -bench BenchmarkIQ4XSChannelTiles -run '^TestIQ4XS'
+```

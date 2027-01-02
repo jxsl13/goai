@@ -7,6 +7,11 @@
 // Q8_K scale and ties-to-even rounding. The private representation stores the
 // sums needed by Q4_K for each group of 32.
 //
+// ARM64 builds with the goai_iq4q8 tag also round IQ4_XS inputs to
+// Q8_K for single-row decode and short prompt batches. This opt-in path
+// can change token scores and generated text. Without the tag, IQ4_XS
+// keeps its original floating-point inputs and double-precision sums.
+//
 // On ARM64, Q5_K projections preserve the GGUF single-row reduction order.
 // On M2 Pro, Q8_0 projections borrow resident workers for narrow gates
 // and for wider projections with at least four prompt rows.
