@@ -11,12 +11,29 @@ var sparseMixtures = []mixtureCase{
 	{"overlap", 2048, 128, 3, 1024, GMMDiag, .35},
 	{"tokens", 4096, 1024, 8, 2048, GMMDiag, 12},
 	{"wide", 1024, 4096, 4, 512, GMMDiag, 12},
+	{"shared", 2048, 256, 4, 512, GMMDiag, 12},
+	{"scattered", 2048, 256, 4, 512, GMMDiag, 12},
+	{"denseCSR", 1024, 128, 3, 512, GMMDiag, 12},
 }
 
 func (tc mixtureCase) sparseData() ([][]float64, [][]float64) {
 	rng := rand.New(rand.NewPCG(45, 133))
 	data := gmmRows(tc.n+tc.q, tc.d)
 	for i, row := range data {
+		switch tc.name {
+		case "shared":
+			for j := range 32 {
+				row[tc.k+j] = rng.NormFloat64()
+			}
+		case "scattered":
+			for j := range 32 {
+				row[tc.k+7*j] = rng.NormFloat64()
+			}
+		case "denseCSR":
+			for j := range row {
+				row[j] = rng.NormFloat64()
+			}
+		}
 		row[i%tc.k] = tc.gap + rng.NormFloat64()
 		for range 7 {
 			row[tc.k+rng.IntN(tc.d-tc.k)] = rng.NormFloat64()
