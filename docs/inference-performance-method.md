@@ -2453,6 +2453,13 @@ Compare complete output and response time in both cases.
      just beyond the logical input, then move one into the last
      valid row to test both acceptance and rejection.
      [Short Q8_0 prompts](perf-notes-quant-generation.md#short-q8_0-prompts-on-arm64).
+244. Count independent projections that consume one activation
+     before a barrier. Schedule their combined output width
+     while retaining the original per-matrix dot product. Test
+     widths that force a worker to cross matrix boundaries. Verify
+     separate and caller-owned results, then time both a single
+     output and a longer reply.
+     [Grouped Q8_0 dispatch](perf-notes-quant-generation.md#sharing-q8_0-projection-dispatches).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

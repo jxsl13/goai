@@ -68,20 +68,7 @@ func decodeQ8Rows(x *tensor.Tensor, weight []byte, m, n, k, rb int) (*tensor.Ten
 	result := tensor.NewOn(x.Device(), tensor.F32, tensor.Shape{m, n})
 	dst := result.Storage().F32()
 	qmatmulParallelChunks(n, m*k, func(lo, hi int) {
-		row := 0
-		for ; row+2 <= m; row += 4 {
-			count := min(4, m-row)
-			var sums [4]float32
-			for col := lo; col < hi; col++ {
-				dotQ8TileNeon(&src[row*k], &weight[col*rb], half.F16TableBase(), &qKByteToF32Indexes[0], k/blockElems, k*4, count, &sums[0])
-				for i, v := range sums[:count] {
-					dst[(row+i)*n+col] = v
-				}
-			}
-		}
-		for ; row < m; row++ {
-			q8FusedDecodeM1Neon(src[row*k:][:k], weight[lo*rb:], hi-lo, k, rb, dst[row*n+lo:row*n+hi])
-		}
+		decodeQ8Range(src, weight, dst, m, n, k, rb, lo, hi)
 	})
 	if !simd.AllFiniteF32(dst) {
 		return nil, false
@@ -94,3 +81,20 @@ func decodeQ8Rows(x *tensor.Tensor, weight []byte, m, n, k, rb int) (*tensor.Ten
 //
 //go:noescape
 func dotQ8TileNeon(x *float32, raw *byte, scales *float32, indexes *byte, blocks, stride, count int, dst *float32)
+
+func decodeQ8Range(src []float32, weight []byte, dst []float32, m, n, k, rb, lo, hi int) {
+	row := 0
+	for ; row+2 <= m; row += 4 {
+		count := min(4, m-row)
+		var sums [4]float32
+		for col := lo; col < hi; col++ {
+			dotQ8TileNeon(&src[row*k], &weight[col*rb], half.F16TableBase(), &qKByteToF32Indexes[0], k/blockElems, k*4, count, &sums[0])
+			for i, v := range sums[:count] {
+				dst[(row+i)*n+col] = v
+			}
+		}
+	}
+	for ; row < m; row++ {
+		q8FusedDecodeM1Neon(src[row*k:][:k], weight[lo*rb:], hi-lo, k, rb, dst[row*n+lo:row*n+hi])
+	}
+}
