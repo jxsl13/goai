@@ -28,20 +28,32 @@ var speechTwiddles = func() [40][4]complex128 {
 // Forward400 computes the nonnegative frequencies of a real 400-point DFT.
 // It is unnormalized, like Plan.Apply with inverse=false.
 func Forward400(dst *[201]complex128, samples *[400]float64) {
-	var scratch [200]complex128
-	speechTransform(&scratch, samples)
-	packHalfRow(dst[:], 1, scratch[:], speechRoots[:])
+	var w Workspace400
+	w.transform(samples)
+	packHalfRow(dst[:], 1, w.scratch[:], speechRoots[:])
 }
 
 // Power400 computes the squared magnitudes of Forward400 without
 // materializing the complex spectrum. Opposite bins share their sums
 // and differences but keep their separately rounded rotations.
 func Power400(dst *[201]float64, samples *[400]float64) {
-	var scratch [200]complex128
-	speechTransform(&scratch, samples)
+	var w Workspace400
+	w.Power(dst, samples)
+}
+
+// Workspace400 holds the intermediate stages of one speech transform.
+// The zero value is ready to use. Each worker needs its own workspace.
+type Workspace400 struct {
+	scratch, intermediate [200]complex128
+}
+
+// Power computes Power400, overwriting both stages before reading them.
+func (w *Workspace400) Power(dst *[201]float64, samples *[400]float64) {
+	w.transform(samples)
+	scratch := &w.scratch
 	a, b := real(scratch[0]), imag(scratch[0])
 	dst[0], dst[200] = (a+b)*(a+b), (a-b)*(a-b)
-	powerBins(dst, &scratch)
+	powerBins(dst, scratch)
 }
 
 func scalarPowerBins(dst *[201]float64, scratch *[200]complex128) {
@@ -64,15 +76,12 @@ func speechPower(sr, si, oddR, oddI float64, root complex128) float64 {
 	return float64(r*r) + i*i
 }
 
-func speechTransform(scratch *[200]complex128, samples *[400]float64) {
+func (w *Workspace400) transform(samples *[400]float64) {
+	scratch, intermediate := &w.scratch, &w.intermediate
 	speechRows(scratch, samples)
 	// Combine every fifth row into a 40-point transform, then combine
 	// the five interleaved transforms into one contiguous spectrum.
-	var intermediate [200]complex128
-	for i := range 5 {
-		radixFive(intermediate[i*40:][:40], scratch[i*8:], 8)
-	}
-	radixFive(scratch[:], intermediate[:], 40)
+	speechFives(scratch, intermediate)
 }
 
 // Gather the interleaved pairs in bit-reversed order and run the

@@ -16,6 +16,7 @@ import (
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/realfft"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -81,6 +82,15 @@ var mel80, mel128 = melBank(80), melBank(128)
 // Supply at least one hop (160 samples) and either 80 or 128 bins. For models
 // requiring fixed-length zero padding, pad samples before calling.
 func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
+	return WhisperLogMelInto(nil, samples, bins)
+}
+
+// WhisperLogMelInto computes [WhisperLogMel] using the beginning of dst
+// when its capacity holds bins*(len(samples)/160) values. Otherwise it
+// allocates new storage. The returned tensor aliases the chosen storage.
+// Consume or copy its contents before reusing that storage. Overlapping
+// input and output are rejected. Errors leave the destination untouched.
+func WhisperLogMelInto(dst, samples []float32, bins int) (*tensor.Tensor, error) {
 	var bank []band
 	switch bins {
 	case 80:
@@ -102,11 +112,18 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 	if err := checkSamples(samples[:end]); err != nil {
 		return nil, err
 	}
-	active := min(frames, (end+windowSize/2+hop-1)/hop)
-	if end == 0 {
-		active = 0
+	n := bins * frames
+	out := sampleBuffer(dst, n)[:n:n]
+	if strided.OverlapF32(out, samples) {
+		return nil, fmt.Errorf("audio: mel output overlaps samples")
 	}
-	out := make([]float32, bins*frames)
+	if end == 0 {
+		// Every band has log energy -10. The clip-wide floor is -18,
+		// so normalization produces (-10+4)/4 for the entire tensor.
+		melFill(out, -1.5)
+		return tensor.WrapFloat32(tensor.Shape{bins, frames}, out), nil
+	}
+	active := min(frames, (end+windowSize/2+hop-1)/hop)
 	var clip struct {
 		mu   sync.Mutex
 		peak float32
@@ -115,6 +132,7 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 	work := func(lo, hi int) {
 		local := float32(-10)
 		cutoff := 1e-10
+		var fft realfft.Workspace400
 		var window [windowSize]float64
 
 		var block [4][frequencies]float64
@@ -140,11 +158,11 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 				// Reuse each filter across adjacent frames and store its results
 				// contiguously. Keep the silence shortcut for quiet stretches.
 				if frame+4 <= hi && stop+3*hop <= len(samples) && samples[start+3*hop] != 0 {
-					realfft.Power400(power, &window)
+					fft.Power(power, &window)
 					for lane := 1; lane < 4; lane++ {
 						off := start + lane*hop
 						melWindow(&window, (*[windowSize]float32)(samples[off:]), &hann)
-						realfft.Power400(&block[lane], &window)
+						fft.Power(&block[lane], &window)
 					}
 					local = max(local, melBands4(out[frame:], frames, bank, &block, cutoff))
 					// The clip peak can only grow. Once we have a local peak,
@@ -168,7 +186,7 @@ func WhisperLogMel(samples []float32, bins int) (*tensor.Tensor, error) {
 					window[j] = float64(samples[k]) * w
 				}
 			}
-			realfft.Power400(power, &window)
+			fft.Power(power, &window)
 			for m, filter := range bank {
 				sum := 0.0
 				bandPower := power[filter.first : filter.first+len(filter.weights)]

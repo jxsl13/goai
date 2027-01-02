@@ -81,21 +81,18 @@ func TestSpeechStages(t *testing.T) {
 		for i := range 25 {
 			speechEight((*[8]complex128)(want[i*8:]), &samples, i*2)
 		}
-		if got != want {
+		if unpackSpeech(got) != want {
 			t.Fatalf("eight-point rows trial %d", trial)
 		}
 		var tmp [200]complex128
-		for i := range 5 {
-			radixFive(tmp[i*40:], got[i*8:], 8)
-		}
+		speechFives(&got, &tmp)
 		var ref [200]complex128
 		for i := range 5 {
 			scalarFive(ref[i*40:], want[i*8:], 8)
 		}
-		if tmp != ref {
+		if unpackSpeech(tmp) != ref {
 			t.Fatalf("short stage trial %d", trial)
 		}
-		radixFive(got[:], tmp[:], 40)
 		scalarFive(want[:], ref[:], 40)
 		if got != want {
 			t.Fatalf("long stage trial %d", trial)
@@ -107,6 +104,36 @@ func TestSpeechStages(t *testing.T) {
 		scalarPowerBins(&expected, &want)
 		if power != expected {
 			t.Fatalf("power stage trial %d", trial)
+		}
+	}
+}
+
+func unpackSpeech(v [200]complex128) [200]complex128 {
+	if speechPacked {
+		for i := 0; i < len(v); i += 2 {
+			a, b := v[i], v[i+1]
+			v[i], v[i+1] = complex(real(a), real(b)), complex(imag(a), imag(b))
+		}
+	}
+	return v
+}
+
+func TestWorkspace400Reuse(t *testing.T) {
+	var w Workspace400
+	var x [400]float64
+	var got, want [201]float64
+	rng := rand.New(rand.NewPCG(442, 91))
+	for i := range 64 {
+		for j := range x {
+			x[j] = rng.NormFloat64()
+		}
+		if i%3 == 0 {
+			clear(x[:])
+		}
+		Power400(&want, &x)
+		w.Power(&got, &x)
+		if got != want {
+			t.Fatalf("workspace retained previous frame at trial %d", i)
 		}
 	}
 }
