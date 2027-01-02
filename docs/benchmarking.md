@@ -15,6 +15,146 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Pure Go SIMD projection training on Apple M2 Pro, 2027-01-02
+
+With `CGO_ENABLED=0 GOEXPERIMENT=simd`, the FP32 matrix path on
+physical M2 systems now reads transposed views directly into the
+existing AMX panel layout. Workers reuse a single right panel across
+row tiles. Eligible dense forward products share the same implementation.
+The default FP64 accumulation path and cgo Accelerate dispatch are
+unchanged. This build retains the existing SIMD FP32 accumulation policy.
+
+An initial attempt to pipeline loads in the default FP64 AMX kernel
+slowed the wide eight-worker BF16 training fixture by 4% and was
+discarded. The SIMD sweep also found losses for tall dense matrices
+and some wide outputs. The final path keeps the established kernels
+for dense inputs above 256 rows, output widths above 2,048 unless
+the right input is transposed, double transposes and incomplete tiles.
+Only the original dispatch had regressions in the final layout sweep,
+with control medians up to 5.5% slower.
+
+Compared with the same build at `bc5907845`, all 12 training medians
+improved. The tape improved 1.26–1.51× and the workspace improved
+1.63–1.79×. All 15 output and gradient digests across three workspace
+fixtures matched the previous build. PyTorch 2.12.1 CPU won 70 of 72
+matrix comparisons and all 12 training comparisons in the short run.
+
+In separate 64-call trials the workspace improved 1.67–1.93×. The
+eight-worker 128 × 512 × 1,536 workspace went from 3.226 to 1.790 ms
+and from 12.15 MB to 41 KB allocated per pass. PyTorch took 1.702 ms.
+GoAI won the middle eight-worker workspace case at 0.711 vs 0.767 ms.
+PyTorch won the other 11 training comparisons.
+
+Median milliseconds after warmup over eight alternating rounds of 16
+calls. Dense, left and right describe matrix layout, with left or right
+indicating the transposed operand. Both libraries use a preallocated
+destination for matrix products. Training uses a new tape and Workspace
+reuses forward and gradient storage. Both run all three SwiGLU projections,
+activation, gating and all four gradients. PyTorch uses native FP32
+autograd. Shapes give rows, contraction width and output width for
+products, or tokens, model width and hidden width for training.
+Wide is the unrestricted panel pilot with ordinary Go row copies.
+
+| Workers | Mode | Shape | Before | Wide | After | Torch |
+|---:|---|---|---:|---:|---:|---:|
+| 1 | Training | 32 × 128 × 384 | 0.3472 | 0.2412 | 0.2534 | 0.1297 |
+| 1 | Workspace | 32 × 128 × 384 | 0.2616 | 0.1516 | 0.1478 | 0.1310 |
+| 1 | Training | 128 × 256 × 768 | 1.7507 | 1.2179 | 1.2184 | 0.7184 |
+| 1 | Workspace | 128 × 256 × 768 | 1.5404 | 0.9588 | 0.9375 | 0.7098 |
+| 1 | Training | 128 × 512 × 1536 | 5.7117 | 3.8839 | 3.8225 | 1.8684 |
+| 1 | Workspace | 128 × 512 × 1536 | 5.2765 | 3.2814 | 3.2377 | 1.8864 |
+| 1 | dense | 32 × 128 × 384 | 0.0170 | 0.0146 | 0.0140 | 0.0042 |
+| 1 | left | 32 × 128 × 384 | 0.0199 | 0.0143 | 0.0124 | 0.0038 |
+| 1 | right | 32 × 128 × 384 | 0.0435 | 0.0178 | 0.0179 | 0.0059 |
+| 1 | dense | 128 × 256 × 768 | 0.0975 | 0.0877 | 0.0805 | 0.0391 |
+| 1 | left | 128 × 256 × 768 | 0.1267 | 0.0871 | 0.0778 | 0.0377 |
+| 1 | right | 128 × 256 × 768 | 0.2240 | 0.1021 | 0.1023 | 0.0505 |
+| 1 | dense | 128 × 512 × 1536 | 0.3391 | 0.3314 | 0.3006 | 0.1003 |
+| 1 | left | 128 × 512 × 1536 | 0.3782 | 0.3282 | 0.2894 | 0.0938 |
+| 1 | right | 128 × 512 × 1536 | 0.7899 | 0.3672 | 0.3784 | 0.1174 |
+| 1 | dense | 128 × 1536 × 512 | 0.4596 | 0.3204 | 0.3373 | 0.0939 |
+| 1 | left | 128 × 1536 × 512 | 0.5584 | 0.2971 | 0.3096 | 0.0915 |
+| 1 | right | 128 × 1536 × 512 | 0.8590 | 0.4028 | 0.4082 | 0.1326 |
+| 1 | dense | 256 × 128 × 768 | 0.0784 | 0.0711 | 0.0697 | 0.0444 |
+| 1 | left | 256 × 128 × 768 | 0.0937 | 0.0697 | 0.0668 | 0.0421 |
+| 1 | right | 256 × 128 × 768 | 0.1345 | 0.0773 | 0.0788 | 0.0489 |
+| 1 | dense | 512 × 128 × 1536 | 0.2551 | 0.2424 | 0.2579 | 0.1085 |
+| 1 | left | 512 × 128 × 1536 | 0.2945 | 0.2379 | 0.2306 | 0.1066 |
+| 1 | right | 512 × 128 × 1536 | 0.3681 | 0.2516 | 0.2580 | 0.1135 |
+| 1 | dense | 1536 × 128 × 512 | 0.3000 | 0.2426 | 0.3164 | 0.1069 |
+| 1 | left | 1536 × 128 × 512 | 0.4154 | 0.2288 | 0.2282 | 0.1027 |
+| 1 | right | 1536 × 128 × 512 | 0.3381 | 0.2513 | 0.2504 | 0.1108 |
+| 1 | dense | 512 × 512 × 512 | 0.3788 | 0.3097 | 0.3926 | 0.1199 |
+| 1 | left | 512 × 512 × 512 | 0.5269 | 0.2939 | 0.2862 | 0.1128 |
+| 1 | right | 512 × 512 × 512 | 0.5201 | 0.3369 | 0.3278 | 0.1326 |
+| 1 | dense | 1024 × 256 × 32 | 0.1543 | 0.0728 | 0.1622 | 0.0240 |
+| 1 | left | 1024 × 256 × 32 | 0.3084 | 0.0588 | 0.0553 | 0.0152 |
+| 1 | right | 1024 × 256 × 32 | 0.1597 | 0.0759 | 0.0726 | 0.0245 |
+| 1 | dense | 512 × 512 × 128 | 0.2007 | 0.1164 | 0.2038 | 0.0603 |
+| 1 | left | 512 × 512 × 128 | 0.3480 | 0.1015 | 0.0968 | 0.0503 |
+| 1 | right | 512 × 512 × 128 | 0.2443 | 0.1266 | 0.1222 | 0.0629 |
+| 1 | dense | 32 × 4096 × 128 | 0.2244 | 0.1380 | 0.1323 | 0.0327 |
+| 1 | left | 32 × 4096 × 128 | 0.3063 | 0.1241 | 0.1171 | 0.0254 |
+| 1 | right | 32 × 4096 × 128 | 0.4405 | 0.1969 | 0.1957 | 0.0631 |
+| 1 | dense | 128 × 128 × 4096 | 0.2424 | 0.2787 | 0.2512 | 0.1406 |
+| 1 | left | 128 × 128 × 4096 | 0.2603 | 0.2763 | 0.2694 | 0.1350 |
+| 1 | right | 128 × 128 × 4096 | 0.5458 | 0.3001 | 0.3036 | 0.1521 |
+| 8 | Training | 32 × 128 × 384 | 0.4816 | 0.3401 | 0.3808 | 0.1384 |
+| 8 | Workspace | 32 × 128 × 384 | 0.2992 | 0.1694 | 0.1804 | 0.1305 |
+| 8 | Training | 128 × 256 × 768 | 1.6985 | 1.2902 | 1.1273 | 0.7717 |
+| 8 | Workspace | 128 × 256 × 768 | 1.3559 | 0.7380 | 0.7726 | 0.7629 |
+| 8 | Training | 128 × 512 × 1536 | 4.4016 | 3.1902 | 3.2416 | 2.0955 |
+| 8 | Workspace | 128 × 512 × 1536 | 3.5209 | 2.0646 | 1.9635 | 1.8991 |
+| 8 | dense | 32 × 128 × 384 | 0.0271 | 0.0218 | 0.0207 | 0.0045 |
+| 8 | left | 32 × 128 × 384 | 0.0310 | 0.0189 | 0.0168 | 0.0039 |
+| 8 | right | 32 × 128 × 384 | 0.0337 | 0.0201 | 0.0214 | 0.0066 |
+| 8 | dense | 128 × 256 × 768 | 0.0810 | 0.0719 | 0.0652 | 0.0427 |
+| 8 | left | 128 × 256 × 768 | 0.1079 | 0.0634 | 0.0565 | 0.0401 |
+| 8 | right | 128 × 256 × 768 | 0.2035 | 0.0699 | 0.0661 | 0.0510 |
+| 8 | dense | 128 × 512 × 1536 | 0.1962 | 0.1869 | 0.1816 | 0.0999 |
+| 8 | left | 128 × 512 × 1536 | 0.3920 | 0.1760 | 0.1670 | 0.0975 |
+| 8 | right | 128 × 512 × 1536 | 0.5598 | 0.1873 | 0.1763 | 0.1176 |
+| 8 | dense | 128 × 1536 × 512 | 0.2666 | 0.2154 | 0.2074 | 0.0973 |
+| 8 | left | 128 × 1536 × 512 | 0.3955 | 0.1886 | 0.1774 | 0.0928 |
+| 8 | right | 128 × 1536 × 512 | 0.7214 | 0.2091 | 0.2041 | 0.1379 |
+| 8 | dense | 256 × 128 × 768 | 0.0813 | 0.0616 | 0.0604 | 0.0448 |
+| 8 | left | 256 × 128 × 768 | 0.1139 | 0.0606 | 0.0545 | 0.0444 |
+| 8 | right | 256 × 128 × 768 | 0.1609 | 0.0625 | 0.0628 | 0.0499 |
+| 8 | dense | 512 × 128 × 1536 | 0.1810 | 0.1548 | 0.1840 | 0.1166 |
+| 8 | left | 512 × 128 × 1536 | 0.2403 | 0.1510 | 0.1470 | 0.1136 |
+| 8 | right | 512 × 128 × 1536 | 0.2975 | 0.1530 | 0.1592 | 0.1167 |
+| 8 | dense | 1536 × 128 × 512 | 0.1771 | 0.1763 | 0.1809 | 0.1125 |
+| 8 | left | 1536 × 128 × 512 | 0.3385 | 0.1799 | 0.1927 | 0.1087 |
+| 8 | right | 1536 × 128 × 512 | 0.2321 | 0.1834 | 0.1837 | 0.1149 |
+| 8 | dense | 512 × 512 × 512 | 0.2180 | 0.2255 | 0.2230 | 0.1214 |
+| 8 | left | 512 × 512 × 512 | 0.4326 | 0.1849 | 0.2179 | 0.1199 |
+| 8 | right | 512 × 512 × 512 | 0.3926 | 0.1936 | 0.1937 | 0.1405 |
+| 8 | dense | 1024 × 256 × 32 | 0.0883 | 0.0641 | 0.0837 | 0.0247 |
+| 8 | left | 1024 × 256 × 32 | 0.2594 | 0.0537 | 0.0522 | 0.0165 |
+| 8 | right | 1024 × 256 × 32 | 0.0940 | 0.0685 | 0.0679 | 0.0249 |
+| 8 | dense | 512 × 512 × 128 | 0.1157 | 0.1321 | 0.1152 | 0.0603 |
+| 8 | left | 512 × 512 × 128 | 0.2892 | 0.0948 | 0.1158 | 0.0503 |
+| 8 | right | 512 × 512 × 128 | 0.1778 | 0.0963 | 0.1031 | 0.0685 |
+| 8 | dense | 32 × 4096 × 128 | 0.1589 | 0.1102 | 0.0999 | 0.0360 |
+| 8 | left | 32 × 4096 × 128 | 0.2701 | 0.0938 | 0.0832 | 0.0264 |
+| 8 | right | 32 × 4096 × 128 | 0.1463 | 0.1204 | 0.1228 | 0.0701 |
+| 8 | dense | 128 × 128 × 4096 | 0.1750 | 0.1374 | 0.1711 | 0.1730 |
+| 8 | left | 128 × 128 × 4096 | 0.1934 | 0.1316 | 0.1886 | 0.1692 |
+| 8 | right | 128 × 128 × 4096 | 0.5620 | 0.1394 | 0.1400 | 0.1622 |
+
+Build with Go 1.27.5. Repeat at the baseline with only
+`nn/projection_layout_bench_test.go` copied in, writing to `/tmp/before`.
+An optional third binary includes the unrestricted pilot. For the longer
+training control, filter to `^BenchmarkSwiGLUWorkspace$/-f32-`, set
+steps to 64 and expect six cases per implementation.
+
+```sh
+GOEXPERIMENT=simd CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/simd_projection_compare.py /tmp/before /tmp/after
+```
+
+[Projection timings and allocations](../internal/benchcompare/leadership/evidence/m2-simd-projection-20270102/timings.csv) · [Long training controls](../internal/benchcompare/leadership/evidence/m2-simd-projection-20270102/training.csv)
+
 ## SwiGLU training workspace on Apple M2 Pro, 2027-01-02
 
 Use `nn.NewSwiGLUWorkspace` for repeated CPU training of a fixed
