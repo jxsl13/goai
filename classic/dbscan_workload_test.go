@@ -64,6 +64,10 @@ var sparseDensityCases = []densityWorkload{
 	{"overlap", 2049, 384, .67, DBSCANEuclidean},
 	{"many", 4096, 128, .39, DBSCANEuclidean},
 	{"smallNorm", 1536, 256, .4, DBSCANEuclidean},
+	{"smallL1", 1536, 256, .76, DBSCANManhattan},
+	{"halfNorm", 2048, 512, .4, DBSCANEuclidean},
+	{"allSmall", 2048, 256, .6, DBSCANEuclidean},
+	{"edgeNorm", 2048, 512, .32, DBSCANEuclidean},
 	{"scattered", 2048, 512, .45, DBSCANEuclidean},
 	{"popular", 2048, 512, .45, DBSCANEuclidean},
 	{"scatteredL1", 2048, 512, .83, DBSCANManhattan},
@@ -83,7 +87,8 @@ func (w densityWorkload) sparseData() [][]float64 {
 			r[g+256] = .5 + .03*rng.NormFloat64()
 			continue
 		}
-		if w.name == "smallNorm" && i%5 == 0 {
+		if (w.name == "smallNorm" || w.name == "smallL1") && i%5 == 0 ||
+			(w.name == "halfNorm" || w.name == "edgeNorm") && i%2 == 0 || w.name == "allSmall" {
 			r[g] = 0
 		}
 		if w.name == "popular" || w.name == "popularL1" {

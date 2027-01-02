@@ -1,0 +1,100 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1024            575547 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1028            553639 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1231            467460 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      237           2547294 ns/op          499352 B/op         13 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1129            515329 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1044            569370 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1238            476868 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      234           2541376 ns/op          499352 B/op         13 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1164            509263 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1045            579584 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1261            471540 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      229           2634243 ns/op          499352 B/op         13 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1149            508767 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1083            553564 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1264            470048 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      234           2541252 ns/op          499352 B/op         13 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1174            502037 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1086            547134 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1292            464563 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      238           2497204 ns/op          499352 B/op         13 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1198            494942 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1099            540686 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1309            456555 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      241           2479113 ns/op          499352 B/op         13 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1192            495688 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1105            541752 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1303            460151 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      235           2529711 ns/op          499352 B/op         13 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1167            505995 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1063            556001 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1281            468203 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      237           2503135 ns/op          499352 B/op         13 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1194            495060 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1101            543442 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1284            464233 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      238           2509457 ns/op          499352 B/op         13 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL1                  1170            507071 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                   1069            550142 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                  1297            460460 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      238           2507201 ns/op          499352 B/op         13 allocs/op
+PASS

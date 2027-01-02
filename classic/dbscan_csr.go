@@ -3,6 +3,7 @@ package classic
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/jxsl13/goai/internal/parallel"
 )
@@ -41,6 +42,7 @@ type csrRadius struct {
 	norms, posted []float64
 	common        int
 	signSplit     []int
+	requiredEnd   []int
 }
 
 type csrRange struct {
@@ -144,6 +146,8 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 	}
 	if common < 0 && fast && n >= 256 && p.mask >= x.Cols-1 && len(p.small) < n/2 && p.useRadiusBounds() {
 		p.prepareRadiusBounds()
+	} else if len(p.small) >= 32 && len(p.small) < n && p.mask >= x.Cols-1 {
+		p.partitionRequired()
 	}
 	return p
 }
@@ -201,6 +205,9 @@ func (p *csrRadius) candidates(i int, s *csrCandidates) []int {
 	if r.lo == r.hi || len(p.small) == len(p.ranges) {
 		return p.small
 	}
+	if r.small && p.requiredEnd != nil {
+		return p.smallCandidates(i, s)
+	}
 	if r.anchor > 0 && p.posted != nil {
 		// A mandatory coordinate with opposite sign would alone
 		// exceed the radius. The list is collision-free here.
@@ -223,13 +230,7 @@ func (p *csrRadius) candidates(i int, s *csrCandidates) []int {
 	for j := r.lo; j < r.hi; j++ {
 		budget -= len(p.posting(j))
 		if budget <= 0 {
-			if s.all == nil {
-				s.all = make([]int, len(p.ranges))
-				for i := range s.all {
-					s.all[i] = i
-				}
-			}
-			return s.all
+			return s.allRows(len(p.ranges))
 		}
 	}
 	if s.seen == nil {
@@ -299,11 +300,13 @@ func (m *DBSCAN) fitCSR(x CSR, labels []int) {
 			// Only the serial expansion mutates this list. Already
 			// assigned rows cannot join another cluster. Advancing
 			// the sorted prefix once avoids scanning it at every core.
-			if p.posted != nil && p.ranges[cur].small {
+			sorted := (p.posted != nil || p.requiredEnd != nil) && p.ranges[cur].small
+			if sorted {
 				for len(p.small) > 0 && labels[p.small[0]] >= 0 {
 					p.small = p.small[1:]
 				}
 			}
+			depth := len(stack)
 			for _, j := range p.candidates(cur, &s) {
 				if labels[j] < 0 && p.near(cur, j) {
 					labels[j] = id
@@ -312,6 +315,12 @@ func (m *DBSCAN) fitCSR(x CSR, labels []int) {
 						stack = append(stack, j)
 					}
 				}
+			}
+			// Small candidates start with the low-norm rows. Pop
+			// these first so newly assigned prefixes retire sooner.
+			// Cluster seeds still follow the original input order.
+			if sorted && p.requiredEnd != nil {
+				slices.Reverse(stack[depth:])
 			}
 		}
 		id++

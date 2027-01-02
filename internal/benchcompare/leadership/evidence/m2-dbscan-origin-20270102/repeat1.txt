@@ -1,0 +1,84 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2                   464            878271 ns/op          253336 B/op         11 allocs/op
+BenchmarkDBSCANCSR/localL1                   433            768080 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                    607            583943 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                   738            589645 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      128           2781668 ns/op          499352 B/op         13 allocs/op
+BenchmarkDBSCANCSR/smallNorm                 765            446857 ns/op          239504 B/op         31 allocs/op
+BenchmarkDBSCANCSR/edgeNorm                  262           1369624 ns/op          472576 B/op         53 allocs/op
+BenchmarkDBSCANCSR/spread                    127           2846401 ns/op          863234 B/op         53 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2                   648            546224 ns/op          253336 B/op         11 allocs/op
+BenchmarkDBSCANCSR/localL1                   693            498364 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                    654            548952 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                   775            466627 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      140           2543751 ns/op          499352 B/op         13 allocs/op
+BenchmarkDBSCANCSR/smallNorm                 334           1080237 ns/op          248208 B/op         32 allocs/op
+BenchmarkDBSCANCSR/edgeNorm                  273           1330552 ns/op          472576 B/op         53 allocs/op
+BenchmarkDBSCANCSR/spread                    100           3441501 ns/op          863234 B/op         53 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2                   480           1010267 ns/op          253336 B/op         11 allocs/op
+BenchmarkDBSCANCSR/localL1                   628            535508 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                    612            654067 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                   766            466245 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      142           2520313 ns/op          499352 B/op         13 allocs/op
+BenchmarkDBSCANCSR/smallNorm                 338           1062503 ns/op          248208 B/op         32 allocs/op
+BenchmarkDBSCANCSR/edgeNorm                  273           1310990 ns/op          472576 B/op         53 allocs/op
+BenchmarkDBSCANCSR/spread                    124           2835649 ns/op          863234 B/op         53 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2                   662            540008 ns/op          253336 B/op         11 allocs/op
+BenchmarkDBSCANCSR/localL1                   699            506791 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                    640            564600 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                   765            466644 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      141           2534744 ns/op          499352 B/op         13 allocs/op
+BenchmarkDBSCANCSR/smallNorm                 810            435432 ns/op          239504 B/op         31 allocs/op
+BenchmarkDBSCANCSR/edgeNorm                  190           1688352 ns/op          472576 B/op         53 allocs/op
+BenchmarkDBSCANCSR/spread                    124           2849123 ns/op          863234 B/op         53 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2                   658            557679 ns/op          253336 B/op         11 allocs/op
+BenchmarkDBSCANCSR/localL1                   622            534629 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                    637            568041 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                   762            722906 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      100           3902662 ns/op          499352 B/op         13 allocs/op
+BenchmarkDBSCANCSR/smallNorm                 732            476649 ns/op          239504 B/op         31 allocs/op
+BenchmarkDBSCANCSR/edgeNorm                  265           1373377 ns/op          472576 B/op         53 allocs/op
+BenchmarkDBSCANCSR/spread                    100           3574665 ns/op          863234 B/op         53 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2                   668            563408 ns/op          253336 B/op         11 allocs/op
+BenchmarkDBSCANCSR/localL1                   698            504137 ns/op          273808 B/op         21 allocs/op
+BenchmarkDBSCANCSR/wideL2                    648            551569 ns/op          266904 B/op         11 allocs/op
+BenchmarkDBSCANCSR/overlap                   760            475201 ns/op          260744 B/op         25 allocs/op
+BenchmarkDBSCANCSR/many                      142           2510736 ns/op          499352 B/op         13 allocs/op
+BenchmarkDBSCANCSR/smallNorm                 337           1071076 ns/op          248208 B/op         32 allocs/op
+BenchmarkDBSCANCSR/edgeNorm                  271           1321753 ns/op          472576 B/op         53 allocs/op
+BenchmarkDBSCANCSR/spread                    130           2723820 ns/op          863233 B/op         53 allocs/op
+PASS
