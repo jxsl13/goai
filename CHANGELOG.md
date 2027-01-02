@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated M2 half matrix output conversion and transposed panel packing. A 128-token BF16 SwiGLU forward and backward pass at width 512 and hidden width 1,536 fell from 4.343 to 4.084 ms on eight M2 Pro workers. [Half panel measurements](docs/benchmarking.md#direct-half-panel-conversion-on-apple-m2-pro-2027-01-02)
+
 - Enabled FP16 and BF16 CPU matrix products with ordered FP64 accumulation. A 128-token BF16 SwiGLU layer with width 512 and hidden width 1,536 took 4.35 ms for forward and all gradients on eight M2 Pro workers. [Half projection measurements](docs/benchmarking.md#half-projection-training-on-apple-m2-pro-2027-01-02)
 
 - Enabled FP16 and BF16 CPU SiLU and GELU with gradients and reusable outputs. A warm BF16 SwiGLU activation, gate product and both gradients took 0.476 ms over 524,288 elements on eight M2 Pro workers in the longer control. [Half gate measurements](docs/benchmarking.md#half-activation-gates-on-apple-m2-pro-2027-01-02)
