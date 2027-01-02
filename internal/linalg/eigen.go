@@ -52,8 +52,15 @@ func SymEigInPlace(z []float64, n int) (vals []float64, vecs [][]float64) {
 	}
 	d := make([]float64, n) // diagonal / eigenvalues
 	e := make([]float64, n) // subdiagonal
-	zc := tred2(z, n, d, e)
-	tql2(zc, n, d, e, nil, z)
+	first := tridiagonalize(z, n, d, e)
+	zc := make([]float64, n*n)
+	if n < 128 || !recoverBasis(z, zc, d, e, first) {
+		buildBasis(z, zc, n, d, first)
+		for i := range d {
+			d[i] = z[i*n+i]
+		}
+		tql2(zc, n, d, e, nil, z)
+	}
 
 	// extract + sort descending (same output layout the callers expect).
 	order := make([]int, n)
@@ -276,52 +283,47 @@ func symmetricProduct(z []float64, n int, u, e []float64, start int) {
 func tred2(z []float64, n int, d, e []float64) []float64 {
 	first := tridiagonalize(z, n, d, e)
 	q := make([]float64, n*n)
-	// Each column starts as a coordinate vector. All its reflectors
-	// run in order, and columns with larger indices require fewer steps.
-	// Interleave column assignments to balance work across workers.
-	parts := 1
-	if n >= 96 {
-		parts = min(n, parallel.Workers(), runtime.GOMAXPROCS(0))
-	}
-	if !basisPanels(q, z, d, first, n, parts) {
-		parallel.Rows(parts, func(lo, hi int) {
-			for part := lo; part < hi; part++ {
-				for col := part; col < n; col += parts {
-					q[col*n+col] = 1
-				}
-				for i := 1; i < n; i++ {
-					if d[i] == 0 {
-						continue
-					}
-					start := first[i]
-					u := z[i*n+start : i*n+i]
-					scale := scaledReflector(z, n, i)[start:]
-					for col := part; col < i; col += parts {
-						x := q[col*n+start : col*n+i]
-						var sum float64
-						for k, v := range u {
-							sum += v * x[k]
-						}
-						for k := range x {
-							x[k] -= sum * scale[k]
-						}
-					}
-				}
-			}
-		})
-	}
+	buildBasis(z, q, n, d, first)
 	for i := range n {
 		d[i] = z[i*n+i]
 	}
 	return q
 }
 
+func buildBasis(z, q []float64, n int, d []float64, first []int) {
+	// Each column starts as a coordinate vector. All its reflectors
+	// run in order, and columns with larger indices require fewer steps.
+	// Interleave column assignments to balance work across workers.
+	if n >= 96 {
+		basisPanels(q, z, d, first, n, false)
+		return
+	}
+	for col := 0; col < n; col++ {
+		q[col*n+col] = 1
+	}
+	for i := 1; i < n; i++ {
+		if d[i] == 0 {
+			continue
+		}
+		start := first[i]
+		u := z[i*n+start : i*n+i]
+		scale := scaledReflector(z, n, i)[start:]
+		for col := 0; col < i; col++ {
+			x := q[col*n+start : col*n+i]
+			var sum float64
+			for k, v := range u {
+				sum += v * x[k]
+			}
+			for k := range x {
+				x[k] -= sum * scale[k]
+			}
+		}
+	}
+}
+
 // Interleave independent columns so both reflector passes
 // stream contiguous memory. Reuse one padded panel per worker.
-func basisPanels(q, z, d []float64, first []int, n, parts int) bool {
-	if n < 96 {
-		return false
-	}
+func basisPanels(q, z, d []float64, first []int, n int, project bool) {
 	active := false
 	for _, v := range d {
 		if v != 0 {
@@ -330,26 +332,39 @@ func basisPanels(q, z, d []float64, first []int, n, parts int) bool {
 		}
 	}
 	if !active {
+		if project {
+			return
+		}
 		for i := range n {
 			q[i*n+i] = 1
 		}
-		return true
+		return
 	}
 	lanes := 4
 	if useEigenPanels {
 		lanes = 16
 	}
-	parts = min(parts, (n+lanes-1)/lanes)
+	parts := min(parallel.Workers(), runtime.GOMAXPROCS(0), (n+lanes-1)/lanes)
 	parallel.Rows(parts, func(lo, hi int) {
 		panel := make([]float64, n*lanes)
 		for part := lo; part < hi; part++ {
 			for col := part * lanes; col < n; col += lanes * parts {
 				clear(panel)
 				width := min(lanes, n-col)
-				for c := range width {
-					panel[(col+c)*lanes+c] = 1
+				from := col + 1
+				if project {
+					from = 1
+					for c := range width {
+						for j, v := range q[(col+c)*n:][:n] {
+							panel[j*lanes+c] = v
+						}
+					}
+				} else {
+					for c := range width {
+						panel[(col+c)*lanes+c] = 1
+					}
 				}
-				for i := col + 1; i < n; i++ {
+				for i := from; i < n; i++ {
 					if d[i] == 0 {
 						continue
 					}
@@ -368,9 +383,9 @@ func basisPanels(q, z, d []float64, first []int, n, parts int) bool {
 			}
 		}
 	})
-	return true
 }
 
+// With both z and tape nil, tql2 computes only the eigenvalues.
 // tql2 diagonalizes the symmetric tridiagonal matrix (diagonal d, subdiagonal e) by the
 // implicit-shift QL algorithm with Wilkinson shifts, accumulating the plane rotations into
 // the eigenvector matrix z (which enters as the Householder Q from tred2, stored COLUMN-major:
@@ -383,7 +398,7 @@ func tql2(z []float64, n int, d, e []float64, tape *rotationLog, scratch []float
 	}
 	// Batch the full eigenvector updates so each worker can replay
 	// the same ordered rotations on its own strip of rows.
-	batch := tape == nil && n >= 96
+	batch := z != nil && tape == nil && n >= 96
 	if batch {
 		budget := rotationBudget(e)
 		if budget == 0 {
@@ -464,6 +479,9 @@ func tql2(z []float64, n int, d, e []float64, tape *rotationLog, scratch []float
 						return
 					}
 					tape.pairs = append(tape.pairs, rotation{c, s})
+					continue
+				}
+				if z == nil {
 					continue
 				}
 				// z is COLUMN-major here, so eigenvector columns i and i+1 are two contiguous
