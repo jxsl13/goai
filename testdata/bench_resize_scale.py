@@ -18,14 +18,19 @@ def compare(args, directory):
                GOAI_SCALE_DIR=str(directory), GOAI_SCALE_INPUTS="1")
     subprocess.run([args.binary, "-test.run=^TestExportResizeScale$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
+    bench = "^BenchmarkResizeWorkspace$/.*/.*/reuse$" if args.reuse else "^BenchmarkResizeScale$"
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkResizeScale$",
+        [args.binary, "-test.run=^$", f"-test.bench={bench}",
          "-test.benchtime=120ms", f"-test.count={args.rounds}"], env=env, text=True)
     times = {}
     pattern = r"^BenchmarkResizeScale/(\w+)/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    if args.reuse:
+        pattern = r"^BenchmarkResizeWorkspace/(\w+)/(\w+)/reuse(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, kind, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, kind), []).append(float(ns))
 
+    if not times:
+        raise ValueError("missing resize samples")
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "input", "width", "height", "go_workers", "go_ns",
                      "pillow_ns", "pillow_rgb_ns"])
@@ -71,6 +76,7 @@ def compare(args, directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=lambda p: str(Path(p).resolve()))
+    parser.add_argument("--reuse", action="store_true", help="time a warmed RGBResizer and output")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=5)
     args = parser.parse_args()

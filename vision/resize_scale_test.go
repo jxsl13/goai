@@ -1,6 +1,7 @@
 package vision_test
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"os"
@@ -47,12 +48,23 @@ func TestExportResizeScale(t *testing.T) {
 	if dir == "" {
 		t.Skip("set GOAI_SCALE_DIR to export resize results")
 	}
+	var r vision.RGBResizer
+	work := make([]byte, 224*224*3)
 	for _, tc := range scaleCases {
 		for _, kind := range scaleFormats {
 			src := preprocessingImage(kind, tc.w, tc.h)
 			dst, err := vision.ResizeRGB(src, image.Pt(224, 224))
 			if err != nil {
 				t.Fatal(err)
+			}
+			for range 2 {
+				for i, v := range dst {
+					work[i] = ^v
+				}
+				got, err := r.ResizeInto(work[:0], src, image.Pt(224, 224))
+				if err != nil || !bytes.Equal(got, dst) || &got[0] != &work[0] {
+					t.Fatalf("%s/%s workspace mismatch: %v", tc.name, kind, err)
+				}
 			}
 			stem := filepath.Join(dir, fmt.Sprintf("%s-%s-%d-%d", tc.name, kind, tc.w, tc.h))
 			if err := os.WriteFile(stem+".rgb", dst, 0600); err != nil {

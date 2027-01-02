@@ -180,3 +180,26 @@ verticalLoop:
 	B verticalNext
 verticalDone:
 	RET
+
+// Interleave 16 pixels at a time for gray expansion or alpha removal.
+TEXT ·pack16(SB), NOSPLIT, $0-32
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD n+16(FP), R2
+	MOVD channels+24(FP), R3
+	CMP $1, R3
+	BEQ gray
+rgba:
+	VLD4.P 64(R1), [V0.B16, V1.B16, V2.B16, V3.B16]
+	VST3.P [V0.B16, V1.B16, V2.B16], 48(R0)
+	SUBS $16, R2
+	BNE rgba
+	RET
+gray:
+	VLD1.P 16(R1), [V0.B16]
+	VMOV V0.B16, V1.B16
+	VMOV V0.B16, V2.B16
+	VST3.P [V0.B16, V1.B16, V2.B16], 48(R0)
+	SUBS $16, R2
+	BNE gray
+	RET

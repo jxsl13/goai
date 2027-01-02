@@ -44,7 +44,7 @@ type resampleKernels struct {
 	gray4      func(dst, src *byte, taps *bicubicTap, count, stride int)
 	horizontal horizontalFilter
 	prepare    func([]bicubicTap, int) horizontalFilter
-	vertical   func(out, stage []byte, taps []bicubicTap, rowBytes int, size image.Point)
+	vertical   func(dst, src *byte, weights *int32, width, count int)
 }
 
 func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte, error) {
@@ -52,6 +52,10 @@ func resizeRGB(img image.Image, size image.Point, filter resampleFilter) ([]byte
 }
 
 func resizeWithKernels(img image.Image, size image.Point, filter resampleFilter, kernels resampleKernels) ([]byte, error) {
+	return (*RGBResizer)(nil).resize(nil, img, size, filter, kernels)
+}
+
+func (r *RGBResizer) resize(dst []byte, img image.Image, size image.Point, filter resampleFilter, kernels resampleKernels) ([]byte, error) {
 	if img == nil {
 		return nil, fmt.Errorf("vision: ResizeRGB needs an image")
 	}
@@ -75,9 +79,14 @@ func resizeWithKernels(img image.Image, size image.Point, filter resampleFilter,
 	case *image.Gray:
 		pix, stride, channels = im.Pix, im.Stride, 1
 	default:
-		pix = packRGB(img, bounds)
 		if src == size {
-			return pix, nil
+			return packRGB(dst, img, bounds), nil
+		}
+		if r != nil {
+			r.packed = packRGB(r.packed, img, bounds)
+			pix = r.packed
+		} else {
+			pix = packRGB(nil, img, bounds)
 		}
 	}
 
@@ -86,104 +95,145 @@ func resizeWithKernels(img image.Image, size image.Point, filter resampleFilter,
 	if channels == 1 {
 		rowBytes = size.X
 	}
-	stage := make([]uint8, rowBytes*src.Y)
-	// Align wider horizontal filters to eight samples for vector loads.
-	align := 1
-	if kernels.horizontal != nil && src.X/size.X >= 2 && size.X >= 8 && filter.radius <= 2 {
-		align = 8
-	}
-	horizontal := resampleTaps(src.X, size.X, filter, align)
-	filterRow := kernels.horizontal
-	if align == 8 && channels != 1 && kernels.prepare != nil {
-		filterRow = kernels.prepare(horizontal, src.Y)
-	}
-	resizeRows(src.Y, size.X, func(lo, hi int) {
-		// Reuse one decoded source row per worker. Opaque RGBA rows can
-		// be read in place, just like NRGBA.
-		var scratch []byte
-		if jpeg != nil && src.X != size.X {
-			scratch = make([]byte, 3*src.X)
+	plan := r.filters(src, size, channels == 1, filter, kernels)
+	out := resizeBuffer(dst, 3*size.X*size.Y)
+	stage := out
+	if src.Y != size.Y || channels == 1 && src.X != size.X {
+		if r != nil {
+			r.stage = resizeBuffer(r.stage, rowBytes*src.Y)
+			stage = r.stage
+		} else {
+			stage = make([]byte, rowBytes*src.Y)
 		}
-		if align == 8 && channels == 1 && kernels.gray4 != nil {
-			for ; lo+4 <= hi; lo += 4 {
-				kernels.gray4(&stage[lo*rowBytes], &pix[lo*stride], &horizontal[0], size.X, stride)
-			}
-		}
-		for y := lo; y < hi; y++ {
-			out := stage[y*rowBytes:][:rowBytes]
-			var in []byte
-			step := channels
-			if jpeg != nil {
-				if src.X == size.X {
-					ycbcrRow(jpeg, bounds.Min.Y+y, out, nil, nil, nil)
-					continue
-				}
-				ycbcrRow(jpeg, bounds.Min.Y+y, scratch, nil, nil, nil)
-				in = scratch
-			} else {
-				in = pix[y*stride:][:src.X*channels]
-				if rgba != nil && !opaqueRow(in) {
-					if src.X == size.X {
-						straightRGBRow(out, in)
-						continue
-					}
-					if scratch == nil {
-						scratch = make([]byte, 3*src.X)
-					}
-					straightRGBRow(scratch, in)
-					in, step = scratch, 3
-				}
-			}
-			if align == 8 && step != 1 {
-				filterRow(out, in, step, horizontal)
-			} else {
-				filterRGBRow(out, in, step, horizontal)
-			}
-		}
-	})
-	if src.Y == size.Y && channels != 1 {
-		return stage, nil
 	}
+	var job *resizeJob
+	if r == nil {
+		job = &resizeJob{}
+	} else {
+		if r.job == nil {
+			r.job = &resizeJob{}
+		}
+		job = r.job
+		// Only the worker callback survives across calls.
+		defer func() { *job = resizeJob{dispatch: job.dispatch} }()
+	}
+	*job = resizeJob{
+		plan: plan, kernels: kernels, dispatch: job.dispatch,
+		pix: pix, jpeg: jpeg, rgba: rgba,
+		stride: stride, channels: channels, rowBytes: rowBytes, stage: stage, out: out,
+	}
+	job.run(r, src.Y, false)
+	if src.Y != size.Y {
+		job.run(r, size.Y, true)
+	} else if channels == 1 && src.X != size.X {
+		expandGray(out, stage)
+	}
+	return out, nil
+}
 
-	out := make([]uint8, 3*size.X*size.Y)
-	if src.Y == size.Y {
-		for i, v := range stage {
-			out[3*i], out[3*i+1], out[3*i+2] = v, v, v
-		}
-		return out, nil
-	}
-	vertical := resampleTaps(src.Y, size.Y, filter, 1)
-	if kernels.vertical != nil && rowBytes >= 16 {
-		kernels.vertical(out, stage, vertical, rowBytes, size)
-		return out, nil
-	}
-	resizeRows(size.Y, size.X, func(lo, hi int) {
-		sums := make([]int32, rowBytes)
+func (j *resizeJob) horizontal(lo, hi int, tmp *resizeScratch) {
+	src, size, plan := j.plan.src, j.plan.size, &j.plan
+	horizontal := plan.horizontal
+	jpeg, rgba := j.jpeg, j.rgba
+	stage, rowBytes := j.stage, j.rowBytes
+	pix, stride, channels := j.pix, j.stride, j.channels
+	if channels == 1 && src == size {
 		for y := lo; y < hi; y++ {
-			tap := vertical[y]
-			for i := range sums {
-				sums[i] = 1 << 21
-			}
-			for j, w := range tap.weights {
-				row := stage[(tap.start+j)*rowBytes:][:rowBytes]
-				for i, value := range row {
-					sums[i] += w * int32(value)
-				}
-			}
-			row := out[y*3*size.X:][:3*size.X]
-			if channels == 1 {
-				for i, v := range sums {
-					c := bicubicByte(v)
-					row[3*i], row[3*i+1], row[3*i+2] = c, c, c
-				}
+			expandGray(stage[y*3*rowBytes:][:3*rowBytes], pix[y*stride:][:src.X])
+		}
+		return
+	}
+	// Reuse one decoded source row per worker. Opaque RGBA rows can
+	// be read in place, just like NRGBA.
+	var scratch []byte
+	if jpeg != nil && src.X != size.X {
+		scratch = tmp.bytes(3 * src.X)
+	}
+	if plan.vector && channels == 1 && j.kernels.gray4 != nil {
+		for ; lo+4 <= hi; lo += 4 {
+			j.kernels.gray4(&stage[lo*rowBytes], &pix[lo*stride], &horizontal[0], size.X, stride)
+		}
+	}
+	for y := lo; y < hi; y++ {
+		out := stage[y*rowBytes:][:rowBytes]
+		var in []byte
+		step := channels
+		if jpeg != nil {
+			if src.X == size.X {
+				ycbcrRow(jpeg, jpeg.Rect.Min.Y+y, out, nil, nil, nil)
 				continue
 			}
-			for i, v := range sums {
-				row[i] = bicubicByte(v)
+			ycbcrRow(jpeg, jpeg.Rect.Min.Y+y, scratch, nil, nil, nil)
+			in = scratch
+		} else {
+			in = pix[y*stride:][:src.X*channels]
+			if rgba != nil && !opaqueRow(in) {
+				if src.X == size.X {
+					straightRGBRow(out, in)
+					continue
+				}
+				if scratch == nil {
+					scratch = tmp.bytes(3 * src.X)
+				}
+				straightRGBRow(scratch, in)
+				in, step = scratch, 3
 			}
 		}
-	})
-	return out, nil
+		if plan.vector && step != 1 {
+			plan.filterRow(out, in, step, horizontal)
+		} else {
+			filterRGBRow(out, in, step, horizontal)
+		}
+	}
+}
+
+func (j *resizeJob) vertical(lo, hi int, tmp *resizeScratch) {
+	size, vertical := j.plan.size, j.plan.vertical
+	rowBytes, channels := j.rowBytes, j.channels
+	out, stage := j.out, j.stage
+	if j.kernels.vertical != nil && rowBytes >= 16 {
+		var gray []byte
+		if channels == 1 {
+			gray = tmp.bytes(rowBytes)
+		}
+		for y := lo; y < hi; y++ {
+			tap := vertical[y]
+			row := out[y*3*size.X:][:3*size.X]
+			target := row
+			if channels == 1 {
+				target = gray
+			}
+			j.kernels.vertical(&target[0], &stage[tap.start*rowBytes], &tap.weights[0], rowBytes, len(tap.weights))
+			if channels == 1 {
+				expandGray(row, gray)
+			}
+		}
+		return
+	}
+	sums := tmp.accum(rowBytes)
+	for y := lo; y < hi; y++ {
+		tap := vertical[y]
+		for i := range sums {
+			sums[i] = 1 << 21
+		}
+		for j, w := range tap.weights {
+			row := stage[(tap.start+j)*rowBytes:][:rowBytes]
+			for i, value := range row {
+				sums[i] += w * int32(value)
+			}
+		}
+		row := out[y*3*size.X:][:3*size.X]
+		if channels == 1 {
+			for i, v := range sums {
+				c := bicubicByte(v)
+				row[3*i], row[3*i+1], row[3*i+2] = c, c, c
+			}
+			continue
+		}
+		for i, v := range sums {
+			row[i] = bicubicByte(v)
+		}
+	}
 }
 
 func filterRGBRow(out, in []byte, step int, taps []bicubicTap) {
@@ -252,9 +302,9 @@ func validRGBSize(size image.Point) bool {
 	return size.X > 0 && size.Y > 0 && size.X <= math.MaxInt/3/size.Y
 }
 
-func packRGB(img image.Image, b image.Rectangle) []uint8 {
+func packRGB(dst []byte, img image.Image, b image.Rectangle) []uint8 {
 	w, h := b.Dx(), b.Dy()
-	out := make([]uint8, 3*w*h)
+	out := resizeBuffer(dst, 3*w*h)
 	// image.Image does not require concurrent At calls.
 	for y := range h {
 		row := out[y*w*3:][:w*3]
@@ -299,12 +349,19 @@ func straightRGBRow(row, in []byte) {
 	}
 }
 
+func expandGray(out, in []byte) {
+	for i := packPrefix(out, in, 1); i < len(in); i++ {
+		v := in[i]
+		out[3*i], out[3*i+1], out[3*i+2] = v, v, v
+	}
+}
+
 func copyRGBRow(out, in []uint8, channels int) {
 	if channels == 3 {
 		copy(out, in)
 		return
 	}
-	for i := 0; i < len(out)/3; i++ {
+	for i := packPrefix(out, in, 4); i < len(out)/3; i++ {
 		src := in[i*4:][:3]
 		dst := out[i*3:][:3]
 		copy(dst, src)
