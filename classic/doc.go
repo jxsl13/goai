@@ -36,7 +36,9 @@
 //
 // [LinearRegression.LeaveOneOut], [GaussianNB.LeaveOneOut],
 // [KNNClassifier.LeaveOneOut] and [KNNRegressor.LeaveOneOut] validate
-// every row without fitting a separate model per fold.
+// every row without fitting a separate model per fold. Compressed inputs
+// are supported by [KNNClassifier.LeaveOneOutCSR] and
+// [KNNRegressor.LeaveOneOutCSR].
 //
 // Each is validated to reference tolerance against scikit-learn (§V1): OLS (ordinary least squares)
 // coefficients to ~1e-8, softmax probabilities to ~1e-5, k-means labels exactly,

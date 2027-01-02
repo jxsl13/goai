@@ -1,0 +1,204 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseFolds/local/denseCls-12               204            702642 ns/op          328276 B/op         26 allocs/op
+BenchmarkSparseFolds/local/denseReg-12               207            688893 ns/op          320817 B/op         23 allocs/op
+BenchmarkSparseFolds/local/predict-12                528            278249 ns/op           12782 B/op          5 allocs/op
+BenchmarkSparseFolds/taxi/denseCls-12                145            991102 ns/op          314097 B/op         30 allocs/op
+BenchmarkSparseFolds/taxi/denseReg-12                150            960376 ns/op          297905 B/op         22 allocs/op
+BenchmarkSparseFolds/taxi/predict-12                 392            372293 ns/op           12824 B/op          5 allocs/op
+BenchmarkSparseFolds/scattered/denseCls-12           121           1180203 ns/op          202531 B/op         29 allocs/op
+BenchmarkSparseFolds/scattered/denseReg-12           100           1241894 ns/op          181530 B/op         22 allocs/op
+BenchmarkSparseFolds/scattered/predict-12            206            699820 ns/op            8392 B/op          5 allocs/op
+BenchmarkSparseFolds/onehot/denseCls-12               12          11269868 ns/op          558507 B/op         20 allocs/op
+BenchmarkSparseFolds/onehot/denseReg-12               12          11372576 ns/op          541451 B/op         15 allocs/op
+BenchmarkSparseFolds/onehot/predict-12                16           8036086 ns/op           22832 B/op          5 allocs/op
+BenchmarkSparseFolds/sets/denseCls-12                 22           6178657 ns/op          296108 B/op         19 allocs/op
+BenchmarkSparseFolds/sets/denseReg-12                 22           6175244 ns/op          279197 B/op         14 allocs/op
+BenchmarkSparseFolds/sets/predict-12                  92           1489293 ns/op           17665 B/op          5 allocs/op
+BenchmarkSparseFolds/mixed/denseCls-12                39           3555826 ns/op          399022 B/op         42 allocs/op
+BenchmarkSparseFolds/mixed/denseReg-12                39           3591288 ns/op          382240 B/op         38 allocs/op
+BenchmarkSparseFolds/mixed/predict-12                 38           3624179 ns/op           19210 B/op          5 allocs/op
+BenchmarkSparseFolds/copies/denseCls-12               93           1537634 ns/op          333439 B/op         41 allocs/op
+BenchmarkSparseFolds/copies/denseReg-12               93           1555485 ns/op          316828 B/op         38 allocs/op
+BenchmarkSparseFolds/copies/predict-12              1192            125904 ns/op           16995 B/op          5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseFolds/local/denseCls-12               294            476818 ns/op          170786 B/op         19 allocs/op
+BenchmarkSparseFolds/local/denseReg-12               315            456934 ns/op          155518 B/op         16 allocs/op
+BenchmarkSparseFolds/local/predict-12                518            281921 ns/op           12776 B/op          5 allocs/op
+BenchmarkSparseFolds/taxi/denseCls-12                240            595686 ns/op          162545 B/op         18 allocs/op
+BenchmarkSparseFolds/taxi/denseReg-12                246            580275 ns/op          144534 B/op         15 allocs/op
+BenchmarkSparseFolds/taxi/predict-12                 382            375343 ns/op           12615 B/op          5 allocs/op
+BenchmarkSparseFolds/scattered/denseCls-12           146            963925 ns/op          105427 B/op         19 allocs/op
+BenchmarkSparseFolds/scattered/denseReg-12           159            903897 ns/op           88061 B/op         15 allocs/op
+BenchmarkSparseFolds/scattered/predict-12            201            711402 ns/op            8393 B/op          5 allocs/op
+BenchmarkSparseFolds/onehot/denseCls-12              321            443761 ns/op          131651 B/op         17 allocs/op
+BenchmarkSparseFolds/onehot/denseReg-12              338            429590 ns/op          110763 B/op         14 allocs/op
+BenchmarkSparseFolds/onehot/predict-12              2112             69257 ns/op           17158 B/op          5 allocs/op
+BenchmarkSparseFolds/sets/denseCls-12                240            593518 ns/op          208921 B/op         19 allocs/op
+BenchmarkSparseFolds/sets/denseReg-12                250            569849 ns/op          188258 B/op         14 allocs/op
+BenchmarkSparseFolds/sets/predict-12                 494            300795 ns/op           17673 B/op          5 allocs/op
+BenchmarkSparseFolds/mixed/denseCls-12               156            922360 ns/op          211869 B/op         19 allocs/op
+BenchmarkSparseFolds/mixed/denseReg-12               159            901725 ns/op          180637 B/op         15 allocs/op
+BenchmarkSparseFolds/mixed/predict-12                273            527245 ns/op           17423 B/op          5 allocs/op
+BenchmarkSparseFolds/copies/denseCls-12              868            158786 ns/op           98744 B/op         18 allocs/op
+BenchmarkSparseFolds/copies/denseReg-12              987            143990 ns/op           81411 B/op         15 allocs/op
+BenchmarkSparseFolds/copies/predict-12              2773             51086 ns/op           16761 B/op          5 allocs/op
+BenchmarkCSRFolds/local/cls-12                       391            354934 ns/op          129955 B/op         16 allocs/op
+BenchmarkCSRFolds/local/reg-12                       418            347008 ns/op          116894 B/op         12 allocs/op
+BenchmarkCSRFolds/taxi/cls-12                        307            466021 ns/op          134442 B/op         16 allocs/op
+BenchmarkCSRFolds/taxi/reg-12                        318            456776 ns/op          122549 B/op         13 allocs/op
+BenchmarkCSRFolds/scattered/cls-12                   172            827914 ns/op           85974 B/op         17 allocs/op
+BenchmarkCSRFolds/scattered/reg-12                   177            829526 ns/op           76734 B/op         13 allocs/op
+BenchmarkCSRFolds/onehot/cls-12                     1137            127746 ns/op          127884 B/op         16 allocs/op
+BenchmarkCSRFolds/onehot/reg-12                     1239            117183 ns/op          109899 B/op         13 allocs/op
+BenchmarkCSRFolds/sets/cls-12                        362            397725 ns/op          185354 B/op         16 allocs/op
+BenchmarkCSRFolds/sets/reg-12                        380            381545 ns/op          169357 B/op         14 allocs/op
+BenchmarkCSRFolds/mixed/cls-12                       186            771037 ns/op          167612 B/op         16 allocs/op
+BenchmarkCSRFolds/mixed/reg-12                       190            754902 ns/op          149386 B/op         12 allocs/op
+BenchmarkCSRFolds/copies/cls-12                     1426             96606 ns/op           88957 B/op         15 allocs/op
+BenchmarkCSRFolds/copies/reg-12                     1885             77248 ns/op           71867 B/op         12 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseFolds/local/denseCls-12               296            477967 ns/op          168675 B/op         19 allocs/op
+BenchmarkSparseFolds/local/denseReg-12               307            459256 ns/op          150797 B/op         16 allocs/op
+BenchmarkSparseFolds/local/predict-12                512            286341 ns/op           12702 B/op          5 allocs/op
+BenchmarkSparseFolds/taxi/denseCls-12                240            591593 ns/op          166181 B/op         19 allocs/op
+BenchmarkSparseFolds/taxi/denseReg-12                247            581202 ns/op          151921 B/op         15 allocs/op
+BenchmarkSparseFolds/taxi/predict-12                 388            376592 ns/op           12630 B/op          5 allocs/op
+BenchmarkSparseFolds/scattered/denseCls-12           152            943908 ns/op          105898 B/op         19 allocs/op
+BenchmarkSparseFolds/scattered/denseReg-12           156            922302 ns/op           90124 B/op         15 allocs/op
+BenchmarkSparseFolds/scattered/predict-12            198            725957 ns/op            8394 B/op          5 allocs/op
+BenchmarkSparseFolds/onehot/denseCls-12              322            442069 ns/op          131486 B/op         17 allocs/op
+BenchmarkSparseFolds/onehot/denseReg-12              343            424442 ns/op          111138 B/op         14 allocs/op
+BenchmarkSparseFolds/onehot/predict-12              2180             69912 ns/op           17155 B/op          5 allocs/op
+BenchmarkSparseFolds/sets/denseCls-12                241            590388 ns/op          208099 B/op         18 allocs/op
+BenchmarkSparseFolds/sets/denseReg-12                250            574394 ns/op          187492 B/op         15 allocs/op
+BenchmarkSparseFolds/sets/predict-12                 492            301246 ns/op           17600 B/op          5 allocs/op
+BenchmarkSparseFolds/mixed/denseCls-12               153            926640 ns/op          211143 B/op         19 allocs/op
+BenchmarkSparseFolds/mixed/denseReg-12               158            900696 ns/op          187085 B/op         15 allocs/op
+BenchmarkSparseFolds/mixed/predict-12                272            530692 ns/op           17425 B/op          5 allocs/op
+BenchmarkSparseFolds/copies/denseCls-12              879            158052 ns/op           99005 B/op         18 allocs/op
+BenchmarkSparseFolds/copies/denseReg-12              999            144165 ns/op           80106 B/op         15 allocs/op
+BenchmarkSparseFolds/copies/predict-12              2842             51048 ns/op           16797 B/op          5 allocs/op
+BenchmarkCSRFolds/local/cls-12                       399            358542 ns/op          129991 B/op         15 allocs/op
+BenchmarkCSRFolds/local/reg-12                       414            350185 ns/op          116965 B/op         12 allocs/op
+BenchmarkCSRFolds/taxi/cls-12                        307            466558 ns/op          134638 B/op         16 allocs/op
+BenchmarkCSRFolds/taxi/reg-12                        318            453053 ns/op          122427 B/op         13 allocs/op
+BenchmarkCSRFolds/scattered/cls-12                   176            819626 ns/op           84976 B/op         16 allocs/op
+BenchmarkCSRFolds/scattered/reg-12                   176            818309 ns/op           76122 B/op         12 allocs/op
+BenchmarkCSRFolds/onehot/cls-12                     1087            129323 ns/op          127345 B/op         16 allocs/op
+BenchmarkCSRFolds/onehot/reg-12                     1230            116874 ns/op          110566 B/op         13 allocs/op
+BenchmarkCSRFolds/sets/cls-12                        366            394869 ns/op          185177 B/op         16 allocs/op
+BenchmarkCSRFolds/sets/reg-12                        378            379702 ns/op          169165 B/op         13 allocs/op
+BenchmarkCSRFolds/mixed/cls-12                       186            771305 ns/op          167614 B/op         16 allocs/op
+BenchmarkCSRFolds/mixed/reg-12                       192            751596 ns/op          149384 B/op         12 allocs/op
+BenchmarkCSRFolds/copies/cls-12                     1492             96506 ns/op           88800 B/op         15 allocs/op
+BenchmarkCSRFolds/copies/reg-12                     1863             76396 ns/op           71886 B/op         12 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseFolds/local/denseCls-12               204            704615 ns/op          331836 B/op         28 allocs/op
+BenchmarkSparseFolds/local/denseReg-12               207            693003 ns/op          308817 B/op         22 allocs/op
+BenchmarkSparseFolds/local/predict-12                511            281683 ns/op           12727 B/op          5 allocs/op
+BenchmarkSparseFolds/taxi/denseCls-12                142            999229 ns/op          320389 B/op         27 allocs/op
+BenchmarkSparseFolds/taxi/denseReg-12                147            972028 ns/op          302958 B/op         22 allocs/op
+BenchmarkSparseFolds/taxi/predict-12                 391            372652 ns/op           12756 B/op          5 allocs/op
+BenchmarkSparseFolds/scattered/denseCls-12           123           1167053 ns/op          192414 B/op         27 allocs/op
+BenchmarkSparseFolds/scattered/denseReg-12           122           1166125 ns/op          183347 B/op         23 allocs/op
+BenchmarkSparseFolds/scattered/predict-12            207            691124 ns/op            8395 B/op          5 allocs/op
+BenchmarkSparseFolds/onehot/denseCls-12               12          11541149 ns/op          558507 B/op         20 allocs/op
+BenchmarkSparseFolds/onehot/denseReg-12               12          11614556 ns/op          541452 B/op         15 allocs/op
+BenchmarkSparseFolds/onehot/predict-12                18           8039894 ns/op           22143 B/op          5 allocs/op
+BenchmarkSparseFolds/sets/denseCls-12                 22           6217989 ns/op          296113 B/op         19 allocs/op
+BenchmarkSparseFolds/sets/denseReg-12                 22           6171773 ns/op          279196 B/op         14 allocs/op
+BenchmarkSparseFolds/sets/predict-12                  96           1477319 ns/op           17618 B/op          5 allocs/op
+BenchmarkSparseFolds/mixed/denseCls-12                39           3566394 ns/op          399016 B/op         42 allocs/op
+BenchmarkSparseFolds/mixed/denseReg-12                39           3536660 ns/op          382243 B/op         38 allocs/op
+BenchmarkSparseFolds/mixed/predict-12                 38           3624339 ns/op           19210 B/op          5 allocs/op
+BenchmarkSparseFolds/copies/denseCls-12               93           1543508 ns/op          333458 B/op         41 allocs/op
+BenchmarkSparseFolds/copies/denseReg-12               93           1559089 ns/op          316763 B/op         38 allocs/op
+BenchmarkSparseFolds/copies/predict-12              1285            125921 ns/op           17014 B/op          5 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseFolds/local/denseCls-12               199            716857 ns/op          331579 B/op         28 allocs/op
+BenchmarkSparseFolds/local/denseReg-12               207            691365 ns/op          317045 B/op         23 allocs/op
+BenchmarkSparseFolds/local/predict-12                517            281181 ns/op           12687 B/op          5 allocs/op
+BenchmarkSparseFolds/taxi/denseCls-12                145            992256 ns/op          310468 B/op         27 allocs/op
+BenchmarkSparseFolds/taxi/denseReg-12                148            965686 ns/op          302411 B/op         23 allocs/op
+BenchmarkSparseFolds/taxi/predict-12                 390            372631 ns/op           12739 B/op          5 allocs/op
+BenchmarkSparseFolds/scattered/denseCls-12           120           1188730 ns/op          198029 B/op         28 allocs/op
+BenchmarkSparseFolds/scattered/denseReg-12           122           1167173 ns/op          187427 B/op         22 allocs/op
+BenchmarkSparseFolds/scattered/predict-12            182            763433 ns/op            8393 B/op          5 allocs/op
+BenchmarkSparseFolds/onehot/denseCls-12               12          11572938 ns/op          558508 B/op         20 allocs/op
+BenchmarkSparseFolds/onehot/denseReg-12               12          11746517 ns/op          541452 B/op         15 allocs/op
+BenchmarkSparseFolds/onehot/predict-12                16           8064609 ns/op           22832 B/op          5 allocs/op
+BenchmarkSparseFolds/sets/denseCls-12                 22           6258508 ns/op          296112 B/op         19 allocs/op
+BenchmarkSparseFolds/sets/denseReg-12                 22           6171292 ns/op          279190 B/op         14 allocs/op
+BenchmarkSparseFolds/sets/predict-12                  94           1479286 ns/op           17640 B/op          5 allocs/op
+BenchmarkSparseFolds/mixed/denseCls-12                39           3583112 ns/op          399019 B/op         42 allocs/op
+BenchmarkSparseFolds/mixed/denseReg-12                39           3575987 ns/op          382237 B/op         38 allocs/op
+BenchmarkSparseFolds/mixed/predict-12                 38           3642427 ns/op           19213 B/op          5 allocs/op
+BenchmarkSparseFolds/copies/denseCls-12               91           1563659 ns/op          333446 B/op         41 allocs/op
+BenchmarkSparseFolds/copies/denseReg-12               92           1566916 ns/op          316782 B/op         38 allocs/op
+BenchmarkSparseFolds/copies/predict-12              1290            123242 ns/op           17074 B/op          5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSparseFolds/local/denseCls-12               291            481622 ns/op          168521 B/op         19 allocs/op
+BenchmarkSparseFolds/local/denseReg-12               308            468029 ns/op          145594 B/op         16 allocs/op
+BenchmarkSparseFolds/local/predict-12                493            289827 ns/op           12696 B/op          5 allocs/op
+BenchmarkSparseFolds/taxi/denseCls-12                240            597724 ns/op          162304 B/op         18 allocs/op
+BenchmarkSparseFolds/taxi/denseReg-12                242            586682 ns/op          157371 B/op         15 allocs/op
+BenchmarkSparseFolds/taxi/predict-12                 385            375297 ns/op           12597 B/op          5 allocs/op
+BenchmarkSparseFolds/scattered/denseCls-12           150            952357 ns/op          108042 B/op         19 allocs/op
+BenchmarkSparseFolds/scattered/denseReg-12           152            937223 ns/op           90367 B/op         15 allocs/op
+BenchmarkSparseFolds/scattered/predict-12            199            716597 ns/op            8395 B/op          5 allocs/op
+BenchmarkSparseFolds/onehot/denseCls-12              319            446649 ns/op          132483 B/op         17 allocs/op
+BenchmarkSparseFolds/onehot/denseReg-12              337            433692 ns/op          111849 B/op         14 allocs/op
+BenchmarkSparseFolds/onehot/predict-12              2040             71259 ns/op           17162 B/op          5 allocs/op
+BenchmarkSparseFolds/sets/denseCls-12                235            604587 ns/op          208107 B/op         18 allocs/op
+BenchmarkSparseFolds/sets/denseReg-12                248            579320 ns/op          184366 B/op         14 allocs/op
+BenchmarkSparseFolds/sets/predict-12                 490            299321 ns/op           17294 B/op          5 allocs/op
+BenchmarkSparseFolds/mixed/denseCls-12               153            930475 ns/op          211443 B/op         19 allocs/op
+BenchmarkSparseFolds/mixed/denseReg-12               157            910490 ns/op          173150 B/op         15 allocs/op
+BenchmarkSparseFolds/mixed/predict-12                274            526732 ns/op           17327 B/op          5 allocs/op
+BenchmarkSparseFolds/copies/denseCls-12              885            159064 ns/op           98535 B/op         18 allocs/op
+BenchmarkSparseFolds/copies/denseReg-12              973            145695 ns/op           79721 B/op         15 allocs/op
+BenchmarkSparseFolds/copies/predict-12              2911             51200 ns/op           16810 B/op          5 allocs/op
+BenchmarkCSRFolds/local/cls-12                       400            358599 ns/op          129905 B/op         15 allocs/op
+BenchmarkCSRFolds/local/reg-12                       415            350022 ns/op          117306 B/op         12 allocs/op
+BenchmarkCSRFolds/taxi/cls-12                        308            466943 ns/op          134079 B/op         15 allocs/op
+BenchmarkCSRFolds/taxi/reg-12                        316            452408 ns/op          121921 B/op         12 allocs/op
+BenchmarkCSRFolds/scattered/cls-12                   170            855284 ns/op           84764 B/op         15 allocs/op
+BenchmarkCSRFolds/scattered/reg-12                   170            834684 ns/op           75829 B/op         12 allocs/op
+BenchmarkCSRFolds/onehot/cls-12                     1114            128393 ns/op          127817 B/op         16 allocs/op
+BenchmarkCSRFolds/onehot/reg-12                     1233            117094 ns/op          110474 B/op         13 allocs/op
+BenchmarkCSRFolds/sets/cls-12                        348            403910 ns/op          185999 B/op         17 allocs/op
+BenchmarkCSRFolds/sets/reg-12                        379            380041 ns/op          167093 B/op         12 allocs/op
+BenchmarkCSRFolds/mixed/cls-12                       184            778268 ns/op          167622 B/op         16 allocs/op
+BenchmarkCSRFolds/mixed/reg-12                       190            752086 ns/op          149386 B/op         12 allocs/op
+BenchmarkCSRFolds/copies/cls-12                     1425             97987 ns/op           88835 B/op         15 allocs/op
+BenchmarkCSRFolds/copies/reg-12                     1869             77510 ns/op           71942 B/op         12 allocs/op
+PASS

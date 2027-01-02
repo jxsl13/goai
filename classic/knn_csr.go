@@ -13,10 +13,11 @@ type csrKNN struct {
 	norms   []neighbour
 	longest int
 	direct  bool
+	binary  bool
 }
 
 func (s *knnScratch) release() {
-	if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 && cap(s.packedScores) <= 65536 && cap(s.marks) <= 65536 && cap(s.query.cols) <= 4096 {
+	if cap(s.h.items) <= 4096 && cap(s.w) <= 4096 && cap(s.scores) <= 4096 && cap(s.packedScores) <= 65536 && cap(s.marks) <= 65536 && cap(s.histogram) <= 65536 && cap(s.query.cols) <= 4096 {
 		knnScratchPool.Put(s)
 	}
 }
@@ -27,6 +28,13 @@ func newCSRNeighbors(x CSR, cfg knnConfig) knnIndex {
 		row := x.row(i)
 		p.longest = max(p.longest, len(row.cols))
 		p.norms[i] = neighbour{csrDistance(row, csrRow{}, cfg.metric == KNNManhattan, math.Inf(1)), i}
+	}
+	// A sorted array is also a min-heap for ordinary real queries.
+	// For binary queries it gives the exact order of disjoint rows.
+	if p.longest <= 1<<29 && unitEntries(x.Values) {
+		p.binary = true
+		slices.SortFunc(p.norms, compareNeighbors)
+		return knnIndex{sparse: p, search: p.dense}
 	}
 	// Heapify in linear time. A lower bound at any node covers its
 	// entire subtree when we later examine disjoint rows.
@@ -88,6 +96,9 @@ func (p *csrKNN) nearest(q csrRow, s *knnScratch) []neighbour {
 		s.generation = 1
 	}
 	tag := s.generation
+	if p.binary && len(q.cols) <= 1<<29 && unitEntries(q.vals) {
+		return p.binaryNeighbors(q, s)
+	}
 	limit := math.Inf(1)
 	visit := func(i int) {
 		cost := csrDistance(p.x.row(i), q, l1, limit)
