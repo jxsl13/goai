@@ -150,6 +150,9 @@ func (p *indexedLloyd) updateSparse(labels, counts []int, sums []float64) {
 		p.addCycles(labels, counts, sums)
 		return
 	}
+	if p.accumulateCSR(labels, counts, sums) {
+		return
+	}
 	for i := range len(x.RowPtr) - 1 {
 		id := i
 		if p.owner != nil {
