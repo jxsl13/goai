@@ -193,3 +193,39 @@ func TestRankTwoTriangle(t *testing.T) {
 		}
 	}
 }
+
+func TestEigenSparseStripReplay(t *testing.T) {
+	// Start with differently sized zero suffixes, including a completely
+	// empty strip. Check sweeps that skip all pairs, then reach and grow
+	// the active region by one, including across flushes.
+	const n = 35
+	want := make([]float64, n*n)
+	for i := range n - 8 {
+		want[i*n+i] = 1
+	}
+	packed := make([]float64, n*n)
+	packStrips(want, packed, n, false)
+	var tape rotationLog
+	for batch := range 3 {
+		for _, low := range []int{31, 24, 16, 8, 7, 0, 0, 0} {
+			tape.sweeps = append(tape.sweeps, sweep{n - 2, len(tape.pairs)})
+			for i := n - 2; i >= low; i-- {
+				s, c := math.Sincos(float64(i+1+batch) * .19)
+				tape.pairs = append(tape.pairs, rotation{c, s})
+				for j := range n {
+					a, b := i*n+j, (i+1)*n+j
+					x, y := want[a], want[b]
+					want[a], want[b] = c*x-s*y, s*x+c*y
+				}
+			}
+		}
+		tape.flush(packed, n)
+		got := make([]float64, n*n)
+		packStrips(got, packed, n, true)
+		for i, v := range got {
+			if !(math.Abs(v-want[i]) < 1e-13) {
+				t.Fatalf("batch %d element %d got %g want %g", batch, i, v, want[i])
+			}
+		}
+	}
+}

@@ -316,6 +316,61 @@ func tred2(z []float64, n int, d, e []float64) []float64 {
 	return q
 }
 
+// Interleave independent columns so both reflector passes
+// stream contiguous memory. Reuse one padded panel per worker.
+func basisPanels(q, z, d []float64, first []int, n, parts int) bool {
+	if n < 96 {
+		return false
+	}
+	active := false
+	for _, v := range d {
+		if v != 0 {
+			active = true
+			break
+		}
+	}
+	if !active {
+		for i := range n {
+			q[i*n+i] = 1
+		}
+		return true
+	}
+	lanes := 4
+	if useEigenPanels {
+		lanes = 16
+	}
+	parts = min(parts, (n+lanes-1)/lanes)
+	parallel.Rows(parts, func(lo, hi int) {
+		panel := make([]float64, n*lanes)
+		for part := lo; part < hi; part++ {
+			for col := part * lanes; col < n; col += lanes * parts {
+				clear(panel)
+				width := min(lanes, n-col)
+				for c := range width {
+					panel[(col+c)*lanes+c] = 1
+				}
+				for i := col + 1; i < n; i++ {
+					if d[i] == 0 {
+						continue
+					}
+					start := first[i]
+					if useEigenPanels {
+						basis16(&panel[start*lanes], &z[i*n+start], i-start, &scaledReflector(z, n, i)[start])
+					} else {
+						reflectTopFour(panel[start*lanes:], z[i*n+start:i*n+i], scaledReflector(z, n, i)[start:])
+					}
+				}
+				for k := range n {
+					for c, v := range panel[k*lanes:][:width] {
+						q[(col+c)*n+k] = v
+					}
+				}
+			}
+		}
+	})
+	return true
+}
+
 // tql2 diagonalizes the symmetric tridiagonal matrix (diagonal d, subdiagonal e) by the
 // implicit-shift QL algorithm with Wilkinson shifts, accumulating the plane rotations into
 // the eigenvector matrix z (which enters as the Householder Q from tred2, stored COLUMN-major:
@@ -453,6 +508,12 @@ func (t *rotationLog) flush(z []float64, n int) {
 				first := tile * 8
 				width := min(n-first, 8)
 				block := z[first*n:][:width*n]
+				// A descending sweep can grow a strip's right edge by only
+				// one column. Rotations farther right only mix exact zeros.
+				right := n - 1
+				for right > 0 && zeroColumn(block[right*width:][:width]) {
+					right--
+				}
 				for j, sw := range t.sweeps {
 					end := len(t.pairs)
 					if j+1 < len(t.sweeps) {
@@ -462,11 +523,24 @@ func (t *rotationLog) flush(z []float64, n int) {
 					if len(pairs) == 0 {
 						continue
 					}
-					if width == 8 && rotateEight(block, sw.high, pairs) {
+					high := sw.high
+					if high > right {
+						skip := high - right
+						if skip >= len(pairs) {
+							continue
+						}
+						pairs = pairs[skip:]
+						high = right
+					}
+					if high == right {
+						right++
+					}
+					if width == 8 {
+						rotateEight(block, high, pairs)
 						continue
 					}
 					for p, r := range pairs {
-						i := (sw.high - p) * width
+						i := (high - p) * width
 						a, b := block[i:][:width], block[i+width:][:width]
 						for k, x := range a {
 							y := b[k]
@@ -480,4 +554,13 @@ func (t *rotationLog) flush(z []float64, n int) {
 	}
 	t.pairs = t.pairs[:0]
 	t.sweeps = t.sweeps[:0]
+}
+
+func zeroColumn(x []float64) bool {
+	for _, v := range x {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
