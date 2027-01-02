@@ -1,0 +1,180 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRForest/topics                      8          15962979 ns/op          654496 B/op         54 allocs/op
+BenchmarkCSRForest/wide                       56           2515043 ns/op          263420 B/op         43 allocs/op
+BenchmarkCSRForest/signed                     25           5588300 ns/op          363592 B/op         44 allocs/op
+BenchmarkCSRForest/entropy                    30           4613886 ns/op          287450 B/op         44 allocs/op
+BenchmarkCSRForest/quantized                  13          10514981 ns/op          554392 B/op         53 allocs/op
+BenchmarkCSRForest/noisy                      34           4067055 ns/op          272534 B/op         44 allocs/op
+BenchmarkCSRForest/all                        52           2653111 ns/op          138939 B/op         28 allocs/op
+BenchmarkCSRForest/control                    15           9228675 ns/op          314219 B/op         72 allocs/op
+BenchmarkForestQueryCSR/topics               207            691603 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/wide                 267            537022 ns/op            9233 B/op          4 allocs/op
+BenchmarkForestQueryCSR/signed               295            485397 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/entropy              298            481936 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/quantized            213            672496 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/noisy                219            653268 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/all                 1747             82928 ns/op            9392 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control              483            298643 ns/op           38608 B/op          4 allocs/op
+BenchmarkSparseForest/topics                   9          14441273 ns/op          740631 B/op         55 allocs/op
+BenchmarkSparseForest/wide                    42           3297497 ns/op          272836 B/op         44 allocs/op
+BenchmarkSparseForest/signed                  22           6060352 ns/op          372332 B/op         45 allocs/op
+BenchmarkSparseForest/entropy                 27           5087336 ns/op          301578 B/op         45 allocs/op
+BenchmarkSparseForest/quantized               12          11311420 ns/op          616466 B/op         54 allocs/op
+BenchmarkSparseForest/noisy                   31           4481468 ns/op          283674 B/op         45 allocs/op
+BenchmarkSparseForest/all                     49           2853917 ns/op          143289 B/op         29 allocs/op
+BenchmarkSparseForest/control                 15           9163814 ns/op          286875 B/op         70 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRForest/topics                     12          11470632 ns/op          647506 B/op         53 allocs/op
+BenchmarkCSRForest/wide                       67           2092607 ns/op          263352 B/op         43 allocs/op
+BenchmarkCSRForest/signed                     33           4164549 ns/op          362928 B/op         44 allocs/op
+BenchmarkCSRForest/entropy                    38           3687843 ns/op          286798 B/op         44 allocs/op
+BenchmarkCSRForest/quantized                  19           7490263 ns/op          550393 B/op         53 allocs/op
+BenchmarkCSRForest/noisy                      48           2946611 ns/op          271964 B/op         43 allocs/op
+BenchmarkCSRForest/all                        73           1929275 ns/op          138908 B/op         28 allocs/op
+BenchmarkCSRForest/control                    14           9206696 ns/op          314690 B/op         72 allocs/op
+BenchmarkForestQueryCSR/topics               207            691740 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/wide                 266            536822 ns/op            9233 B/op          4 allocs/op
+BenchmarkForestQueryCSR/signed               296            485786 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/entropy              298            480737 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/quantized            212            674999 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/noisy                219            653810 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/all                 1767             82108 ns/op            9392 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control              494            292920 ns/op           38608 B/op          4 allocs/op
+BenchmarkSparseForest/topics                  13          10713814 ns/op          707744 B/op         54 allocs/op
+BenchmarkSparseForest/wide                    48           2872226 ns/op          271684 B/op         44 allocs/op
+BenchmarkSparseForest/signed                  30           4633321 ns/op          369305 B/op         44 allocs/op
+BenchmarkSparseForest/entropy                 33           4146619 ns/op          298512 B/op         45 allocs/op
+BenchmarkSparseForest/quantized               16           8298768 ns/op          597874 B/op         53 allocs/op
+BenchmarkSparseForest/noisy                   42           3363150 ns/op          280337 B/op         45 allocs/op
+BenchmarkSparseForest/all                     66           2137920 ns/op          138577 B/op         29 allocs/op
+BenchmarkSparseForest/control                 15           9166008 ns/op          284737 B/op         68 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRForest/topics                     14           9749354 ns/op          645459 B/op         53 allocs/op
+BenchmarkCSRForest/wide                       67           2090356 ns/op          263352 B/op         43 allocs/op
+BenchmarkCSRForest/signed                     33           4170737 ns/op          362928 B/op         44 allocs/op
+BenchmarkCSRForest/entropy                    38           3696395 ns/op          286798 B/op         44 allocs/op
+BenchmarkCSRForest/quantized                  19           7479842 ns/op          550393 B/op         53 allocs/op
+BenchmarkCSRForest/noisy                      48           2937001 ns/op          271964 B/op         43 allocs/op
+BenchmarkCSRForest/all                        73           1929658 ns/op          138908 B/op         28 allocs/op
+BenchmarkCSRForest/control                    15           9250042 ns/op          314219 B/op         72 allocs/op
+BenchmarkForestQueryCSR/topics               207            691887 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/wide                 267            535813 ns/op            9233 B/op          4 allocs/op
+BenchmarkForestQueryCSR/signed               296            483994 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/entropy              289            490740 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/quantized            212            676130 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/noisy                219            653899 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/all                 1762             81868 ns/op            9392 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control              490            294454 ns/op           38608 B/op          4 allocs/op
+BenchmarkSparseForest/topics                  13          10766087 ns/op          707744 B/op         54 allocs/op
+BenchmarkSparseForest/wide                    49           2876917 ns/op          271489 B/op         44 allocs/op
+BenchmarkSparseForest/signed                  30           4641864 ns/op          369305 B/op         44 allocs/op
+BenchmarkSparseForest/entropy                 33           4144431 ns/op          298512 B/op         45 allocs/op
+BenchmarkSparseForest/quantized               16           8311448 ns/op          597874 B/op         53 allocs/op
+BenchmarkSparseForest/noisy                   42           3354782 ns/op          280337 B/op         45 allocs/op
+BenchmarkSparseForest/all                     66           2128909 ns/op          138571 B/op         29 allocs/op
+BenchmarkSparseForest/control                 15           9174011 ns/op          286875 B/op         70 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRForest/topics                      9          13481042 ns/op          652120 B/op         54 allocs/op
+BenchmarkCSRForest/wide                       56           2512032 ns/op          263420 B/op         43 allocs/op
+BenchmarkCSRForest/signed                     25           5579118 ns/op          363592 B/op         44 allocs/op
+BenchmarkCSRForest/entropy                    31           4614499 ns/op          287317 B/op         44 allocs/op
+BenchmarkCSRForest/quantized                  13          10507913 ns/op          554393 B/op         53 allocs/op
+BenchmarkCSRForest/noisy                      34           4070624 ns/op          272534 B/op         44 allocs/op
+BenchmarkCSRForest/all                        54           2650066 ns/op          138908 B/op         28 allocs/op
+BenchmarkCSRForest/control                    15           9215692 ns/op          314219 B/op         72 allocs/op
+BenchmarkForestQueryCSR/topics               207            691473 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/wide                 266            536947 ns/op            9233 B/op          4 allocs/op
+BenchmarkForestQueryCSR/signed               296            485445 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/entropy              300            480205 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/quantized            213            672585 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/noisy                219            654222 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/all                 1759             81951 ns/op            9392 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control              482            299217 ns/op           38608 B/op          4 allocs/op
+BenchmarkSparseForest/topics                   9          14479815 ns/op          740631 B/op         55 allocs/op
+BenchmarkSparseForest/wide                    42           3301006 ns/op          272836 B/op         44 allocs/op
+BenchmarkSparseForest/signed                  22           6057420 ns/op          372326 B/op         45 allocs/op
+BenchmarkSparseForest/entropy                 27           5067108 ns/op          301578 B/op         45 allocs/op
+BenchmarkSparseForest/quantized               12          11290285 ns/op          616466 B/op         54 allocs/op
+BenchmarkSparseForest/noisy                   31           4477366 ns/op          283674 B/op         45 allocs/op
+BenchmarkSparseForest/all                     49           2856557 ns/op          143289 B/op         29 allocs/op
+BenchmarkSparseForest/control                 15           9156139 ns/op          286875 B/op         70 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRForest/topics                      9          13479343 ns/op          652120 B/op         54 allocs/op
+BenchmarkCSRForest/wide                       56           2508323 ns/op          263420 B/op         43 allocs/op
+BenchmarkCSRForest/signed                     25           5581062 ns/op          363592 B/op         44 allocs/op
+BenchmarkCSRForest/entropy                    31           4617198 ns/op          287317 B/op         44 allocs/op
+BenchmarkCSRForest/quantized                  13          10519420 ns/op          554392 B/op         53 allocs/op
+BenchmarkCSRForest/noisy                      34           4064832 ns/op          272534 B/op         44 allocs/op
+BenchmarkCSRForest/all                        54           2650350 ns/op          138908 B/op         28 allocs/op
+BenchmarkCSRForest/control                    15           9236561 ns/op          314219 B/op         72 allocs/op
+BenchmarkForestQueryCSR/topics               207            691364 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/wide                 266            537419 ns/op            9233 B/op          4 allocs/op
+BenchmarkForestQueryCSR/signed               296            485171 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/entropy              298            480970 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/quantized            213            672398 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/noisy                219            653843 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/all                 1766             81925 ns/op            9392 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control              483            299356 ns/op           38608 B/op          4 allocs/op
+BenchmarkSparseForest/topics                   9          14462884 ns/op          740631 B/op         55 allocs/op
+BenchmarkSparseForest/wide                    42           3290500 ns/op          272836 B/op         44 allocs/op
+BenchmarkSparseForest/signed                  22           6051441 ns/op          372332 B/op         45 allocs/op
+BenchmarkSparseForest/entropy                 27           5062880 ns/op          301578 B/op         45 allocs/op
+BenchmarkSparseForest/quantized               12          11286132 ns/op          616466 B/op         54 allocs/op
+BenchmarkSparseForest/noisy                   31           4477626 ns/op          283674 B/op         45 allocs/op
+BenchmarkSparseForest/all                     49           2855157 ns/op          143289 B/op         29 allocs/op
+BenchmarkSparseForest/control                 15           9156633 ns/op          285101 B/op         69 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRForest/topics                     14           9753244 ns/op          645459 B/op         53 allocs/op
+BenchmarkCSRForest/wide                       67           2093859 ns/op          263352 B/op         43 allocs/op
+BenchmarkCSRForest/signed                     33           4168369 ns/op          362928 B/op         44 allocs/op
+BenchmarkCSRForest/entropy                    38           3684390 ns/op          286798 B/op         44 allocs/op
+BenchmarkCSRForest/quantized                  19           7482993 ns/op          550393 B/op         53 allocs/op
+BenchmarkCSRForest/noisy                      48           2935891 ns/op          271964 B/op         43 allocs/op
+BenchmarkCSRForest/all                        73           1928971 ns/op          138908 B/op         28 allocs/op
+BenchmarkCSRForest/control                    15           9260142 ns/op          314219 B/op         72 allocs/op
+BenchmarkForestQueryCSR/topics               207            691482 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/wide                 267            536355 ns/op            9233 B/op          4 allocs/op
+BenchmarkForestQueryCSR/signed               296            485740 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/entropy              298            481386 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/quantized            212            674783 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/noisy                219            654051 ns/op            9232 B/op          4 allocs/op
+BenchmarkForestQueryCSR/all                 1767             82038 ns/op            9392 B/op          5 allocs/op
+BenchmarkForestQueryCSR/control              493            293283 ns/op           38608 B/op          4 allocs/op
+BenchmarkSparseForest/topics                  13          10729292 ns/op          707744 B/op         54 allocs/op
+BenchmarkSparseForest/wide                    49           2868284 ns/op          271489 B/op         44 allocs/op
+BenchmarkSparseForest/signed                  31           4635208 ns/op          369018 B/op         44 allocs/op
+BenchmarkSparseForest/entropy                 33           4141162 ns/op          298512 B/op         45 allocs/op
+BenchmarkSparseForest/quantized               16           8288763 ns/op          597874 B/op         53 allocs/op
+BenchmarkSparseForest/noisy                   42           3364913 ns/op          280337 B/op         45 allocs/op
+BenchmarkSparseForest/all                     64           2132542 ns/op          138572 B/op         29 allocs/op
+BenchmarkSparseForest/control                 14           9155929 ns/op          287326 B/op         70 allocs/op
+PASS

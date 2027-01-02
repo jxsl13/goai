@@ -133,6 +133,7 @@ func forestSparseTiles[T int | float64](x CSR, out []T, lo, hi int, vote func([]
 
 // All bootstrap samples share one immutable feature order.
 type forestColumns struct {
+	source   CSR
 	d        int
 	offsets  []int
 	entries  []cartEntry
@@ -141,7 +142,7 @@ type forestColumns struct {
 }
 
 func newForestColumns(x CSR) *forestColumns {
-	c := &forestColumns{d: x.Cols, entries: cartEntries(x)}
+	c := &forestColumns{source: x, d: x.Cols, entries: cartEntries(x)}
 	if x.Cols <= 1<<20 {
 		c.offsets = make([]int, x.Cols+1)
 		for _, e := range c.entries {
@@ -179,6 +180,7 @@ type sparseForestBuilder struct {
 	entries          []cartEntry
 	nodes            forestTree
 	permutation      map[int]int
+	active           [16]uint64 // used only until the current split is chosen
 }
 
 func (c *forestColumns) builder(cfg cartConfig, yi []int, classes int) *sparseForestBuilder {
@@ -319,24 +321,66 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 	}
 	lower, gainPerRow, totalSq := b.sparseBounds(n, imp)
 	feat, thr, cost := -1, 0., math.Inf(1)
-	for _, f := range b.features() {
-		// A node owns a contiguous range in the unique-row permutation.
-		// Filter the sorted posting once, leaving multiplicity in counts.
-		col := b.entries[:0]
-		stored := 0
-		for _, e := range b.columns.column(f) {
-			if uint(b.position[e.row]-base) < uint(len(idx)) {
-				col = append(col, e)
-				stored += b.counts[e.row]
+	// Sparse nodes can exclude empty columns from the candidate
+	// list without visiting every training row that has that feature.
+	active := &b.active
+	features := b.features()
+	filter := b.columns.d <= 1024 && len(idx) <= len(features)*2
+	if filter {
+		clear(active[:(b.columns.d+63)/64])
+		for _, i := range idx {
+			for _, f := range b.columns.source.row(i).cols {
+				active[f/64] |= 1 << uint(f%64)
 			}
 		}
-		if stored < b.cfg.minSamplesLeaf || lower-float64(stored)*gainPerRow > cost {
+	}
+	large := len(idx)*8 >= len(b.position)
+	var winner []cartEntry
+	for _, f := range features {
+		if filter && active[f/64]&(1<<uint(f%64)) == 0 {
+			continue
+		}
+
+		// A node owns a contiguous range in the unique-row permutation.
+		// Filter the sorted posting once, leaving multiplicity in counts.
+		source := b.columns.column(f)
+		col := b.entries[:len(source)]
+		stored, used := 0, 0
+		if large {
+			// Both differences are nonnegative exactly inside the
+			// node range. The row limit keeps both in signed range.
+			// The next entry overwrites a rejected row.
+			end := base + len(idx) - 1
+			for _, e := range source {
+				pos := b.position[e.row]
+				mask := ^(((pos - base) | (end - pos)) >> (bits.UintSize - 1))
+				col[used] = e
+				used -= mask
+				stored += b.counts[e.row] & mask
+			}
+		} else {
+			for _, e := range source {
+				if uint(b.position[e.row]-base) < uint(len(idx)) {
+					col[used] = e
+					used++
+					stored += b.counts[e.row]
+				}
+			}
+		}
+		col = col[:used]
+		if used == 0 || stored < b.cfg.minSamplesLeaf || lower-float64(stored)*gainPerRow > cost {
 			continue
 		}
 		best := cartSparseSplit{cost: cost}
 		b.sweepSparse(col, n, totalSq, &best, b.counts, stored)
 		if best.col != nil {
 			feat, thr, cost = f, best.threshold, best.cost
+			if !large {
+				// The live prefix is at most len(idx), so the unused tail
+				// can preserve the winner until partitioning.
+				winner = b.entries[len(b.entries)-len(col):]
+				copy(winner, col)
+			}
 			if b.optimalGini(cost, n) {
 				break
 			}
@@ -352,7 +396,10 @@ func (b *sparseForestBuilder) grow(idx []int, base, n, depth int) forestNode {
 	if thr >= 0 {
 		mid, leftN = len(idx), n
 	}
-	for _, e := range b.columns.column(feat) {
+	if large {
+		winner = b.columns.column(feat)
+	}
+	for _, e := range winner {
 		pos := b.position[e.row] - base
 		if uint(pos) >= uint(len(idx)) || (e.value <= thr) == (thr >= 0) {
 			continue

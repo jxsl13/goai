@@ -228,3 +228,43 @@ func TestForestSparseWeightedCuts(t *testing.T) {
 		}
 	}
 }
+
+func TestForestSparsePostingBoundaries(t *testing.T) {
+	// Cross both the small-node feature mask limit and the large-node
+	// membership threshold. Keep the final column active in every row
+	// to exercise a full posting after earlier candidates win.
+	const n = 256
+	for _, d := range []int{64, 65, 1024, 1025} {
+		x, y := gmmRows(n, d), make([]int, n)
+		for i, row := range x {
+			y[i] = (i / 3) % 4
+			row[i%11] = float64(i%7) - 3
+			row[d-1] = float64(1 + i%3)
+			row[12] = math.Copysign(0, -1)
+			if i%5 == 1 {
+				row[d-2] = float64(i%4 + 1)
+			}
+		}
+		cols := newForestColumns(regTreeCSR(x))
+		for _, criterion := range []Criterion{Gini, Entropy} {
+			cfg := defaultTreeConfig(false)
+			cfg.maxDepth, cfg.maxFeatures, cfg.criterion = 7, d, criterion
+			b := cols.builder(cfg, y, 4)
+			for _, unique := range []int{31, 32, 33, 5, 129} {
+				idx := make([]int, n)
+				for i := range idx {
+					idx[i] = ((i%unique)*73 + 11) % n
+				}
+				seed := uint64(137 + unique)
+				rows, labels := new(gatherBuf).take(x, y, idx)
+				ref := cartBuilder{x: rows, yi: labels, nClasses: 4, cfg: cfg, rng: &lcg{state: seed}}
+				want := ref.buildForestTree(n, d)
+				got := b.build(idx, seed)
+				if !slices.Equal(got, want) || ref.rng.state != b.rng.state {
+					t.Fatalf("d=%d unique=%d criterion=%v changed weighted tree", d, unique, criterion)
+				}
+			}
+			b.release()
+		}
+	}
+}
