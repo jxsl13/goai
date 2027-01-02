@@ -15,6 +15,150 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Channel scaling on Apple M2 Pro, 2027-01-02
+
+CPU FP32 and FP64 binary operations now read contiguous offset views
+without copying them. Reads end at the logical extent, fixing a case
+where a broadcast vector of 4,096 elements at the start of a larger
+allocation could read unrelated data beginning on the second row.
+Caller-provided addition outputs retain the existing offset snapshots
+to handle overlap. ARM64 vectorizes contiguous multiplication and
+reuses aligned channel vectors directly across matrix rows.
+
+Against `60f445cc2`, offset channel multiplication improved
+1.99–3.17× and offset mask multiplication improved 1.62–2.85×.
+On eight workers, scaling a 512 × 2,048 FP32 offset matrix fell from
+0.410 to 0.184 ms and from 8.41 to 4.19 MB allocated per call.
+Forward plus backward improved 1.02–1.98× across 36 cases. GoAI
+beat PyTorch 2.12.1 CPU in five of 60 forward cases and ten of
+36 training cases, with a peak 4.54× lead. PyTorch retained most
+wide-tensor wins.
+
+Five short mask or bias comparisons regressed. The largest slowdown
+was the eight-worker 1,024 × 512 FP32 bias addition at 0.106 → 0.125 ms.
+Longer 128-call trials gave 0.104 → 0.103 ms there. Across all 24
+longer controls the median speed ratios ranged from 1.00 to 1.91×.
+Small differences are within typical timing noise.
+
+Median milliseconds per call over eight alternating rounds of 16 calls.
+Offset reads start one row into storage. Mask multiplies two equally
+shaped tensors. Bias adds a channel vector. The offset pilot limits
+input reads to the logical view before the ARM64 changes. Training
+uses the channel product fixtures below with a nonuniform cotangent
+for Scale and Both, and a unit cotangent for Unit.
+
+| Workers | Pass | Mode | Type | Shape | Before | Offset pilot | After | Torch |
+|---:|---|---|---|---|---:|---:|---:|---:|
+| 1 | Forward | Scale | F32 | 4096 × 16 | 0.0470 | 0.0473 | 0.0334 | 0.0090 |
+| 1 | Forward | Offset | F32 | 4096 × 16 | 0.0575 | 0.0343 | 0.0183 | 0.0088 |
+| 1 | Forward | Mask | F32 | 4096 × 16 | 0.0326 | 0.0336 | 0.0207 | 0.0088 |
+| 1 | Forward | OffsetMask | F32 | 4096 × 16 | 0.0581 | 0.0329 | 0.0204 | 0.0088 |
+| 1 | Forward | Bias | F32 | 4096 × 16 | 0.0197 | 0.0213 | 0.0174 | 0.0091 |
+| 1 | Forward | Scale | F32 | 1024 × 512 | 0.2581 | 0.2642 | 0.1373 | 0.0434 |
+| 1 | Forward | Offset | F32 | 1024 × 512 | 0.3211 | 0.2260 | 0.1092 | 0.0433 |
+| 1 | Forward | Mask | F32 | 1024 × 512 | 0.2160 | 0.2351 | 0.1386 | 0.0629 |
+| 1 | Forward | OffsetMask | F32 | 1024 × 512 | 0.3061 | 0.2195 | 0.1214 | 0.0626 |
+| 1 | Forward | Bias | F32 | 1024 × 512 | 0.1071 | 0.1167 | 0.1063 | 0.0465 |
+| 1 | Forward | Scale | F32 | 512 × 2048 | 0.4174 | 0.4226 | 0.1942 | 0.0871 |
+| 1 | Forward | Offset | F32 | 512 × 2048 | 0.5975 | 0.4187 | 0.1882 | 0.0870 |
+| 1 | Forward | Mask | F32 | 512 × 2048 | 0.4187 | 0.4200 | 0.2390 | 0.1250 |
+| 1 | Forward | OffsetMask | F32 | 512 × 2048 | 0.5728 | 0.4071 | 0.2058 | 0.1249 |
+| 1 | Forward | Bias | F32 | 512 × 2048 | 0.1766 | 0.1808 | 0.1588 | 0.0928 |
+| 1 | Forward | Scale | F64 | 4096 × 16 | 0.0512 | 0.0534 | 0.0352 | 0.0141 |
+| 1 | Forward | Offset | F64 | 4096 × 16 | 0.0999 | 0.0517 | 0.0343 | 0.0141 |
+| 1 | Forward | Mask | F64 | 4096 × 16 | 0.0510 | 0.0511 | 0.0438 | 0.0163 |
+| 1 | Forward | OffsetMask | F64 | 4096 × 16 | 0.1005 | 0.0519 | 0.0444 | 0.0164 |
+| 1 | Forward | Bias | F64 | 4096 × 16 | 0.0427 | 0.0437 | 0.0350 | 0.0147 |
+| 1 | Forward | Scale | F64 | 1024 × 512 | 0.2705 | 0.2717 | 0.2007 | 0.0892 |
+| 1 | Forward | Offset | F64 | 1024 × 512 | 0.4001 | 0.2386 | 0.1836 | 0.0895 |
+| 1 | Forward | Mask | F64 | 1024 × 512 | 0.2465 | 0.2609 | 0.2173 | 0.1238 |
+| 1 | Forward | OffsetMask | F64 | 1024 × 512 | 0.3990 | 0.2466 | 0.2045 | 0.1237 |
+| 1 | Forward | Bias | F64 | 1024 × 512 | 0.1638 | 0.1712 | 0.1620 | 0.0950 |
+| 1 | Forward | Scale | F64 | 512 × 2048 | 0.4667 | 0.5018 | 0.3493 | 0.1712 |
+| 1 | Forward | Offset | F64 | 512 × 2048 | 0.8539 | 0.4556 | 0.3045 | 0.1715 |
+| 1 | Forward | Mask | F64 | 512 × 2048 | 0.4766 | 0.5142 | 0.4807 | 0.2822 |
+| 1 | Forward | OffsetMask | F64 | 512 × 2048 | 0.8804 | 0.4628 | 0.4045 | 0.2854 |
+| 1 | Forward | Bias | F64 | 512 × 2048 | 0.3184 | 0.3192 | 0.2928 | 0.1843 |
+| 1 | Training | Scale | F32 | 4096 × 16 | 0.0400 | 0.0411 | 0.0254 | 0.0343 |
+| 1 | Training | Both | F32 | 4096 × 16 | 0.0792 | 0.0822 | 0.0429 | 0.0435 |
+| 1 | Training | Unit | F32 | 4096 × 16 | 0.0771 | 0.0799 | 0.0548 | 0.0369 |
+| 1 | Training | Scale | F32 | 1024 × 512 | 0.2884 | 0.2913 | 0.1724 | 0.1500 |
+| 1 | Training | Both | F32 | 1024 × 512 | 0.4813 | 0.4898 | 0.2493 | 0.1945 |
+| 1 | Training | Unit | F32 | 1024 × 512 | 0.4766 | 0.4806 | 0.3642 | 0.1728 |
+| 1 | Training | Scale | F32 | 512 × 2048 | 0.5628 | 0.5687 | 0.3376 | 0.3102 |
+| 1 | Training | Both | F32 | 512 × 2048 | 0.9355 | 0.9545 | 0.4729 | 0.4664 |
+| 1 | Training | Unit | F32 | 512 × 2048 | 0.9657 | 0.9979 | 0.7333 | 0.3548 |
+| 1 | Training | Scale | F64 | 4096 × 16 | 0.0693 | 0.0721 | 0.0506 | 0.0510 |
+| 1 | Training | Both | F64 | 4096 × 16 | 0.1266 | 0.1294 | 0.1010 | 0.0661 |
+| 1 | Training | Unit | F64 | 4096 × 16 | 0.1215 | 0.1253 | 0.1079 | 0.0584 |
+| 1 | Training | Scale | F64 | 1024 × 512 | 0.4411 | 0.4524 | 0.3712 | 0.3061 |
+| 1 | Training | Both | F64 | 1024 × 512 | 0.6475 | 0.6536 | 0.5010 | 0.4501 |
+| 1 | Training | Unit | F64 | 1024 × 512 | 0.6504 | 0.6469 | 0.5822 | 0.3524 |
+| 1 | Training | Scale | F64 | 512 × 2048 | 1.2609 | 1.2865 | 1.1441 | 0.7593 |
+| 1 | Training | Both | F64 | 512 × 2048 | 1.6449 | 1.6976 | 1.4206 | 1.1086 |
+| 1 | Training | Unit | F64 | 512 × 2048 | 1.6820 | 1.6980 | 1.5262 | 0.8663 |
+| 8 | Forward | Scale | F32 | 4096 × 16 | 0.0400 | 0.0406 | 0.0315 | 0.0347 |
+| 8 | Forward | Offset | F32 | 4096 × 16 | 0.0569 | 0.0334 | 0.0228 | 0.0325 |
+| 8 | Forward | Mask | F32 | 4096 × 16 | 0.0303 | 0.0307 | 0.0232 | 0.0324 |
+| 8 | Forward | OffsetMask | F32 | 4096 × 16 | 0.0606 | 0.0300 | 0.0230 | 0.0328 |
+| 8 | Forward | Bias | F32 | 4096 × 16 | 0.0239 | 0.0225 | 0.0213 | 0.0332 |
+| 8 | Forward | Scale | F32 | 1024 × 512 | 0.1728 | 0.1718 | 0.1335 | 0.0540 |
+| 8 | Forward | Offset | F32 | 1024 × 512 | 0.2772 | 0.1553 | 0.1226 | 0.0509 |
+| 8 | Forward | Mask | F32 | 1024 × 512 | 0.1469 | 0.1514 | 0.1312 | 0.0535 |
+| 8 | Forward | OffsetMask | F32 | 1024 × 512 | 0.2560 | 0.1492 | 0.1210 | 0.0516 |
+| 8 | Forward | Bias | F32 | 1024 × 512 | 0.1058 | 0.1177 | 0.1246 | 0.0530 |
+| 8 | Forward | Scale | F32 | 512 × 2048 | 0.2442 | 0.2449 | 0.2012 | 0.0569 |
+| 8 | Forward | Offset | F32 | 512 × 2048 | 0.4098 | 0.2252 | 0.1844 | 0.0724 |
+| 8 | Forward | Mask | F32 | 512 × 2048 | 0.2281 | 0.2424 | 0.2107 | 0.0768 |
+| 8 | Forward | OffsetMask | F32 | 512 × 2048 | 0.3996 | 0.2340 | 0.1955 | 0.0775 |
+| 8 | Forward | Bias | F32 | 512 × 2048 | 0.1769 | 0.1869 | 0.1867 | 0.0724 |
+| 8 | Forward | Scale | F64 | 4096 × 16 | 0.0573 | 0.0610 | 0.0494 | 0.0345 |
+| 8 | Forward | Offset | F64 | 4096 × 16 | 0.1111 | 0.0535 | 0.0558 | 0.0365 |
+| 8 | Forward | Mask | F64 | 4096 × 16 | 0.0552 | 0.0510 | 0.0555 | 0.0340 |
+| 8 | Forward | OffsetMask | F64 | 4096 × 16 | 0.0848 | 0.0554 | 0.0522 | 0.0349 |
+| 8 | Forward | Bias | F64 | 4096 × 16 | 0.0570 | 0.0590 | 0.0511 | 0.0358 |
+| 8 | Forward | Scale | F64 | 1024 × 512 | 0.2146 | 0.2168 | 0.1873 | 0.0566 |
+| 8 | Forward | Offset | F64 | 1024 × 512 | 0.3689 | 0.2025 | 0.1833 | 0.0588 |
+| 8 | Forward | Mask | F64 | 1024 × 512 | 0.2034 | 0.2020 | 0.1934 | 0.0597 |
+| 8 | Forward | OffsetMask | F64 | 1024 × 512 | 0.3634 | 0.2046 | 0.1907 | 0.0648 |
+| 8 | Forward | Bias | F64 | 1024 × 512 | 0.1836 | 0.1773 | 0.1805 | 0.0603 |
+| 8 | Forward | Scale | F64 | 512 × 2048 | 0.2821 | 0.2863 | 0.2657 | 0.1037 |
+| 8 | Forward | Offset | F64 | 512 × 2048 | 0.6509 | 0.2850 | 0.2625 | 0.1099 |
+| 8 | Forward | Mask | F64 | 512 × 2048 | 0.3816 | 0.3802 | 0.3529 | 0.1162 |
+| 8 | Forward | OffsetMask | F64 | 512 × 2048 | 0.7845 | 0.3531 | 0.3184 | 0.1225 |
+| 8 | Forward | Bias | F64 | 512 × 2048 | 0.2568 | 0.2693 | 0.2628 | 0.1090 |
+| 8 | Training | Scale | F32 | 4096 × 16 | 0.0416 | 0.0450 | 0.0295 | 0.1338 |
+| 8 | Training | Both | F32 | 4096 × 16 | 0.0773 | 0.0785 | 0.0585 | 0.1651 |
+| 8 | Training | Unit | F32 | 4096 × 16 | 0.0829 | 0.0848 | 0.0697 | 0.1649 |
+| 8 | Training | Scale | F32 | 1024 × 512 | 0.1888 | 0.1913 | 0.1549 | 0.1715 |
+| 8 | Training | Both | F32 | 1024 × 512 | 0.3214 | 0.3192 | 0.2537 | 0.2257 |
+| 8 | Training | Unit | F32 | 1024 × 512 | 0.4026 | 0.4123 | 0.3714 | 0.2118 |
+| 8 | Training | Scale | F32 | 512 × 2048 | 0.3076 | 0.3095 | 0.2509 | 0.2060 |
+| 8 | Training | Both | F32 | 512 × 2048 | 0.4931 | 0.4919 | 0.4000 | 0.2764 |
+| 8 | Training | Unit | F32 | 512 × 2048 | 0.6959 | 0.7047 | 0.6583 | 0.2562 |
+| 8 | Training | Scale | F64 | 4096 × 16 | 0.0814 | 0.0807 | 0.0689 | 0.1348 |
+| 8 | Training | Both | F64 | 4096 × 16 | 0.1209 | 0.1252 | 0.1041 | 0.1686 |
+| 8 | Training | Unit | F64 | 4096 × 16 | 0.1250 | 0.1319 | 0.1074 | 0.1651 |
+| 8 | Training | Scale | F64 | 1024 × 512 | 0.2815 | 0.2792 | 0.2638 | 0.2056 |
+| 8 | Training | Both | F64 | 1024 × 512 | 0.4223 | 0.4276 | 0.3917 | 0.2862 |
+| 8 | Training | Unit | F64 | 1024 × 512 | 0.5050 | 0.5046 | 0.4950 | 0.2509 |
+| 8 | Training | Scale | F64 | 512 × 2048 | 0.5716 | 0.5659 | 0.5480 | 0.4079 |
+| 8 | Training | Both | F64 | 512 × 2048 | 0.8270 | 0.8159 | 0.7997 | 0.5795 |
+| 8 | Training | Unit | F64 | 512 × 2048 | 0.9668 | 0.9610 | 0.9433 | 0.4761 |
+
+Build with Go 1.27.5. Repeat at the baseline with only
+`nn/channel_forward_bench_test.go` copied in, writing to `/tmp/before`.
+The optional third binary is the offset pilot. For the longer control,
+set steps to 128, use the benchmark filter
+`^BenchmarkChannelForward$/^(Bias|Mask)-` and expect 12 cases.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/channel_forward_compare.py /tmp/before /tmp/after
+```
+
+[Channel scaling trials](../internal/benchcompare/leadership/evidence/m2-channel-forward-20270102/timings.csv) · [Long mask and bias controls](../internal/benchcompare/leadership/evidence/m2-channel-forward-20270102/controls.csv)
+
 ## Channel product gradients on Apple M2 Pro, 2027-01-02
 
 For contiguous CPU inputs and a broadcast channel vector, ARM64
