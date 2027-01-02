@@ -220,7 +220,14 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 				}
 			} else {
 				for j, w := range words {
-					v[j] = float32(float64(v[j]) * gelu[w])
+					factor, upstream := gelu[w], float64(v[j])
+					// When both factors are NaNs, operand placement can select
+					// a different sign or payload. Replay the scalar expression.
+					if math.IsNaN(factor) && math.IsNaN(upstream) {
+						v[j] = float32(geluGradF64(gateValue(dt, w), upstream))
+					} else {
+						v[j] = float32(upstream * factor)
+					}
 				}
 			}
 			if dt == tensor.F16 {
