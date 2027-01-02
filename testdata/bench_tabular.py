@@ -88,28 +88,41 @@ def measure_episode(values, expected, sarsa, indexed, rounds):
     return median(times[1:])
 
 
+def measure_native(args, values, expected, sarsa):
+    n, k = values.shape
+    raw = subprocess.check_output(
+        [args.native, str(n), str(k), str(int(sarsa)), str(args.rounds)],
+        input=values.tobytes())
+    records = np.frombuffer(raw, dtype=np.float64).reshape(args.rounds + 1, EPISODES + n*k + 1)
+    for record in records:
+        np.testing.assert_array_equal(record[:EPISODES], expected[0])
+        np.testing.assert_array_equal(record[EPISODES:-1].reshape(n, k), expected[1])
+    return median(records[1:, -1])
+
+
 def compare(args, directory):
     env = dict(os.environ, GOAI_TD_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, "-test.run=^TestExportTabular$"], env=env, check=True,
                    stdout=subprocess.DEVNULL)
     raw = subprocess.check_output(
-        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkTabularWorkload$/.*/^(policy|q-.*|sarsa-.*)$",
+        [args.binary, "-test.run=^$", "-test.bench=^BenchmarkTabularWorkload$/.*/^(policy|reuse|q-.*|sarsa-.*)$",
          f"-test.benchtime={EPISODES}x", f"-test.count={args.rounds+1}"], env=env, text=True)
-    pattern = r"^BenchmarkTabularWorkload/(\w+)/(policy|(?:q|sarsa)-(?:index|onehot))(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    pattern = r"^BenchmarkTabularWorkload/(\w+)/(policy|reuse|(?:q|sarsa)-(?:index|onehot))(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     times = {}
     for case, op, ns in re.findall(pattern, raw, re.M):
         times.setdefault((case, op), []).append(float(ns))
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "states", "actions", "operation", "workers", "go_ns",
-                     "numpy_ns", "torch_ns"])
+                     "numpy_ns", "torch_ns"] + (["cpp_ns"] if args.native else []))
 
     for case, (n, k) in SHAPES.items():
-        def emit(op, numpy_ns, torch_ns=""):
+        def emit(op, numpy_ns, torch_ns="", cpp_ns=""):
             samples = times[case, op]
             if len(samples) != args.rounds + 1:
                 raise ValueError(f"missing samples for {case} {op}")
-            writer.writerow([case, n, k, op, args.workers, median(samples[1:]), numpy_ns, torch_ns])
+            writer.writerow([case, n, k, op, args.workers, median(samples[1:]), numpy_ns, torch_ns]
+                            + ([cpp_ns] if args.native else []))
 
         values = seed(n, k)
         data = torch.from_numpy(values)
@@ -125,14 +138,24 @@ def compare(args, directory):
             if method == "q":
                 emit("policy", measure_policy(lambda: values.argmax(axis=1), policy, args.rounds),
                      measure_policy(lambda: data.argmax(dim=1), policy, args.rounds))
+                if (case, "reuse") in times:
+                    out = np.empty(n, dtype=np.int64)
+                    target = torch.empty(n, dtype=torch.int64)
+                    emit("reuse", measure_policy(lambda: values.argmax(axis=1, out=out), policy, args.rounds),
+                         measure_policy(lambda: torch.argmax(data, dim=1, out=target), policy, args.rounds))
             for encoding in ("index", "onehot"):
+                cpp_ns = ""
+                if args.native and encoding == "index":
+                    cpp_ns = measure_native(args, values, (rewards, q), method == "sarsa")
                 emit(f"{method}-{encoding}", measure_episode(
-                    values, (rewards, q, final), method == "sarsa", encoding == "index", args.rounds))
+                    values, (rewards, q, final), method == "sarsa", encoding == "index", args.rounds), cpp_ns=cpp_ns)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=lambda p: str(Path(p).resolve()))
+    parser.add_argument("--native", type=lambda p: str(Path(p).resolve()),
+                        help="compiled bench_tabular_native.cpp for indexed episodes")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=5)
     args = parser.parse_args()

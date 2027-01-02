@@ -121,7 +121,7 @@ func TestTabularBootstrapOrder(t *testing.T) {
 		}
 		return best
 	}
-	for _, k := range []int{2, 4, 8, 11, 16, 63, 128, 257} {
+	for _, k := range []int{2, 4, 8, 11, 16, 63, 128, 192, 257, 1024} {
 		for _, offset := range []int{0, 1, k - 1, k} {
 			env, ref := &tdWalk{k: k}, &tdWalk{k: k}
 			makeAgent := func() *QLearning {
@@ -206,5 +206,42 @@ func TestTabularPolicyPanels(t *testing.T) {
 		a.Q[width/2][1] = math.NaN()
 		a.Q[width/2+1][width-1] = math.Inf(1)
 		check()
+	}
+}
+
+func TestTabularPolicyInto(t *testing.T) {
+	for _, k := range []int{2, 3, 4, 8, 24, 64, 128, 192, 256, 320, 1024, 1032, 1088, 4096, 65536, 65537} {
+		e := &tdWalk{k: k}
+		a := NewQLearning(e, .5, .75, .1, 11)
+		b := NewSARSA(e, .5, .75, .1, 11)
+		b.Q = a.Q
+		out := []int{-1, -1, -1, -1}
+		for _, at := range []int{0, k / 2, k - 1} {
+			clear(a.Q[0])
+			clear(a.Q[1])
+			a.Q[0][at], a.Q[0][k-1] = 1, 1
+			a.Q[1][k-1] = 1
+			if k > 128 {
+				a.Q[1][64] = math.NaN()
+			}
+			for _, run := range []func([]int){a.PolicyInto, b.PolicyInto} {
+				out[1], out[2] = -1, -1
+				run(out[1:3])
+				if !slices.Equal(out, []int{-1, at, k - 1, -1}) || a.GreedyAction(0) != at {
+					t.Fatalf("k=%d at=%d got %v", k, at, out)
+				}
+			}
+		}
+		for _, n := range []int{1, 3} {
+			func() {
+				dst := []int{-1, -1, -1}
+				defer func() {
+					if recover() == nil || !slices.Equal(dst, []int{-1, -1, -1}) {
+						t.Fatal("invalid destination accepted or changed")
+					}
+				}()
+				a.PolicyInto(dst[:n])
+			}()
+		}
 	}
 }

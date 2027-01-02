@@ -8,6 +8,7 @@ import (
 
 	"github.com/jxsl13/goai/internal/fmath"
 	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/strided"
 )
 
 // Tabular temporal-difference (TD) control: Q-learning and SARSA.
@@ -316,21 +317,6 @@ func maxFour(m float64, values []float64) float64 {
 	return m
 }
 
-// maxQ returns max_a Q[s][a], the greedy value of state s.
-func (a *tabularAgent) maxQ(s int) float64 {
-	row := a.Q[s]
-	if a.numActions == 8 {
-		return maxFour(maxFour(row[0], row), row[4:])
-	}
-	m := row[0]
-	for _, v := range row[1:a.numActions] {
-		if v > m {
-			m = v
-		}
-	}
-	return m
-}
-
 // epsilonGreedy picks a uniform-random action with probability ε and the greedy
 // action otherwise. A nonnegative known action is a still-valid
 // maximum from the previous bootstrap. Always consume the RNG draw.
@@ -371,12 +357,22 @@ func (a *tabularAgent) GreedyAction(stateIdx int) int {
 // the full deterministic policy extracted from the learned Q-table.
 func (a *tabularAgent) Policy() []int {
 	p := make([]int, a.numStates)
+	a.PolicyInto(p)
+	return p
+}
+
+// PolicyInto writes the greedy action for each state into p, breaking
+// ties in favor of the first action. It panics before writing if p
+// does not contain exactly one entry per state.
+func (a *tabularAgent) PolicyInto(p []int) {
+	if len(p) != a.numStates {
+		panic("rl: policy length must match the number of states")
+	}
 	if a.numStates*a.numActions >= 1<<17 && runtime.GOMAXPROCS(0) > 1 {
 		parallel.Rows(len(p), func(lo, hi int) { a.policyRows(p, lo, hi) })
 	} else {
 		a.policyRows(p, 0, len(p))
 	}
-	return p
 }
 
 func (a *tabularAgent) policyRows(p []int, lo, hi int) {
@@ -473,12 +469,9 @@ func (q *QLearning) Episode(env Env) (float64, error) {
 			} else if q.numActions == 4 {
 				row := q.Q[s2]
 				peak = maxFour(row[0], row)
-			} else if q.numActions >= 16 {
-				row := q.Q[s2][:q.numActions]
-				known = greedyWide(row)
-				peak = row[known]
 			} else {
-				peak = q.maxQ(s2)
+				known = q.GreedyAction(s2)
+				peak = q.Q[s2][known]
 			}
 			target += q.Gamma * peak
 		}
@@ -487,11 +480,15 @@ func (q *QLearning) Episode(env Env) (float64, error) {
 		if done {
 			break
 		}
-		// The only write was to Q[s][a]. Even for a self-transition
-		// or overlapping live rows, the old winner remains first if
-		// its value survived and the new entry is strictly smaller.
-		if known >= 0 && !(q.Q[s2][known] == peak && q.Q[s][a] < peak) {
-			known = -1
+		// Reuse the bootstrap winner whenever the write missed the
+		// next row. Live Q-table rows can partially overlap even for
+		// distinct states, so check the actual destination.
+		if known >= 0 && strided.Overlap(q.Q[s][a:a+1], q.Q[s2][:q.numActions]) {
+			// For an overlapping write, a surviving winner still
+			// comes first if the new value is strictly smaller.
+			if !(q.Q[s2][known] == peak && q.Q[s][a] < peak) {
+				known = -1
+			}
 		}
 		s = s2
 	}
