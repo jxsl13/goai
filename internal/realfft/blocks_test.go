@@ -31,13 +31,13 @@ func TestImageStages(t *testing.T) {
 			}
 			switch s.radix {
 			case 2:
-				s.two(got, src)
+				s.two(got, src, false)
 				ref.scalarTwo(want, src)
 			case 3:
 				s.three(got, src)
 				ref.scalarThree(want, src)
 			case 4:
-				s.four(got, src)
+				s.four(got, src, false, false)
 				ref.scalarFour(want, src)
 			case 5:
 				s.five(got, src)

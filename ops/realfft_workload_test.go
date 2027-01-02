@@ -35,6 +35,10 @@ var outputFFTCases = []outputFFTCase{
 	{"mixed", 2, 150, 250, tensor.F64},
 	{"prime", 1, 127, 257, tensor.F64},
 	{"power", 1, 256, 256, tensor.F64},
+	{"pow128", 4, 128, 128, tensor.F64},
+	{"pow512", 1, 512, 512, tensor.F64},
+	{"pow1024", 1, 1024, 1024, tensor.F64},
+	{"rect64", 1, 320, 768, tensor.F64},
 }
 
 func (c outputFFTCase) inputs(inverse bool) (*tensor.Tensor, *tensor.Tensor, backend.Op, backend.FFT2Attrs) {

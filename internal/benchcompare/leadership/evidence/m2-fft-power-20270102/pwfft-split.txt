@@ -1,0 +1,36 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/internal/realfft
+cpu: Apple M2 Pro
+BenchmarkSplitContiguous/64/strided-12           5189480                58.48 ns/op
+BenchmarkSplitContiguous/64/strided-12           5008165                59.42 ns/op
+BenchmarkSplitContiguous/64/strided-12           5189521                59.18 ns/op
+BenchmarkSplitContiguous/64/contiguous-12        5634507                53.55 ns/op
+BenchmarkSplitContiguous/64/contiguous-12        5640440                53.22 ns/op
+BenchmarkSplitContiguous/64/contiguous-12        5630973                53.26 ns/op
+BenchmarkSplitContiguous/128/strided-12          2649722               113.3 ns/op
+BenchmarkSplitContiguous/128/strided-12          2648904               113.3 ns/op
+BenchmarkSplitContiguous/128/strided-12          2649966               114.7 ns/op
+BenchmarkSplitContiguous/128/contiguous-12       2849676               105.3 ns/op
+BenchmarkSplitContiguous/128/contiguous-12       2848101               105.2 ns/op
+BenchmarkSplitContiguous/128/contiguous-12       2829175               105.9 ns/op
+BenchmarkSplitContiguous/256/strided-12          1295049               231.9 ns/op
+BenchmarkSplitContiguous/256/strided-12          1302631               230.3 ns/op
+BenchmarkSplitContiguous/256/strided-12          1261960               236.8 ns/op
+BenchmarkSplitContiguous/256/contiguous-12       1419237               211.4 ns/op
+BenchmarkSplitContiguous/256/contiguous-12       1418942               212.0 ns/op
+BenchmarkSplitContiguous/256/contiguous-12       1413446               212.0 ns/op
+BenchmarkSplitContiguous/512/strided-12           649648               462.3 ns/op
+BenchmarkSplitContiguous/512/strided-12           648128               462.4 ns/op
+BenchmarkSplitContiguous/512/strided-12           648309               461.4 ns/op
+BenchmarkSplitContiguous/512/contiguous-12        713959               424.3 ns/op
+BenchmarkSplitContiguous/512/contiguous-12        704562               423.5 ns/op
+BenchmarkSplitContiguous/512/contiguous-12        715186               420.4 ns/op
+BenchmarkSplitContiguous/1024/strided-12          330734               907.9 ns/op
+BenchmarkSplitContiguous/1024/strided-12          331015               908.2 ns/op
+BenchmarkSplitContiguous/1024/strided-12          328694               908.9 ns/op
+BenchmarkSplitContiguous/1024/contiguous-12       359350               834.9 ns/op
+BenchmarkSplitContiguous/1024/contiguous-12       359206               834.6 ns/op
+BenchmarkSplitContiguous/1024/contiguous-12       358851               834.1 ns/op
+PASS
+ok      github.com/jxsl13/goai/internal/realfft 9.136s

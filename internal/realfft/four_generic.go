@@ -2,7 +2,7 @@
 
 package realfft
 
-func (s *fftStage) four(dst, src []complex128) { s.scalarFour(dst, src) }
+func (s *fftStage) four(dst, src []complex128, _, _ bool) { s.scalarFour(dst, src) }
 
 func startColumns[T float32 | float64](_ *[4][]complex128, _ []complex128, _ []T, _, _, _ int, _ bool) bool {
 	return false

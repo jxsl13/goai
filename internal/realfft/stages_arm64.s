@@ -2,6 +2,23 @@
 
 #include "textflag.h"
 
+#define TWOPAIRS(LOADPAIR, LOOP) \
+	LOADPAIR.P 32(R4), [V2.D2, V3.D2]; \
+	VLD2.P 32(R2), [V4.D2, V5.D2]; \
+	LOADPAIR.P 32(R1), [V0.D2, V1.D2]; \
+	VFMUL V4.D2, V2.D2, V6.D2; \
+	VFMUL V5.D2, V2.D2, V7.D2; \
+	VFMLS V5.D2, V3.D2, V6.D2; \
+	VFMLA V4.D2, V3.D2, V7.D2; \
+	VFADD V6.D2, V0.D2, V8.D2; \
+	VFADD V7.D2, V1.D2, V9.D2; \
+	VFSUB V6.D2, V0.D2, V10.D2; \
+	VFSUB V7.D2, V1.D2, V11.D2; \
+	VST2.P [V8.D2, V9.D2], 32(R0); \
+	VST2.P [V10.D2, V11.D2], 32(R5); \
+	SUBS $2, R3; \
+	BNE LOOP
+
 // The radix-two pass is always last. Combine two adjacent positions.
 TEXT ·twoPairs(SB), NOSPLIT, $0-32
 	MOVD dst+0(FP), R0
@@ -22,22 +39,20 @@ TEXT ·twoPairs(SB), NOSPLIT, $0-32
 	SUBS $1, R3
 	BEQ done
 two:
-	VLD2.P 32(R4), [V2.D2, V3.D2]
-	VLD2.P 32(R2), [V4.D2, V5.D2]
-	VLD2.P 32(R1), [V0.D2, V1.D2]
-	VFMUL V4.D2, V2.D2, V6.D2
-	VFMUL V5.D2, V2.D2, V7.D2
-	VFMLS V5.D2, V3.D2, V6.D2
-	VFMLA V4.D2, V3.D2, V7.D2
-	VFADD V6.D2, V0.D2, V8.D2
-	VFADD V7.D2, V1.D2, V9.D2
-	VFSUB V6.D2, V0.D2, V10.D2
-	VFSUB V7.D2, V1.D2, V11.D2
-	VST2.P [V8.D2, V9.D2], 32(R0)
-	VST2.P [V10.D2, V11.D2], 32(R5)
-	SUBS $2, R3
-	BNE two
+	TWOPAIRS(VLD2, two)
 done:
+	RET
+
+// A packed input always has even width after the radix-four stages.
+TEXT ·twoUnpack(SB), NOSPLIT, $0-32
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD roots+16(FP), R2
+	MOVD width+24(FP), R3
+	ADD R3<<4, R1, R4
+	ADD R3<<4, R0, R5
+unpack:
+	TWOPAIRS(VLD1, unpack)
 	RET
 
 // Bin zero has unit roots. Keep each complex value in a single
@@ -305,4 +320,65 @@ direct:
 	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], (R0)(R2)
 	SUBS $1, R3
 	BNE direct
+	RET
+
+// Contiguous half rows, n divisible by four. Visit each mirror pair
+// from both ends. Keep both sets of roots to preserve their separate
+// rounding. The last two stores agree on the middle frequency.
+TEXT ·splitContiguous(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD roots+16(FP), R2
+	MOVD n+24(FP), R3
+	FMOVD scale+32(FP), F24
+	VDUP V24.D[0], V24.D2
+	ADD R3<<4, R0, R4
+	ADD R3<<4, R1, R5
+	ADD R3<<4, R2, R6
+	SUB $32, R4
+	SUB $32, R5
+	SUB $32, R6
+	ADD $16, R0
+	ADD $16, R1
+	ADD $16, R2
+both:
+	VLD2 (R5), [V2.D2, V3.D2]
+	VLD2 (R6), [V6.D2, V7.D2]
+	VLD2.P 32(R1), [V0.D2, V1.D2]
+	VLD2.P 32(R2), [V4.D2, V5.D2]
+	VEXT $8, V2.B16, V2.B16, V2.B16
+	VEXT $8, V3.B16, V3.B16, V3.B16
+	VEXT $8, V6.B16, V6.B16, V6.B16
+	VEXT $8, V7.B16, V7.B16, V7.B16
+	VFSUB V2.D2, V0.D2, V8.D2
+	VFSUB V0.D2, V2.D2, V9.D2
+	VFADD V3.D2, V1.D2, V10.D2
+	VFADD V2.D2, V0.D2, V11.D2
+	VFMUL V5.D2, V8.D2, V14.D2
+	VFMUL V4.D2, V8.D2, V15.D2
+	VFMUL V7.D2, V9.D2, V16.D2
+	VFMUL V6.D2, V9.D2, V17.D2
+	VFSUB V3.D2, V1.D2, V12.D2
+	VFSUB V1.D2, V3.D2, V13.D2
+	VFMLA V4.D2, V10.D2, V14.D2
+	VFMLS V5.D2, V10.D2, V15.D2
+	VFMLA V6.D2, V10.D2, V16.D2
+	VFMLS V7.D2, V10.D2, V17.D2
+	VFADD V14.D2, V11.D2, V18.D2
+	VFSUB V15.D2, V12.D2, V19.D2
+	VFADD V16.D2, V11.D2, V20.D2
+	VFSUB V17.D2, V13.D2, V21.D2
+	VFMUL V24.D2, V18.D2, V18.D2
+	VFMUL V24.D2, V19.D2, V19.D2
+	VFMUL V24.D2, V20.D2, V20.D2
+	VFMUL V24.D2, V21.D2, V21.D2
+	VST2.P [V18.D2, V19.D2], 32(R0)
+	VEXT $8, V20.B16, V20.B16, V20.B16
+	VEXT $8, V21.B16, V21.B16, V21.B16
+	VST2 [V20.D2, V21.D2], (R4)
+	SUB $32, R4
+	SUB $32, R5
+	SUB $32, R6
+	SUBS $4, R3
+	BNE both
 	RET

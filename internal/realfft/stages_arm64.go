@@ -2,7 +2,27 @@
 
 package realfft
 
+import "math"
+
 type stageData struct{ pairs []fivePair }
+
+// Radix-four stages after the first have even width. Build the three
+// rotations of each pair in load order without a second allocation.
+func (s *fftStage) pairRoots() bool {
+	if s.radix != 4 || s.width == 1 {
+		return false
+	}
+	for k := 0; k < s.width; k += 2 {
+		for j := 1; j < 4; j++ {
+			a := phase(-2 * math.Pi * float64(j*k) / float64(4*s.width))
+			b := phase(-2 * math.Pi * float64(j*(k+1)) / float64(4*s.width))
+			at := 3*k + 2*(j-1)
+			s.roots[at] = complex(real(a), real(b))
+			s.roots[at+1] = complex(imag(a), imag(b))
+		}
+	}
+	return true
+}
 
 // The same radix-five kernel used by the speech FFT can process an
 // arbitrary stage when the rotations are paired at plan creation.
@@ -37,7 +57,14 @@ func (s *fftStage) five(dst, src []complex128) {
 //go:noescape
 func twoPairs(dst, src, roots *complex128, width int)
 
-func (s *fftStage) two(dst, src []complex128) {
+//go:noescape
+func twoUnpack(dst, src, roots *complex128, width int)
+
+func (s *fftStage) two(dst, src []complex128, packed bool) {
+	if packed {
+		twoUnpack(&dst[0], &src[0], &s.roots[0], s.width)
+		return
+	}
 	twoPairs(&dst[0], &src[0], &s.roots[0], s.width)
 }
 
@@ -51,10 +78,19 @@ func (s *fftStage) three(dst, src []complex128) {
 //go:noescape
 func splitBins(dst, lo, hi, roots *complex128, stride, count int, scale float64)
 
+//go:noescape
+func splitContiguous(dst, src, roots *complex128, n int, scale float64)
+
 // Forward and conjugated inverse recombination differ only in scale.
 // Skip DC and leave any unmatched bin to the scalar loop.
 func splitPairs(dst []complex128, stride int, src, roots []complex128, scale float64) int {
 	n := len(roots)
+	if stride == 1 && n >= 128 && n%4 == 0 {
+		splitContiguous(&dst[0], &src[0], &roots[0], n, scale)
+		// Leave the final bin to the existing scalar expression so
+		// its multiply-add order is identical to the strided path.
+		return n - 1
+	}
 	pairs := (n - 1) / 2
 	if pairs < 1 {
 		return 1

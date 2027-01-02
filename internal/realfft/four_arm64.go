@@ -6,18 +6,33 @@ package realfft
 func fourPairs(dst, src, roots *complex128, quarter, width int)
 
 //go:noescape
+func fourPack(dst, src, roots *complex128, quarter, width int)
+
+//go:noescape
+func fourPacked(dst, src, roots *complex128, quarter, width int)
+
+//go:noescape
+func fourUnpack(dst, src, roots *complex128, quarter, width int)
+
+//go:noescape
 func firstFour(dst, src *complex128, quarter int)
 
-func (s *fftStage) four(dst, src []complex128) {
+func (s *fftStage) four(dst, src []complex128, packedIn, packedOut bool) {
 	if s.width == 1 {
 		firstFour(&dst[0], &src[0], len(src)/4)
 		return
 	}
-	if s.width%2 == 0 {
-		fourPairs(&dst[0], &src[0], &s.roots[0], len(src)/4, s.width)
-		return
+	q, w := len(src)/4, s.width
+	switch {
+	case packedIn && packedOut:
+		fourPacked(&dst[0], &src[0], &s.roots[0], q, w)
+	case packedIn:
+		fourUnpack(&dst[0], &src[0], &s.roots[0], q, w)
+	case packedOut:
+		fourPack(&dst[0], &src[0], &s.roots[0], q, w)
+	default:
+		fourPairs(&dst[0], &src[0], &s.roots[0], q, w)
 	}
-	s.scalarFour(dst, src)
 }
 
 //go:noescape
@@ -62,6 +77,9 @@ func storeColumns32(dst *float32, src *[4][]complex128, stride, height int, scal
 //go:noescape
 func storeRow32(dst *float32, src *complex128, count int, scale float64)
 
+//go:noescape
+func storeRow64(dst *float64, src *complex128, count int, scale float64)
+
 func storeColumns[T float32 | float64](dst []T, src *[4][]complex128, stride, height int, scale float64) bool {
 	if values, ok := any(dst).([]float32); ok {
 		storeColumns32(&values[0], src, stride, height, scale)
@@ -77,9 +95,13 @@ func scatterInverse(dst []complex128, src *[4][]complex128, stride, height int) 
 }
 
 func storeRow[T float32 | float64](dst []T, src []complex128, scale float64) bool {
-	if values, ok := any(dst).([]float32); ok && len(dst)%8 == 0 {
-		storeRow32(&values[0], &src[0], len(dst)/8, scale)
-		return true
+	if len(dst)%8 != 0 {
+		return false
 	}
-	return false
+	if values, ok := any(dst).([]float32); ok {
+		storeRow32(&values[0], &src[0], len(dst)/8, scale)
+	} else {
+		storeRow64(&any(dst).([]float64)[0], &src[0], len(dst)/8, scale)
+	}
+	return true
 }
