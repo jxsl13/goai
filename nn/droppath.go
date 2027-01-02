@@ -84,12 +84,7 @@ func (d *DropPath) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 	case tensor.BF16:
 		fillPathMask(d, mask.Storage().U16(), batch, rest, half.NarrowBF16(float32(scale)))
 	}
-	//perfscan:ignore PS3038 resource-only, time flat (alloc-only)
-	out, err := backend.Execute(ctx, backend.OpMul, []*tensor.Tensor{x, mask}, nil)
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return applyTrainingMask(ctx, x, mask)
 }
 
 // The fresh mask is zeroed. Copy the first retained row to subsequent

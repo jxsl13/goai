@@ -62,12 +62,7 @@ func (d *Dropout) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tenso
 	}
 	mask := tensor.New(x.Dtype(), x.Shape())
 	fillDropoutMask(mask, d.pcg, d.Rate)
-	//perfscan:ignore PS3038 resource-only, time flat (alloc-only)
-	out, err := backend.Execute(ctx, backend.OpMul, []*tensor.Tensor{x, mask}, nil)
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return applyTrainingMask(ctx, x, mask)
 }
 
 // Params returns nil — dropout has no learnable parameters.
@@ -119,4 +114,24 @@ func fillMask[T float32 | float64 | uint16](dst []T, src *rand.PCG, threshold ui
 			}
 		}
 	})
+}
+
+// Without a tape the freshly generated mask can hold the result.
+// Recording must retain the original mask for the input gradient.
+// Half kernels may need to replay NaNs, so keep their sources separate.
+func applyTrainingMask(ctx *backend.Context, x, mask *tensor.Tensor) (*tensor.Tensor, error) {
+	inputs := []*tensor.Tensor{x, mask}
+	if ctx != nil && ctx.Recorder == nil && !ctx.HasOpBackendOverrides() && !x.Dtype().IsFloat16() {
+		if cpu, ok := backend.Get(backend.CPU); ok && ctx.Backend == cpu {
+			if err := backend.ExecuteInto(ctx, backend.OpMul, inputs, []*tensor.Tensor{mask}, nil); err != nil {
+				return nil, err
+			}
+			return mask, nil
+		}
+	}
+	out, err := backend.Execute(ctx, backend.OpMul, inputs, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out[0], nil
 }

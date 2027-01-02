@@ -219,60 +219,75 @@ func binOp(op backend.Op, f64 func(dst, a, b []float64), f32 func(dst, a, b []fl
 		if a.Dtype() != b.Dtype() {
 			return nil, fmt.Errorf("cpu: binary dtype mismatch %v vs %v", a.Dtype(), b.Dtype())
 		}
-		if !a.Shape().Equal(b.Shape()) {
-			outShape, err := backend.BroadcastShape(a.Shape(), b.Shape())
-			if err != nil {
-				return nil, err
-			}
-			// Fast path: one operand already has the output shape and the other
-			// tiles it as a contiguous suffix (bias vector / scalar) — apply f
-			// per tile, skipping the O(n) broadcast materialization below.
-			var full, small *tensor.Tensor
-			smallIsA := false
-			if a.Shape().Equal(outShape) {
-				full, small = a, b
-			} else if b.Shape().Equal(outShape) {
-				full, small, smallIsA = b, a, true
-			}
-			if full != nil {
-				if period, ok := suffixPeriod(small.Shape(), outShape); ok {
-					out := tensor.NewOn(ctx.Device(), a.Dtype(), outShape)
-					if !smallIsA && channelRows(op, out, full, small, period) {
-						return []*tensor.Tensor{out}, nil
-					}
-					switch a.Dtype() {
-					case tensor.F64:
-						bcastSuffixApply(f64, out.Storage().F64(), binaryF64(full), binaryF64(small), period, smallIsA)
-					case tensor.F32:
-						bcastSuffixApply(f32, out.Storage().F32(), binaryF32(full), binaryF32(small), period, smallIsA)
-					default:
-						return nil, fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
-					}
-					return []*tensor.Tensor{out}, nil
-				}
-				if block, ok := prefixBlock(small.Shape(), outShape); ok {
-					out := tensor.NewOn(ctx.Device(), a.Dtype(), outShape)
-					switch a.Dtype() {
-					case tensor.F64:
-						bcastBlockApply(f64, out.Storage().F64(), binaryF64(full), binaryF64(small), block, smallIsA)
-					case tensor.F32:
-						bcastBlockApply(f32, out.Storage().F32(), binaryF32(full), binaryF32(small), block, smallIsA)
-					default:
-						return nil, fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
-					}
-					return []*tensor.Tensor{out}, nil
-				}
-			}
-			// General broadcasting: materialize both operands to the common
-			// shape, then run the same SIMD path.
-			a, b = broadcastContig(a, outShape), broadcastContig(b, outShape)
+		shape, err := binaryShape(a, b)
+		if err != nil {
+			return nil, err
 		}
-		out := tensor.NewOn(ctx.Device(), a.Dtype(), a.Shape())
-		if err := binarySameShapeInto(out, a, b, f64, f32); err != nil {
+		out := tensor.NewOn(ctx.Device(), a.Dtype(), shape)
+		if err := binaryTo(out, a, b, op, f64, f32); err != nil {
 			return nil, err
 		}
 		return []*tensor.Tensor{out}, nil
 	}
+}
+
+func binaryShape(a, b *tensor.Tensor) (tensor.Shape, error) {
+	// Exact trailing shapes already determine the output, including scalars.
+	x, y := a.Shape(), b.Shape()
+	if len(x) < len(y) {
+		x, y = y, x
+	}
+	if x[len(x)-len(y):].Equal(y) {
+		return x, nil
+	}
+	return backend.BroadcastShape(a.Shape(), b.Shape())
+}
+
+func binaryTo(out, a, b *tensor.Tensor, op backend.Op, f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) error {
+	if !a.Shape().Equal(b.Shape()) {
+		outShape := out.Shape()
+		// Fast path: one operand already has the output shape and the other
+		// tiles it as a contiguous suffix (bias vector / scalar) — apply f
+		// per tile, skipping the O(n) broadcast materialization below.
+		var full, small *tensor.Tensor
+		smallIsA := false
+		if a.Shape().Equal(outShape) {
+			full, small = a, b
+		} else if b.Shape().Equal(outShape) {
+			full, small, smallIsA = b, a, true
+		}
+		if full != nil {
+			if period, ok := suffixPeriod(small.Shape(), outShape); ok {
+				if !smallIsA && channelRows(op, out, full, small, period) {
+					return nil
+				}
+				switch a.Dtype() {
+				case tensor.F64:
+					bcastSuffixApply(f64, out.Storage().F64()[:out.Numel()], binaryF64(full), binaryF64(small), period, smallIsA)
+				case tensor.F32:
+					bcastSuffixApply(f32, out.Storage().F32()[:out.Numel()], binaryF32(full), binaryF32(small), period, smallIsA)
+				default:
+					return fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
+				}
+				return nil
+			}
+			if block, ok := prefixBlock(small.Shape(), outShape); ok {
+				switch a.Dtype() {
+				case tensor.F64:
+					bcastBlockApply(f64, out.Storage().F64()[:out.Numel()], binaryF64(full), binaryF64(small), block, smallIsA)
+				case tensor.F32:
+					bcastBlockApply(f32, out.Storage().F32()[:out.Numel()], binaryF32(full), binaryF32(small), block, smallIsA)
+				default:
+					return fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
+				}
+				return nil
+			}
+		}
+		// General broadcasting: materialize both operands to the common
+		// shape, then run the same SIMD path.
+		a, b = broadcastContig(a, outShape), broadcastContig(b, outShape)
+	}
+	return binarySameShapeInto(out, a, b, f64, f32)
 }
 
 func binarySameShapeInto(out, a, b *tensor.Tensor, f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) error {
@@ -315,52 +330,6 @@ func addF32(dst, a, b []float32) {
 }
 
 var addKernelCPU = binOp(backend.OpAdd, addF64, addF32)
-
-func addIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs backend.Attrs) error {
-	if len(in) != 2 {
-		return fmt.Errorf("cpu: binary op wants 2 inputs, got %d", len(in))
-	}
-	a, b := in[0], in[1]
-	if a.Dtype() != b.Dtype() {
-		return fmt.Errorf("cpu: binary dtype mismatch %v vs %v", a.Dtype(), b.Dtype())
-	}
-	if len(outputs) != 1 || outputs[0] == nil {
-		return fmt.Errorf("cpu: add into requires one output")
-	}
-	out := outputs[0]
-	shape := a.Shape()
-	sameShape := shape.Equal(b.Shape())
-	if !sameShape {
-		var err error
-		shape, err = backend.BroadcastShape(shape, b.Shape())
-		if err != nil {
-			return err
-		}
-	}
-	if !out.Shape().Equal(shape) || out.Dtype() != a.Dtype() ||
-		!out.IsContiguous() || out.Offset() != 0 || out.Device().Kind() != ctx.Device().Kind() {
-		return fmt.Errorf("cpu: add into needs a dense output matching the broadcast shape and input dtype")
-	}
-	if sameShape {
-		// Preserve the independent snapshots of offset or strided
-		// inputs when the caller provides potentially overlapping storage.
-		return binarySameShapeInto(out, a.Contiguous(), b.Contiguous(), addF64, addF32)
-	}
-	// The ordinary broadcasting kernel produces a separate result, so even
-	// a broadcast operand that shares the destination remains valid.
-	values, err := addKernelCPU(ctx, in, attrs)
-	if err != nil {
-		return err
-	}
-	n := out.Numel()
-	switch out.Dtype() {
-	case tensor.F64:
-		copy(out.Storage().F64()[:n], values[0].Storage().F64()[:n])
-	case tensor.F32:
-		copy(out.Storage().F32()[:n], values[0].Storage().F32()[:n])
-	}
-	return nil
-}
 
 // reluKernel / geluKernel / siluKernel / expKernel / logKernel / tanhKernel /
 // sigmoidKernel: devirtualized unary hot paths (§base-perf) — concrete []T loops

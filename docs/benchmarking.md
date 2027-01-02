@@ -15,6 +15,164 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Reusable channel outputs on Apple M2 Pro, 2027-01-02
+
+CPU ExecuteInto now writes multiplication and addition into dense
+caller-owned outputs for FP16, BF16, FP32 and FP64. It snapshots
+overlapping sources when a write could clobber unread values, including
+independently wrapped FP32 slices. Half inputs sharing the destination
+also need a snapshot for NaN replay. General broadcasts and strided
+views can still require temporary storage. Darwin ARM64 reuses aligned
+half channel vectors across rows.
+
+The same output buffer can serve successive training steps once each
+tape has finished. Use distinct inputs and output while recording so
+backward can read the original values. Without a tape, CPU Dropout and
+DropPath reuse the fresh FP32 or FP64 mask as the output.
+
+Against `b409369e4`, preallocated forward operations improved
+1.63–5.87×, taped channel training improved 1.21–3.28× and unrecorded
+dropout improved 1.03–1.18×. On eight workers, scaling a 512 × 2,048
+FP32 matrix and computing the channel gradient fell from 0.376 to
+0.148 ms and from 4.20 MB to 9.4 KB allocated per call.
+
+GoAI won 52 of 72 forward comparisons, 21 of 24 training cases and
+11 of 12 dropout cases against PyTorch 2.12.1 CPU. The largest training
+lead was 9.54× for 4,096 × 16 FP32 on eight workers. PyTorch won two
+single-worker FP16 training cases and the largest single-worker FP64
+training case. Scale, Bias and Mask reuse outputs in both libraries.
+Train uses GoAI's recorded ExecuteInto and PyTorch's allocating
+autograd multiplication, since out= does not support autograd.
+Both compute only the channel gradient with the same nonuniform
+cotangent. Dropout uses the standard forward API in each library.
+
+Median milliseconds per call over eight alternating rounds of 16
+calls. Scale multiplies by a vector, Mask by an equal-shaped tensor
+and Bias adds a vector. Direct is the initial destination kernel
+before shape and half-row optimizations and automatic mask reuse.
+
+| Workers | Mode | Type | Shape | Drop | Before | Direct | After | Torch |
+|---:|---|---|---|---:|---:|---:|---:|---:|
+| 1 | Scale | F16 | 4096 × 16 | — | 0.02016 | 0.00827 | 0.00682 | 0.00583 |
+| 1 | Mask | F16 | 4096 × 16 | — | 0.01087 | 0.00641 | 0.00640 | 0.00448 |
+| 1 | Bias | F16 | 4096 × 16 | — | 0.01154 | 0.00736 | 0.00645 | 0.00565 |
+| 1 | Train | F16 | 4096 × 16 | — | 0.02940 | 0.02473 | 0.02361 | 0.02651 |
+| 1 | Scale | F16 | 1024 × 512 | — | 0.13048 | 0.05026 | 0.04861 | 0.02180 |
+| 1 | Mask | F16 | 1024 × 512 | — | 0.10511 | 0.04800 | 0.04852 | 0.03111 |
+| 1 | Bias | F16 | 1024 × 512 | — | 0.10343 | 0.04916 | 0.04831 | 0.02366 |
+| 1 | Train | F16 | 1024 × 512 | — | 0.23110 | 0.17267 | 0.17377 | 0.09656 |
+| 1 | Scale | F16 | 512 × 2048 | — | 0.20432 | 0.09982 | 0.09870 | 0.04469 |
+| 1 | Mask | F16 | 512 × 2048 | — | 0.18982 | 0.09821 | 0.09792 | 0.06178 |
+| 1 | Bias | F16 | 512 × 2048 | — | 0.17978 | 0.09971 | 0.09840 | 0.04646 |
+| 1 | Train | F16 | 512 × 2048 | — | 0.43543 | 0.35457 | 0.35280 | 0.18857 |
+| 1 | Scale | BF16 | 4096 × 16 | — | 0.01125 | 0.00727 | 0.00625 | 0.01331 |
+| 1 | Mask | BF16 | 4096 × 16 | — | 0.01016 | 0.00621 | 0.00624 | 0.01158 |
+| 1 | Bias | BF16 | 4096 × 16 | — | 0.01098 | 0.00739 | 0.00626 | 0.02501 |
+| 1 | Train | BF16 | 4096 × 16 | — | 0.02652 | 0.02269 | 0.02199 | 0.04036 |
+| 1 | Scale | BF16 | 1024 × 512 | — | 0.11227 | 0.05042 | 0.04877 | 0.08801 |
+| 1 | Mask | BF16 | 1024 × 512 | — | 0.10076 | 0.04854 | 0.04870 | 0.08806 |
+| 1 | Bias | BF16 | 1024 × 512 | — | 0.10246 | 0.05025 | 0.04882 | 0.18502 |
+| 1 | Train | BF16 | 1024 × 512 | — | 0.22023 | 0.16709 | 0.16539 | 0.22017 |
+| 1 | Scale | BF16 | 512 × 2048 | — | 0.19024 | 0.10009 | 0.09852 | 0.17730 |
+| 1 | Mask | BF16 | 512 × 2048 | — | 0.18264 | 0.09765 | 0.09774 | 0.17605 |
+| 1 | Bias | BF16 | 512 × 2048 | — | 0.17876 | 0.09983 | 0.09838 | 0.37088 |
+| 1 | Train | BF16 | 512 × 2048 | — | 0.41551 | 0.33469 | 0.33317 | 0.43634 |
+| 1 | Scale | F32 | 4096 × 16 | — | 0.02221 | 0.00566 | 0.00546 | 0.00834 |
+| 1 | Mask | F32 | 4096 × 16 | — | 0.02346 | 0.00783 | 0.00784 | 0.00830 |
+| 1 | Bias | F32 | 4096 × 16 | — | 0.02131 | 0.00552 | 0.00538 | 0.00866 |
+| 1 | Train | F32 | 4096 × 16 | — | 0.02809 | 0.01221 | 0.01205 | 0.03248 |
+| 1 | Scale | F32 | 1024 × 512 | — | 0.14277 | 0.04173 | 0.04160 | 0.04269 |
+| 1 | Mask | F32 | 1024 × 512 | — | 0.14547 | 0.06122 | 0.06150 | 0.06160 |
+| 1 | Bias | F32 | 1024 × 512 | — | 0.12242 | 0.04152 | 0.04160 | 0.04628 |
+| 1 | Train | F32 | 1024 × 512 | — | 0.19705 | 0.11123 | 0.11114 | 0.14922 |
+| 1 | Scale | F32 | 512 × 2048 | — | 0.33167 | 0.08440 | 0.08367 | 0.08634 |
+| 1 | Mask | F32 | 512 × 2048 | — | 0.31604 | 0.12298 | 0.12290 | 0.12312 |
+| 1 | Bias | F32 | 512 × 2048 | — | 0.26875 | 0.08301 | 0.08305 | 0.09244 |
+| 1 | Train | F32 | 512 × 2048 | — | 0.45833 | 0.25105 | 0.25115 | 0.31026 |
+| 1 | Scale | F64 | 4096 × 16 | — | 0.05326 | 0.01088 | 0.01081 | 0.01351 |
+| 1 | Mask | F64 | 4096 × 16 | — | 0.05428 | 0.01568 | 0.01551 | 0.01596 |
+| 1 | Bias | F64 | 4096 × 16 | — | 0.04886 | 0.01081 | 0.01051 | 0.01430 |
+| 1 | Train | F64 | 4096 × 16 | — | 0.06452 | 0.02543 | 0.02510 | 0.05002 |
+| 1 | Scale | F64 | 1024 × 512 | — | 0.30684 | 0.08363 | 0.08336 | 0.08895 |
+| 1 | Mask | F64 | 1024 × 512 | — | 0.31422 | 0.12337 | 0.12297 | 0.12310 |
+| 1 | Bias | F64 | 1024 × 512 | — | 0.26827 | 0.08347 | 0.08355 | 0.09465 |
+| 1 | Train | F64 | 1024 × 512 | — | 0.46929 | 0.27288 | 0.26984 | 0.30396 |
+| 1 | Scale | F64 | 512 × 2048 | — | 0.69425 | 0.16840 | 0.16781 | 0.17141 |
+| 1 | Mask | F64 | 512 × 2048 | — | 0.66824 | 0.27441 | 0.27031 | 0.28804 |
+| 1 | Bias | F64 | 512 × 2048 | — | 0.54535 | 0.16690 | 0.16680 | 0.18263 |
+| 1 | Train | F64 | 512 × 2048 | — | 1.37234 | 0.89310 | 0.90684 | 0.74386 |
+| 1 | Dropout | F32 | 4096 × 16 | 10% | 0.19845 | 0.19943 | 0.17816 | 0.19765 |
+| 1 | Dropout | F32 | 1024 × 512 | 10% | 1.43549 | 1.44401 | 1.38945 | 1.55722 |
+| 1 | Dropout | F32 | 1024 × 512 | 50% | 1.43450 | 1.43473 | 1.38200 | 1.55789 |
+| 1 | Dropout | F64 | 4096 × 16 | 10% | 0.25148 | 0.25167 | 0.21307 | 0.21121 |
+| 1 | Dropout | F64 | 1024 × 512 | 10% | 1.65407 | 1.65633 | 1.56746 | 1.67543 |
+| 1 | Dropout | F64 | 1024 × 512 | 50% | 1.62460 | 1.61779 | 1.55353 | 1.67648 |
+| 8 | Scale | F16 | 4096 × 16 | — | 0.01690 | 0.00738 | 0.00562 | 0.03215 |
+| 8 | Mask | F16 | 4096 × 16 | — | 0.01083 | 0.00514 | 0.00507 | 0.03044 |
+| 8 | Bias | F16 | 4096 × 16 | — | 0.01127 | 0.00635 | 0.00496 | 0.03118 |
+| 8 | Train | F16 | 4096 × 16 | — | 0.02937 | 0.02545 | 0.02360 | 0.12499 |
+| 8 | Scale | F16 | 1024 × 512 | — | 0.12094 | 0.03241 | 0.03241 | 0.04065 |
+| 8 | Mask | F16 | 1024 × 512 | — | 0.10712 | 0.03189 | 0.03489 | 0.03931 |
+| 8 | Bias | F16 | 1024 × 512 | — | 0.10719 | 0.03137 | 0.03115 | 0.03993 |
+| 8 | Train | F16 | 1024 × 512 | — | 0.18523 | 0.09429 | 0.09414 | 0.14525 |
+| 8 | Scale | F16 | 512 × 2048 | — | 0.17670 | 0.05344 | 0.05172 | 0.05105 |
+| 8 | Mask | F16 | 512 × 2048 | — | 0.17854 | 0.05131 | 0.05209 | 0.05117 |
+| 8 | Bias | F16 | 512 × 2048 | — | 0.16988 | 0.05183 | 0.05152 | 0.05185 |
+| 8 | Train | F16 | 512 × 2048 | — | 0.28017 | 0.14091 | 0.14190 | 0.17122 |
+| 8 | Scale | BF16 | 4096 × 16 | — | 0.01233 | 0.00669 | 0.00535 | 0.03361 |
+| 8 | Mask | BF16 | 4096 × 16 | — | 0.01040 | 0.00503 | 0.00518 | 0.03324 |
+| 8 | Bias | BF16 | 4096 × 16 | — | 0.01086 | 0.00643 | 0.00482 | 0.03998 |
+| 8 | Train | BF16 | 4096 × 16 | — | 0.02803 | 0.02345 | 0.02255 | 0.12646 |
+| 8 | Scale | BF16 | 1024 × 512 | — | 0.10524 | 0.03359 | 0.03240 | 0.05088 |
+| 8 | Mask | BF16 | 1024 × 512 | — | 0.10463 | 0.03170 | 0.03182 | 0.05062 |
+| 8 | Bias | BF16 | 1024 × 512 | — | 0.10602 | 0.03204 | 0.03175 | 0.07402 |
+| 8 | Train | BF16 | 1024 × 512 | — | 0.18715 | 0.09377 | 0.09361 | 0.16277 |
+| 8 | Scale | BF16 | 512 × 2048 | — | 0.16967 | 0.05243 | 0.05068 | 0.06981 |
+| 8 | Mask | BF16 | 512 × 2048 | — | 0.17831 | 0.05121 | 0.05300 | 0.07010 |
+| 8 | Bias | BF16 | 512 × 2048 | — | 0.17084 | 0.05140 | 0.05139 | 0.12288 |
+| 8 | Train | BF16 | 512 × 2048 | — | 0.26702 | 0.13921 | 0.13897 | 0.21967 |
+| 8 | Scale | F32 | 4096 × 16 | — | 0.03401 | 0.00619 | 0.00600 | 0.03223 |
+| 8 | Mask | F32 | 4096 × 16 | — | 0.02944 | 0.00652 | 0.00639 | 0.03161 |
+| 8 | Bias | F32 | 4096 × 16 | — | 0.02953 | 0.00515 | 0.00550 | 0.03201 |
+| 8 | Train | F32 | 4096 × 16 | — | 0.04163 | 0.01352 | 0.01268 | 0.12093 |
+| 8 | Scale | F32 | 1024 × 512 | — | 0.16378 | 0.03001 | 0.03245 | 0.04843 |
+| 8 | Mask | F32 | 1024 × 512 | — | 0.15833 | 0.03747 | 0.04204 | 0.05026 |
+| 8 | Bias | F32 | 1024 × 512 | — | 0.14942 | 0.03530 | 0.03808 | 0.04631 |
+| 8 | Train | F32 | 1024 × 512 | — | 0.18720 | 0.08177 | 0.08425 | 0.16328 |
+| 8 | Scale | F32 | 512 × 2048 | — | 0.30593 | 0.06804 | 0.06731 | 0.05265 |
+| 8 | Mask | F32 | 512 × 2048 | — | 0.30536 | 0.07202 | 0.07230 | 0.06844 |
+| 8 | Bias | F32 | 512 × 2048 | — | 0.28453 | 0.06508 | 0.06343 | 0.05278 |
+| 8 | Train | F32 | 512 × 2048 | — | 0.37583 | 0.14546 | 0.14839 | 0.21307 |
+| 8 | Scale | F64 | 4096 × 16 | — | 0.05611 | 0.01095 | 0.01062 | 0.03614 |
+| 8 | Mask | F64 | 4096 × 16 | — | 0.05463 | 0.01074 | 0.01129 | 0.03477 |
+| 8 | Bias | F64 | 4096 × 16 | — | 0.05718 | 0.00989 | 0.00974 | 0.03481 |
+| 8 | Train | F64 | 4096 × 16 | — | 0.07686 | 0.02575 | 0.02547 | 0.13780 |
+| 8 | Scale | F64 | 1024 × 512 | — | 0.32388 | 0.05937 | 0.06114 | 0.05317 |
+| 8 | Mask | F64 | 1024 × 512 | — | 0.31899 | 0.07181 | 0.07248 | 0.06987 |
+| 8 | Bias | F64 | 1024 × 512 | — | 0.28781 | 0.06411 | 0.06326 | 0.05279 |
+| 8 | Train | F64 | 1024 × 512 | — | 0.38499 | 0.14553 | 0.14625 | 0.21300 |
+| 8 | Scale | F64 | 512 × 2048 | — | 0.58862 | 0.11459 | 0.10728 | 0.08613 |
+| 8 | Mask | F64 | 512 × 2048 | — | 0.57635 | 0.13592 | 0.13480 | 0.11432 |
+| 8 | Bias | F64 | 512 × 2048 | — | 0.50476 | 0.10313 | 0.10340 | 0.08562 |
+| 8 | Train | F64 | 512 × 2048 | — | 0.78283 | 0.31993 | 0.31592 | 0.39433 |
+| 8 | Dropout | F32 | 4096 × 16 | 10% | 0.12218 | 0.12730 | 0.10860 | 0.26441 |
+| 8 | Dropout | F32 | 1024 × 512 | 10% | 0.50719 | 0.51850 | 0.43379 | 1.58624 |
+| 8 | Dropout | F32 | 1024 × 512 | 50% | 0.50756 | 0.49467 | 0.44429 | 1.58341 |
+| 8 | Dropout | F64 | 4096 × 16 | 10% | 0.16945 | 0.17333 | 0.14788 | 0.26250 |
+| 8 | Dropout | F64 | 1024 × 512 | 10% | 0.63694 | 0.65785 | 0.57564 | 1.61729 |
+| 8 | Dropout | F64 | 1024 × 512 | 50% | 0.61312 | 0.63428 | 0.56477 | 1.61406 |
+
+Build with Go 1.27.5. Repeat at the baseline with only
+`nn/channel_into_bench_test.go` copied in, writing to `/tmp/before`.
+An optional third binary includes the intermediate direct-write pilot.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/channel_into_compare.py /tmp/before /tmp/after
+```
+
+[Reusable output trials and allocations](../internal/benchcompare/leadership/evidence/m2-channel-into-20270102/timings.csv)
+
 ## Channel scaling on Apple M2 Pro, 2027-01-02
 
 CPU FP32 and FP64 binary operations now read contiguous offset views
