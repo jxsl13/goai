@@ -1,0 +1,35 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNCombinedFresh/dense                      159           1125400 ns/op           16843 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/dense                      159           1125738 ns/op           16529 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/dense                      159           1117428 ns/op           16529 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/plane                      735            243113 ns/op           32914 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/plane                      724            238764 ns/op           32913 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/plane                      736            235858 ns/op           32913 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/classes                    544            317603 ns/op         8390868 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/classes                    570            308168 ns/op         8390868 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/classes                    566            309451 ns/op         8390868 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeat                    2443             73974 ns/op           16554 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/repeat                    2456             73642 ns/op           16530 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/repeat                    2467             73465 ns/op           16530 B/op          4 allocs/op
+BenchmarkKNNCombinedFresh/local                      628            280680 ns/op           12542 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/local                      628            282061 ns/op           12542 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/local                      631            280594 ns/op           12542 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/taxi                       355            502923 ns/op           12553 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/taxi                       349            513004 ns/op           12553 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/taxi                       346            513525 ns/op           12553 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/scatter                   1036            168068 ns/op           65837 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/scatter                   1056            166234 ns/op           65836 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/scatter                   1059            166169 ns/op           65835 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1                2551             66636 ns/op           49409 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1                2529             69515 ns/op           49410 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/repeatedL1                2475             66994 ns/op           49410 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/partial                    261            682177 ns/op           49554 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/partial                    264            679001 ns/op           49552 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/partial                    264            676141 ns/op           49552 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/csrClasses                 238            745182 ns/op         8391012 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/csrClasses                 246            725916 ns/op         8391010 B/op          5 allocs/op
+BenchmarkKNNCombinedFresh/csrClasses                 243            743420 ns/op         8391011 B/op          5 allocs/op
+PASS

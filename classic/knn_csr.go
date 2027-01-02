@@ -280,22 +280,35 @@ func (index knnIndex) checkCSR(x CSR, d int) error {
 // Use one reusable dense row per worker for models fitted with an
 // index that needs dense input. No query batch is materialized.
 func (index knnIndex) csrRows(x CSR, body func(int, []neighbour, *knnScratch)) {
+	index.csrSelected(x, nil, body)
+}
+
+func (index knnIndex) csrSelected(x CSR, ids []int, body func(int, []neighbour, *knnScratch)) {
 	n := len(x.RowPtr) - 1
+	if ids != nil {
+		n = len(ids)
+	}
 	if n == 0 {
 		return
 	}
 	knnParallelChunks(n, func(lo, hi int) {
+		query := func(i int) csrRow {
+			if ids != nil {
+				i = ids[i]
+			}
+			return x.row(i)
+		}
 		s := knnScratchPool.Get().(*knnScratch)
 		defer s.release()
 		if index.sparse != nil {
 			for i := lo; i < hi; i++ {
-				body(i, index.sparse.nearest(x.row(i), s), s)
+				body(i, index.sparse.nearest(query(i), s), s)
 			}
 			return
 		}
 		row := make([]float64, x.Cols)
 		for i := lo; i < hi; i++ {
-			q := x.row(i)
+			q := query(i)
 			for j, c := range q.cols {
 				row[c] = q.vals[j]
 			}
@@ -314,7 +327,7 @@ func (m *KNNClassifier) PredictCSR(x CSR) ([]int, error) {
 		return nil, err
 	}
 	out := make([]int, len(x.RowPtr)-1)
-	m.csrRows(x, func(i int, nb []neighbour, s *knnScratch) { out[i] = m.vote(nb, s) })
+	m.evaluateSparse(x, nil, out, false)
 	return out, nil
 }
 
@@ -324,17 +337,11 @@ func (m *KNNClassifier) PredictProbaCSR(x CSR) ([][]float64, error) {
 	if err := m.checkCSR(x, m.nFeat); err != nil {
 		return nil, err
 	}
-	n, width := len(x.RowPtr)-1, len(m.classes)
-	if n > math.MaxInt/8/width {
-		return nil, fmt.Errorf("classic: CSR probability matrix too large")
+	out, data, err := knnProbabilityRows(len(x.RowPtr)-1, len(m.classes))
+	if err != nil {
+		return nil, err
 	}
-	out := make([][]float64, n)
-	data := make([]float64, n*width)
-	m.csrRows(x, func(i int, nb []neighbour, s *knnScratch) {
-		row := data[i*width:][:width:width]
-		m.probability(row, nb, s)
-		out[i] = row
-	})
+	m.evaluateSparse(x, data, nil, false)
 	return out, nil
 }
 
@@ -345,6 +352,11 @@ func (m *KNNRegressor) PredictCSR(x CSR) ([]float64, error) {
 		return nil, err
 	}
 	out := make([]float64, len(x.RowPtr)-1)
-	m.csrRows(x, func(i int, nb []neighbour, s *knnScratch) { out[i] = m.average(nb, s) })
+	var ids []int
+	if b := compactKNNRows(x); b != nil {
+		ids = b.ids
+		defer expandPredictions(b, out)
+	}
+	m.csrSelected(x, ids, func(i int, nb []neighbour, s *knnScratch) { out[i] = m.average(nb, s) })
 	return out, nil
 }

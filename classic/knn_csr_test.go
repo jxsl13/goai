@@ -105,7 +105,7 @@ func TestKNNCSRFormats(t *testing.T) {
 						want := nearest(x[:300], row, a.cfg)
 						scratch := new(knnScratch)
 						shares := make([]float64, len(a.classes))
-						a.probability(shares, want, scratch)
+						a.probability(shares, want, scratch, false)
 						if ids[i] != a.vote(want, scratch) || pred[i] != r.average(want, scratch) || !slices.Equal(probs[i], shares) || cap(probs[i]) != len(shares) {
 							t.Fatalf("d=%d csr=%v metric=%v weights=%v row=%d", d, csr, metric, weights, i)
 						}

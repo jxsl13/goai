@@ -1,0 +1,306 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/dense/labels                93           1122313 ns/op            4746 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/proba                100           1111622 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/dense/separate                      52           2216013 ns/op           30210 B/op          7 allocs/op
+BenchmarkKNNBatch/dense/reg                          100           1094645 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/labels                       484            235009 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/proba                        511            232865 ns/op           42386 B/op          4 allocs/op
+BenchmarkKNNBatch/plane/separate                     258            458836 ns/op           46595 B/op          7 allocs/op
+BenchmarkKNNBatch/plane/reg                          573            208608 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/labels                    1160            102109 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/proba                       76           1531170 ns/op         8395354 B/op          5 allocs/op
+BenchmarkKNNBatch/classes/separate                    75           1592369 ns/op         8397510 B/op          8 allocs/op
+BenchmarkKNNBatch/classes/reg                       1246             95301 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/labels                     1681             70889 ns/op            4244 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/proba                      1600             75057 ns/op           26040 B/op          4 allocs/op
+BenchmarkKNNBatch/repeat/separate                    823            146013 ns/op           30211 B/op          7 allocs/op
+BenchmarkKNNBatch/repeat/reg                        1707             70480 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/local/labels                       426            277184 ns/op            2244 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                        430            277724 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/local/separate                     217            549793 ns/op           19200 B/op          9 allocs/op
+BenchmarkKNNBatch/local/reg                          447            266349 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                        242            490684 ns/op            2260 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                         242            493697 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/separate                      121            984409 ns/op           19201 B/op          9 allocs/op
+BenchmarkKNNBatch/taxi/reg                           248            482371 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                      54           2049225 ns/op            8911 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                       56           2132787 ns/op           84818 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/separate                    27           4136670 ns/op           93189 B/op          9 allocs/op
+BenchmarkKNNBatch/scatter/reg                         55           2035581 ns/op            8371 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                   94           1140919 ns/op            8462 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                   100           1141490 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/separate                 52           2231782 ns/op           76802 B/op          9 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                     100           1110749 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                      92           1269387 ns/op            8464 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                       92           1291120 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/separate                    46           2565343 ns/op           76802 B/op          9 allocs/op
+BenchmarkKNNBatch/partial/reg                         93           1251638 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  223            534788 ns/op            2300 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                    57           1942260 ns/op         8395391 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/separate                 49           2462310 ns/op         8397615 B/op          9 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     223            530469 ns/op            2224 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNCombined/dense                   100           1101193 ns/op             644 B/op          2 allocs/op
+BenchmarkKNNCombined/plane                   492            241146 ns/op             144 B/op          2 allocs/op
+BenchmarkKNNCombined/classes                 712            156083 ns/op             144 B/op          2 allocs/op
+BenchmarkKNNCombined/repeat                 1663             71678 ns/op             179 B/op          2 allocs/op
+BenchmarkKNNCombined/local                   428            277888 ns/op             260 B/op          3 allocs/op
+BenchmarkKNNCombined/taxi                    241            492681 ns/op             276 B/op          3 allocs/op
+BenchmarkKNNCombined/scatter                 724            162990 ns/op             326 B/op          3 allocs/op
+BenchmarkKNNCombined/repeatedL1             1753             66699 ns/op             263 B/op          3 allocs/op
+BenchmarkKNNCombined/partial                 182            655571 ns/op             469 B/op          3 allocs/op
+BenchmarkKNNCombined/csrClasses              200            591535 ns/op             325 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/labels               100           1101434 ns/op            4708 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/proba                100           1117880 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/dense/separate              54           2201700 ns/op           30210 B/op          7 allocs/op
+BenchmarkKNNBatch/dense/reg                  100           1098584 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/labels               488            242739 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/proba                519            230935 ns/op           42387 B/op          4 allocs/op
+BenchmarkKNNBatch/plane/separate             253            462353 ns/op           46595 B/op          7 allocs/op
+BenchmarkKNNBatch/plane/reg                  553            215406 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/labels            1171            100187 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/proba              438            265405 ns/op         8395349 B/op          5 allocs/op
+BenchmarkKNNBatch/classes/separate           297            402987 ns/op         8397508 B/op          8 allocs/op
+BenchmarkKNNBatch/classes/reg               1156             91866 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/labels             1610             74200 ns/op            4245 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/proba              1530             81267 ns/op           26003 B/op          4 allocs/op
+BenchmarkKNNBatch/repeat/separate            810            149028 ns/op           30211 B/op          7 allocs/op
+BenchmarkKNNBatch/repeat/reg                1694             71328 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/local/labels               408            290874 ns/op            2309 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                426            282159 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/separate             210            567690 ns/op           19296 B/op          9 allocs/op
+BenchmarkKNNBatch/local/reg                  432            276656 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                232            510229 ns/op            2326 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 238            506524 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/separate              100           1010764 ns/op           19297 B/op          9 allocs/op
+BenchmarkKNNBatch/taxi/reg                   241            496605 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels             703            167011 ns/op            8520 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba              715            167337 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/separate           360            329327 ns/op           93282 B/op          9 allocs/op
+BenchmarkKNNBatch/scatter/reg                715            167007 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 1714             68945 ns/op            8456 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  1690             70684 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/separate                909            135678 ns/op           76898 B/op          9 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    1884             69062 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     177            673213 ns/op            8668 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      177            673672 ns/op           68467 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/separate                    87           1345092 ns/op           76902 B/op          9 allocs/op
+BenchmarkKNNBatch/partial/reg                        183            650519 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  217            549036 ns/op            2366 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   171            691342 ns/op         8395422 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/separate                100           1237090 ns/op         8397710 B/op          9 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     223            546790 ns/op            2256 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNCombined/dense                   100           1097852 ns/op             644 B/op          2 allocs/op
+BenchmarkKNNCombined/plane                   493            240627 ns/op             144 B/op          2 allocs/op
+BenchmarkKNNCombined/classes                 714            156207 ns/op             144 B/op          2 allocs/op
+BenchmarkKNNCombined/repeat                 1666             71682 ns/op             179 B/op          2 allocs/op
+BenchmarkKNNCombined/local                   427            278471 ns/op             260 B/op          3 allocs/op
+BenchmarkKNNCombined/taxi                    240            496429 ns/op             276 B/op          3 allocs/op
+BenchmarkKNNCombined/scatter                 724            163444 ns/op             326 B/op          3 allocs/op
+BenchmarkKNNCombined/repeatedL1             1723             67996 ns/op             264 B/op          3 allocs/op
+BenchmarkKNNCombined/partial                 182            656679 ns/op             469 B/op          3 allocs/op
+BenchmarkKNNCombined/csrClasses              200            593044 ns/op             325 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/labels               100           1103402 ns/op            4708 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/proba                100           1110635 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/dense/separate              54           2215840 ns/op           30210 B/op          7 allocs/op
+BenchmarkKNNBatch/dense/reg                  100           1092115 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/labels               478            249007 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/proba                505            233712 ns/op           42386 B/op          4 allocs/op
+BenchmarkKNNBatch/plane/separate             254            463653 ns/op           46595 B/op          7 allocs/op
+BenchmarkKNNBatch/plane/reg                  542            218162 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/labels            1149            100636 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/proba              424            280970 ns/op         8395349 B/op          5 allocs/op
+BenchmarkKNNBatch/classes/separate           309            380714 ns/op         8397508 B/op          8 allocs/op
+BenchmarkKNNBatch/classes/reg               1224             96579 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/labels             1652             72307 ns/op            4244 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/proba              1576             76948 ns/op           26003 B/op          4 allocs/op
+BenchmarkKNNBatch/repeat/separate            805            149626 ns/op           30211 B/op          7 allocs/op
+BenchmarkKNNBatch/repeat/reg                1688             72141 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/local/labels               408            292382 ns/op            2309 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                420            284379 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/separate             212            564166 ns/op           19296 B/op          9 allocs/op
+BenchmarkKNNBatch/local/reg                  433            275361 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                234            510827 ns/op            2325 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 238            500677 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/separate              100           1004601 ns/op           19297 B/op          9 allocs/op
+BenchmarkKNNBatch/taxi/reg                   244            490297 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels             720            169216 ns/op            8518 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba              717            165517 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/separate           351            331520 ns/op           93282 B/op          9 allocs/op
+BenchmarkKNNBatch/scatter/reg                748            157536 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 1753             67399 ns/op            8456 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  1693             70457 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/separate                901            130961 ns/op           76898 B/op          9 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    1922             61360 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     177            674365 ns/op            8668 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      159            729951 ns/op           68467 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/separate                    82           1382074 ns/op           76902 B/op          9 allocs/op
+BenchmarkKNNBatch/partial/reg                        178            663424 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  213            555005 ns/op            2367 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   171            696482 ns/op         8395521 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/separate                 98           1259112 ns/op         8397711 B/op          9 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     217            547646 ns/op            2256 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/dense/labels                98           1111305 ns/op            4718 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/proba                100           1111818 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/dense/separate                      54           2218612 ns/op           30210 B/op          7 allocs/op
+BenchmarkKNNBatch/dense/reg                          100           1096681 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/labels                       483            244510 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/proba                        507            233831 ns/op           42386 B/op          4 allocs/op
+BenchmarkKNNBatch/plane/separate                     255            465214 ns/op           46595 B/op          7 allocs/op
+BenchmarkKNNBatch/plane/reg                          549            217348 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/labels                    1135            105644 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/proba                       73           1609575 ns/op         8395355 B/op          5 allocs/op
+BenchmarkKNNBatch/classes/separate                    68           1697820 ns/op         8397510 B/op          8 allocs/op
+BenchmarkKNNBatch/classes/reg                       1261             94200 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/labels                     1621             73811 ns/op            4245 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/proba                      1588             76227 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/repeat/separate                    807            148755 ns/op           30211 B/op          7 allocs/op
+BenchmarkKNNBatch/repeat/reg                        1688             71576 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/local/labels                       422            281979 ns/op            2244 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                        427            281016 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/local/separate                     214            557804 ns/op           19200 B/op          9 allocs/op
+BenchmarkKNNBatch/local/reg                          439            267810 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                        241            495633 ns/op            2260 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                         240            498666 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/separate                      120            989893 ns/op           19201 B/op          9 allocs/op
+BenchmarkKNNBatch/taxi/reg                           247            482912 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                      55           2037352 ns/op            8901 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                       56           2139792 ns/op           84818 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/separate                    26           4146894 ns/op           93189 B/op          9 allocs/op
+BenchmarkKNNBatch/scatter/reg                         52           2024223 ns/op            8371 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                   94           1125494 ns/op            8462 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                   100           1130359 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/separate                 51           2237530 ns/op           76802 B/op          9 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                     100           1105503 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                      92           1270839 ns/op            8464 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                       92           1291588 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/separate                    45           2563438 ns/op           76803 B/op          9 allocs/op
+BenchmarkKNNBatch/partial/reg                         94           1245915 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  222            534782 ns/op            2300 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                    56           1941263 ns/op         8395694 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/separate                 49           2445920 ns/op         8397615 B/op          9 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     226            525758 ns/op            2224 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNBatch/dense/labels               100           1092248 ns/op            4708 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/proba                100           1087403 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/dense/separate                      55           2170945 ns/op           30210 B/op          7 allocs/op
+BenchmarkKNNBatch/dense/reg                          100           1075991 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/labels                       489            238068 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/proba                        519            225772 ns/op           42386 B/op          4 allocs/op
+BenchmarkKNNBatch/plane/separate                     262            453156 ns/op           46595 B/op          7 allocs/op
+BenchmarkKNNBatch/plane/reg                          552            212150 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/labels                    1155            101785 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/proba                       78           1527057 ns/op         8395354 B/op          5 allocs/op
+BenchmarkKNNBatch/classes/separate                    75           1584208 ns/op         8397510 B/op          8 allocs/op
+BenchmarkKNNBatch/classes/reg                       1239             95708 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/labels                     1692             71162 ns/op            4244 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/proba                      1609             75909 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/repeat/separate                    807            154502 ns/op           30211 B/op          7 allocs/op
+BenchmarkKNNBatch/repeat/reg                        1681             70882 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/local/labels                       424            280246 ns/op            2244 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                        434            275870 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/local/separate                     219            553429 ns/op           19200 B/op          9 allocs/op
+BenchmarkKNNBatch/local/reg                          450            268753 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                        240            494365 ns/op            2260 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                         241            497036 ns/op           16976 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/separate                      100           1026315 ns/op           19201 B/op          9 allocs/op
+BenchmarkKNNBatch/taxi/reg                           237            518429 ns/op            2224 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels                      49           2061341 ns/op            8966 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba                       57           2028358 ns/op           84818 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/separate                    28           4125562 ns/op           93188 B/op          9 allocs/op
+BenchmarkKNNBatch/scatter/reg                         49           2044789 ns/op            8371 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                   91           1124288 ns/op            8465 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                   100           1118950 ns/op           68434 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/separate                 52           2259802 ns/op           76802 B/op          9 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                      99           1120768 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                      90           1292469 ns/op            8466 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                       85           1316157 ns/op           68435 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/separate                    45           2631758 ns/op           76803 B/op          9 allocs/op
+BenchmarkKNNBatch/partial/reg                         86           1294272 ns/op            8370 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  223            534864 ns/op            2300 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                    56           2010265 ns/op         8395694 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/separate                 48           2527687 ns/op         8397616 B/op          9 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     181            606178 ns/op            2225 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkKNNCombined/dense                   100           1108422 ns/op             644 B/op          2 allocs/op
+BenchmarkKNNCombined/plane                   481            247188 ns/op             144 B/op          2 allocs/op
+BenchmarkKNNCombined/classes                 742            162698 ns/op             144 B/op          2 allocs/op
+BenchmarkKNNCombined/repeat                 1620             72461 ns/op             180 B/op          2 allocs/op
+BenchmarkKNNCombined/local                   424            281266 ns/op             260 B/op          3 allocs/op
+BenchmarkKNNCombined/taxi                    235            503149 ns/op             277 B/op          3 allocs/op
+BenchmarkKNNCombined/scatter                 714            166239 ns/op             327 B/op          3 allocs/op
+BenchmarkKNNCombined/repeatedL1             1728             67920 ns/op             264 B/op          3 allocs/op
+BenchmarkKNNCombined/partial                 178            667530 ns/op             475 B/op          3 allocs/op
+BenchmarkKNNCombined/csrClasses              196            602224 ns/op             326 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/labels                98           1118462 ns/op            4718 B/op          3 allocs/op
+BenchmarkKNNBatch/dense/proba                100           1108633 ns/op           26002 B/op          4 allocs/op
+BenchmarkKNNBatch/dense/separate              52           2250866 ns/op           30210 B/op          7 allocs/op
+BenchmarkKNNBatch/dense/reg                  100           1093002 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/labels               477            249799 ns/op            4209 B/op          3 allocs/op
+BenchmarkKNNBatch/plane/proba                505            230952 ns/op           42386 B/op          4 allocs/op
+BenchmarkKNNBatch/plane/separate             256            464355 ns/op           46595 B/op          7 allocs/op
+BenchmarkKNNBatch/plane/reg                  542            218437 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/labels            1135             99994 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/classes/proba              420            273691 ns/op         8395349 B/op          5 allocs/op
+BenchmarkKNNBatch/classes/separate           319            372577 ns/op         8397508 B/op          8 allocs/op
+BenchmarkKNNBatch/classes/reg               1252             92095 ns/op            2160 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/labels             1669             73764 ns/op            4244 B/op          3 allocs/op
+BenchmarkKNNBatch/repeat/proba              1542             78195 ns/op           26003 B/op          4 allocs/op
+BenchmarkKNNBatch/repeat/separate            807            148924 ns/op           30211 B/op          7 allocs/op
+BenchmarkKNNBatch/repeat/reg                1699             71596 ns/op            4208 B/op          3 allocs/op
+BenchmarkKNNBatch/local/labels               410            285200 ns/op            2309 B/op          4 allocs/op
+BenchmarkKNNBatch/local/proba                429            277873 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/local/separate             213            560074 ns/op           19296 B/op          9 allocs/op
+BenchmarkKNNBatch/local/reg                  440            271858 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/labels                237            501959 ns/op            2325 B/op          4 allocs/op
+BenchmarkKNNBatch/taxi/proba                 242            496756 ns/op           17008 B/op          5 allocs/op
+BenchmarkKNNBatch/taxi/separate              120            994012 ns/op           19297 B/op          9 allocs/op
+BenchmarkKNNBatch/taxi/reg                   244            487710 ns/op            2256 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/labels             722            166321 ns/op            8518 B/op          4 allocs/op
+BenchmarkKNNBatch/scatter/proba              712            167384 ns/op           84849 B/op          5 allocs/op
+BenchmarkKNNBatch/scatter/separate           362            326922 ns/op           93282 B/op          9 allocs/op
+BenchmarkKNNBatch/scatter/reg                757            156650 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/labels                 1753             65201 ns/op            8456 B/op          4 allocs/op
+BenchmarkKNNBatch/repeatedL1/proba                  1737             70212 ns/op           68465 B/op          5 allocs/op
+BenchmarkKNNBatch/repeatedL1/separate                898            131508 ns/op           76898 B/op          9 allocs/op
+BenchmarkKNNBatch/repeatedL1/reg                    1873             61830 ns/op            8400 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/labels                     177            670087 ns/op            8668 B/op          4 allocs/op
+BenchmarkKNNBatch/partial/proba                      180            665503 ns/op           68468 B/op          5 allocs/op
+BenchmarkKNNBatch/partial/separate                    87           1346128 ns/op           76902 B/op          9 allocs/op
+BenchmarkKNNBatch/partial/reg                        183            650407 ns/op            8401 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/labels                  217            550222 ns/op            2366 B/op          4 allocs/op
+BenchmarkKNNBatch/csrClasses/proba                   171            688580 ns/op         8395521 B/op          5 allocs/op
+BenchmarkKNNBatch/csrClasses/separate                 99           1234127 ns/op         8397710 B/op          9 allocs/op
+BenchmarkKNNBatch/csrClasses/reg                     222            535710 ns/op            2256 B/op          4 allocs/op
+PASS
