@@ -61,6 +61,12 @@ func SymEigTop(a [][]float64, k int) ([]float64, [][]float64) {
 		clear(q[k:])
 		return v[:k:k], q[:k:k]
 	}
+	if n >= 64 {
+		input := eigenInput{n: n, rows: a}
+		if cuts := input.cuts(); cuts != nil {
+			return input.blocks(k, cuts)
+		}
+	}
 	scratch := borrowTop(n)
 	defer scratch.release()
 	z := scratch.matrix[:n*n]

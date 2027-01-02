@@ -19,6 +19,16 @@ var eigenCases = []struct {
 	n, k int
 }{
 	{"small", 32, 4}, {"odd", 129, 9}, {"dense", 256, 16}, {"large", 512, 32}, {"clustered", 256, 12}, {"blocks", 512, 24}, {"diagonal", 512, 16}, {"tridiagonal", 512, 16},
+	{"uneven", 385, 13}, {"bridge", 385, 13},
+}
+
+func eigenGroup(i int) int {
+	for b, end := range [...]int{1, 49, 56, 161, 162, 291, 338, 385} {
+		if i < end {
+			return b
+		}
+	}
+	panic("index outside fixture")
 }
 
 func eigenInput(name string, n int) (*tensor.Tensor, [][]float64) {
@@ -37,6 +47,10 @@ func eigenInput(name string, n int) (*tensor.Tensor, [][]float64) {
 				}
 			case "tridiagonal":
 				if i-j > 1 {
+					v = 0
+				}
+			case "uneven", "bridge":
+				if eigenGroup(i) != eigenGroup(j) && !(name == "bridge" && i == n-1 && j == 0) {
 					v = 0
 				}
 			case "blocks":
