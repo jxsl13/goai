@@ -219,6 +219,7 @@ func llamaArchFromGGUF(arch string, meta map[string]any, tensors map[string]*ten
 // [ropePermuteVec]), so the produced file follows the same convention as a real
 // llama.cpp conversion. Pass the result to gguf.Write.
 //
+// Attached attention adapters are merged into the exported matrices.
 // The emitted metadata carries every MODEL-side key llama.cpp's loader requires;
 // to produce a file real llama.cpp will load, the caller must additionally add
 // the tokenizer block — tokenizer.ggml.model, tokenizer.ggml.tokens (whose
@@ -291,10 +292,10 @@ func llamaArchToGGUF(arch string, m *Llama) (map[string]any, map[string]*tensor.
 	for l, b := range m.Blocks {
 		p := fmt.Sprintf("blk.%d.", l)
 		ts[p+"attn_norm.weight"] = cloneF64(b.AttnNorm.Gamma)
-		ts[p+"attn_q.weight"] = transpose2D(b.Wq) // GoAI [in,out] → GGUF [out,in]
-		ts[p+"attn_k.weight"] = transpose2D(b.Wk)
-		ts[p+"attn_v.weight"] = transpose2D(b.Wv)
-		ts[p+"attn_output.weight"] = transpose2D(b.Wo)
+		ts[p+"attn_q.weight"] = b.exportAttention(b.Wq, "q") // GoAI [in,out] → GGUF [out,in]
+		ts[p+"attn_k.weight"] = b.exportAttention(b.Wk, "k")
+		ts[p+"attn_v.weight"] = b.exportAttention(b.Wv, "v")
+		ts[p+"attn_output.weight"] = b.exportAttention(b.Wo, "o")
 		ts[p+"ffn_norm.weight"] = cloneF64(b.FFNNorm.Gamma)
 		ts[p+"ffn_gate.weight"] = transpose2D(b.FFN.Wgate)
 		ts[p+"ffn_up.weight"] = transpose2D(b.FFN.Wup)

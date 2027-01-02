@@ -17,10 +17,12 @@ import (
 func TestAXPYCPUMatchesRefBitExact(t *testing.T) {
 	cpuBE, _ := backend.Get(backend.CPU)
 	refBE := backend.Reference()
-	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32} {
+	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32, tensor.F16, tensor.BF16} {
 		var x, y *tensor.Tensor
 		if dt == tensor.F64 {
 			x, y = bench.RandF64(tensor.Shape{200003}, 1), bench.RandF64(tensor.Shape{200003}, 2)
+		} else if dt.IsFloat16() {
+			x, y = tensor.Randn(dt, 1, tensor.Shape{32771}), tensor.Randn(dt, 2, tensor.Shape{32771})
 		} else {
 			x, y = bench.RandF32(tensor.Shape{200003}, 1), bench.RandF32(tensor.Shape{200003}, 2)
 		}

@@ -145,15 +145,15 @@ func (m *Llama) blockRange(ctx *backend.Context, x *tensor.Tensor, start, end in
 		if err != nil {
 			return nil, err
 		}
-		q, err := project(layerCtx, xb, b.Wq)
+		q, err := b.projection(layerCtx, xb, b.Wq, "q")
 		if err != nil {
 			return nil, err
 		}
-		k, err := project(layerCtx, xb, b.Wk)
+		k, err := b.projection(layerCtx, xb, b.Wk, "k")
 		if err != nil {
 			return nil, err
 		}
-		v, err := project(layerCtx, xb, b.Wv)
+		v, err := b.projection(layerCtx, xb, b.Wv, "v")
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +178,7 @@ func (m *Llama) blockRange(ctx *backend.Context, x *tensor.Tensor, start, end in
 		if err != nil {
 			return nil, err
 		}
-		o, err := project(layerCtx, a, b.Wo)
+		o, err := b.projection(layerCtx, a, b.Wo, "o")
 		if err != nil {
 			return nil, err
 		}

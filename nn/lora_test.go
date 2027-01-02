@@ -2,6 +2,7 @@ package nn_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"testing"
@@ -134,4 +135,27 @@ func TestLoRATrainsFrozenBase(t *testing.T) {
 		}
 	}
 	t.Logf("LoRA fine-tuned: MSE %.4f → %.4f, base frozen", first, last)
+}
+
+func ExampleLoRALinear_ForwardWithBase() {
+	x := tensor.Ones(tensor.F32, tensor.Shape{4, 8})
+	w := tensor.Ones(tensor.F32, tensor.Shape{8, 16})
+	layer, err := nn.NewLoRA(w, 2, 4, 42)
+	if err != nil {
+		panic(err)
+	}
+	base, err := backend.Execute(backend.NewContext(), backend.OpMatMul, []*tensor.Tensor{x, w}, nil)
+	if err != nil {
+		panic(err)
+	}
+	tape := autograd.NewTape()
+	y, err := layer.ForwardWithBase(tape.Context(), x, base[0])
+	if err != nil {
+		panic(err)
+	}
+	if err = tape.BackwardOnce(y, layer.Params()); err != nil {
+		panic(err)
+	}
+	fmt.Println(y.Numel(), tape.Grad(layer.A).Numel(), tape.Grad(layer.B).Numel())
+	// Output: 64 16 32
 }

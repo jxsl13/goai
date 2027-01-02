@@ -15,6 +15,62 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Llama attention LoRA on Apple M2 Pro, 2027-01-02
+
+`nlp.ApplyLoRALlama` attaches query, key, value and output adapters
+from a chosen zero-based block through the final block. Only pass
+the returned factors to a standalone optimizer. Alternatively use
+`model.PrepareLoRA` followed by the batch's AdamW session. This
+trains only adapter factors, even with a tied frozen embedding and
+output. Rebuild the batch after changing the base or input sequence,
+and rebuild decoder caches after an update.
+
+Preparation saves the residual and normalized input to the first
+adapted block and its three frozen base projections. Later projections
+depend on earlier adapter updates and are recomputed. The final block
+uses the full prompt through attention, then gathers only supervised
+rows before the output projection and feed-forward network for eligible
+CPU reductions. Native SIMD FP32 keeps the original row count because
+a trial changed a gradient by 2.6e-9. Tests require exact parity with
+the fresh adapter tape, including after updates.
+
+The six-block model uses 128 tokens, width 128, vocabulary 4096,
+four query heads, two KV heads and SwiGLU width 384. Rank-8 adapters
+use scale 2 and train on the last 16 tokens. Fresh runs the new adapters
+on an ordinary tape with gradients restricted to adapter weights and
+an already compact vocabulary projection. Both reuse implementations
+cache the frozen projections. PyTorch 2.12.1 eager CPU also compacts
+the final block after attention. Updates include AdamW with learning
+rate 0.001, weight decay 0.01 and epsilon 0.0001. GoAI uses FP64
+moments for BF16 and FP32 moments for FP32. PyTorch uses fused AdamW
+with parameter-precision state.
+
+Median milliseconds per update follow. Prepare is the separate one-time
+GoAI cost. The two PyTorch columns use matching and FP32 storage.
+
+| Workers | Dtype | Adapted blocks | Fresh | Prepare | Reuse | Torch | Torch FP32 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | BF16 | 3 | 9.781 | 2.253 | 6.642 | 40.296 | 3.347 |
+| 1 | BF16 | 1 | 6.413 | 3.603 | 1.957 | 13.342 | 1.116 |
+| 1 | FP32 | 3 | 9.768 | 2.354 | 6.410 | 3.348 | 3.348 |
+| 1 | FP32 | 1 | 6.578 | 3.800 | 1.953 | 1.124 | 1.124 |
+| 8 | BF16 | 3 | 7.847 | 1.900 | 5.107 | 35.002 | 4.376 |
+| 8 | BF16 | 1 | 5.179 | 3.034 | 1.358 | 11.948 | 1.411 |
+| 8 | FP32 | 3 | 7.883 | 2.057 | 4.778 | 4.291 | 4.291 |
+| 8 | FP32 | 1 | 5.350 | 3.227 | 1.233 | 1.431 | 1.431 |
+
+Reuse improved fresh GoAI medians by 1.47–4.34×. Final-block compaction
+contributed 1.09–1.49× over the prepared pilot. GoAI won all four
+matching BF16 cases by 6.07–8.80×. PyTorch won three of four matching
+FP32 cases. The single adapted block on eight workers was 1.16× faster
+in GoAI FP32. Results apply to these small repeated-sequence fixtures.
+
+Build with Go 1.27.5 using `CGO_ENABLED=0 go test -c -o /tmp/lora ./nlp`
+and run `python internal/benchcompare/llama_lora_compare.py /tmp/lora`.
+The optional second binary disables last-block row compaction. The
+runner reverses order each of eight rounds with four timed updates
+per sample after warmup. See [all adapter trials](../internal/benchcompare/leadership/evidence/m2-llama-lora-20270102/timings.csv).
+
 ## Narrow adapter products on Apple M2 Pro, 2027-01-02
 
 The default CPU build can now pack one 8- or 16-column right panel

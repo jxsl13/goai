@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `ApplyLoRALlama` and `Llama.PrepareLoRA` for attention adapter training. An eight-worker FP32 update of the final block fell from 5.35 to 1.23 ms after preparing the frozen context on M2 Pro. [Llama adapter measurements](docs/benchmarking.md#llama-attention-lora-on-apple-m2-pro-2027-01-02)
+
 - Added narrow M2 matrix tiles for rank-8 and rank-16 adapter training. Single-worker pure Go rank-8 dense updates fell from 89.75 to 70.44 µs. [Narrow adapter measurements](docs/benchmarking.md#narrow-adapter-products-on-apple-m2-pro-2027-01-02)
 
 - Vectorized FP32 LoRA and QLoRA workspace output and gradient scaling on ARM64. Prepared rank-16 dense updates with Accelerate fell from 51.93 to 32.34 µs on M2 Pro. [Adapter update measurements](docs/benchmarking.md#arm64-adapter-updates-on-apple-m2-pro-2027-01-02)

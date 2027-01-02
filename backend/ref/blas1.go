@@ -167,4 +167,6 @@ func init() {
 	reg(backend.OpDot, dotKernel)
 	reg(backend.OpNrm2, nrm2Kernel)
 	reg(backend.OpAXPY, axpyKernel)
+	std.add(backend.OpAXPY, tensor.F16, axpyKernel)
+	std.add(backend.OpAXPY, tensor.BF16, axpyKernel)
 }
