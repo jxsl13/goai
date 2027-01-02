@@ -47,9 +47,10 @@ def fixture(case, mode):
 
 
 def main():
-    if len(sys.argv) not in (2, 5):
-        raise SystemExit("usage: half_projection_compare.py [panel neon packed] after")
-    arms = list(zip(("panel", "neon", "packed"), sys.argv[1:-1]))
+    if len(sys.argv) not in (2, 4, 5):
+        raise SystemExit("usage: half_projection_compare.py [before store | panel neon packed] after")
+    labels = ("before", "store") if len(sys.argv) == 4 else ("panel", "neon", "packed")
+    arms = list(zip(labels, sys.argv[1:-1]))
     arms.extend([("after", sys.argv[-1]), ("fp64", None),
                  ("fp32", None), ("native", None)])
     out = csv.writer(sys.stdout, lineterminator="\n")

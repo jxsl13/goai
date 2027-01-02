@@ -15,6 +15,87 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Direct half panel conversion on Apple M2 Pro, 2027-01-02
+
+The M2 half matrix path now rounds each 16 × 32 FP64 result tile
+through FP32 directly into FP16 or BF16 storage. It checks the tile
+for NaNs and replays exceptional results through the previous path.
+The transpose packer reads four rows of eight half words at once and
+widens the transposed values directly into the FP64 input panel.
+Other processors retain the existing paths.
+
+Relative to `2e22c6590`, matrix products improved 1.04–1.21×,
+complete SwiGLU forward improved 1.04–1.19× and forward plus all
+gradients improved 1.06–1.26×. The combined changes improved all
+36 medians over both the baseline and the direct-store pilot.
+An alternative worker pool slowed the two largest eight-worker
+training shapes by roughly 9–13%, so dispatch remains unchanged.
+
+GoAI won all 36 comparisons against native PyTorch 2.12.1 half
+products and eight against the fastest tested PyTorch variant.
+On the largest eight-worker BF16 training fixture GoAI fell from
+4.343 to 4.084 ms. PyTorch took 5.546 ms with FP64 conversion,
+2.662 ms with FP32 conversion and 204.348 ms with native half products.
+GoAI retains ordered FP64 accumulation. The FP32 path can round
+differently.
+
+Median milliseconds after warmup over eight alternating rounds of three
+calls. Shape gives tokens, model width and hidden width. MatMul measures
+one gate projection. Forward includes all three projections and the
+gate activation and product. Training adds backward for the input and
+all three weight matrices, excluding the optimizer. Store measures
+direct output conversion before adding the transpose packer.
+
+| Workers | Mode | Type | Shape | Before | Store | After | Torch FP64 | Torch FP32 | Torch native |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | MatMul | F16 | 32 × 128 × 384 | 0.0327 | 0.0286 | 0.0271 | 0.0273 | 0.0193 | 0.4696 |
+| 1 | Forward | F16 | 32 × 128 × 384 | 0.1054 | 0.0938 | 0.0886 | 0.0924 | 0.0740 | 1.4265 |
+| 1 | Training | F16 | 32 × 128 × 384 | 0.5045 | 0.4512 | 0.4019 | 0.2879 | 0.2222 | 2.3739 |
+| 1 | MatMul | F16 | 128 × 256 × 768 | 0.2747 | 0.2530 | 0.2404 | 0.2427 | 0.0859 | 7.6839 |
+| 1 | Forward | F16 | 128 × 256 × 768 | 0.9378 | 0.8702 | 0.8316 | 0.8133 | 0.3676 | 30.6803 |
+| 1 | Training | F16 | 128 × 256 × 768 | 3.1138 | 2.8410 | 2.6078 | 1.8569 | 0.9556 | 44.7921 |
+| 1 | MatMul | F16 | 128 × 512 × 1536 | 0.9008 | 0.8469 | 0.8319 | 0.5754 | 0.2937 | 57.8329 |
+| 1 | Forward | F16 | 128 × 512 × 1536 | 2.8252 | 2.6700 | 2.6078 | 2.1933 | 1.1305 | 175.7783 |
+| 1 | Training | F16 | 128 × 512 × 1536 | 10.4236 | 9.4434 | 8.8015 | 5.7539 | 2.8705 | 232.2659 |
+| 1 | MatMul | BF16 | 32 × 128 × 384 | 0.0303 | 0.0267 | 0.0254 | 0.0309 | 0.0198 | 0.4707 |
+| 1 | Forward | BF16 | 32 × 128 × 384 | 0.0948 | 0.0874 | 0.0818 | 0.1062 | 0.0815 | 1.4297 |
+| 1 | Training | BF16 | 32 × 128 × 384 | 0.4220 | 0.3760 | 0.3338 | 0.3478 | 0.2462 | 2.2002 |
+| 1 | MatMul | BF16 | 128 × 256 × 768 | 0.2675 | 0.2424 | 0.2357 | 0.2382 | 0.0953 | 7.6823 |
+| 1 | Forward | BF16 | 128 × 256 × 768 | 0.8470 | 0.7749 | 0.7457 | 0.8748 | 0.4113 | 30.3390 |
+| 1 | Training | BF16 | 128 × 256 × 768 | 2.9544 | 2.7066 | 2.4817 | 2.2358 | 1.1129 | 41.4368 |
+| 1 | MatMul | BF16 | 128 × 512 × 1536 | 0.8907 | 0.8342 | 0.8165 | 0.6606 | 0.3010 | 57.8291 |
+| 1 | Forward | BF16 | 128 × 512 × 1536 | 2.7270 | 2.5934 | 2.5191 | 2.3963 | 1.2240 | 175.7521 |
+| 1 | Training | BF16 | 128 × 512 × 1536 | 10.3358 | 9.2929 | 8.6738 | 6.8131 | 3.2980 | 218.1919 |
+| 8 | MatMul | F16 | 32 × 128 × 384 | 0.0312 | 0.0291 | 0.0274 | 0.0654 | 0.0483 | 0.4589 |
+| 8 | Forward | F16 | 32 × 128 × 384 | 0.1092 | 0.1085 | 0.1038 | 0.2041 | 0.1603 | 1.3880 |
+| 8 | Training | F16 | 32 × 128 × 384 | 0.4235 | 0.4235 | 0.3898 | 0.5438 | 0.4200 | 2.3629 |
+| 8 | MatMul | F16 | 128 × 256 × 768 | 0.1608 | 0.1547 | 0.1454 | 0.2352 | 0.1351 | 7.6786 |
+| 8 | Forward | F16 | 128 × 256 × 768 | 0.5872 | 0.5416 | 0.5292 | 0.7899 | 0.4976 | 30.1909 |
+| 8 | Training | F16 | 128 × 256 × 768 | 1.7503 | 1.6384 | 1.5802 | 1.9928 | 1.2911 | 42.1571 |
+| 8 | MatMul | F16 | 128 × 512 × 1536 | 0.3854 | 0.3822 | 0.3710 | 0.5410 | 0.2669 | 57.8182 |
+| 8 | Forward | F16 | 128 × 512 × 1536 | 1.2917 | 1.2536 | 1.2420 | 1.7496 | 0.9694 | 175.7334 |
+| 8 | Training | F16 | 128 × 512 × 1536 | 4.5493 | 4.4010 | 4.2522 | 5.4712 | 2.5642 | 223.0678 |
+| 8 | MatMul | BF16 | 32 × 128 × 384 | 0.0268 | 0.0271 | 0.0240 | 0.0653 | 0.0478 | 0.4580 |
+| 8 | Forward | BF16 | 32 × 128 × 384 | 0.1052 | 0.1023 | 0.0939 | 0.2164 | 0.1682 | 1.3906 |
+| 8 | Training | BF16 | 32 × 128 × 384 | 0.3677 | 0.3421 | 0.3151 | 0.5687 | 0.4568 | 2.0878 |
+| 8 | MatMul | BF16 | 128 × 256 × 768 | 0.1542 | 0.1446 | 0.1351 | 0.2401 | 0.1367 | 7.6679 |
+| 8 | Forward | BF16 | 128 × 256 × 768 | 0.5501 | 0.5365 | 0.5045 | 0.8195 | 0.5190 | 30.0934 |
+| 8 | Training | BF16 | 128 × 256 × 768 | 1.6643 | 1.5994 | 1.5182 | 2.1083 | 1.3466 | 37.3000 |
+| 8 | MatMul | BF16 | 128 × 512 × 1536 | 0.3923 | 0.3744 | 0.3669 | 0.5443 | 0.2642 | 57.8299 |
+| 8 | Forward | BF16 | 128 × 512 × 1536 | 1.2582 | 1.2341 | 1.2073 | 1.7784 | 0.9944 | 175.9063 |
+| 8 | Training | BF16 | 128 × 512 × 1536 | 4.3431 | 4.1860 | 4.0837 | 5.5464 | 2.6618 | 204.3483 |
+
+Build the final binary with Go 1.27.5. Repeat at the baseline for
+`/tmp/before` and with the new transpose branch disabled in
+`packHalfAMX` for `/tmp/store`.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/half_projection_compare.py /tmp/before /tmp/store /tmp/after
+```
+
+[Half panel timings and allocations](../internal/benchcompare/leadership/evidence/m2-half-panels-20270102/timings.csv)
+
 ## Half projection training on Apple M2 Pro, 2027-01-02
 
 FP16 and BF16 rank-two matrix multiplication now runs on the CPU and
