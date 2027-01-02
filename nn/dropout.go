@@ -2,9 +2,11 @@ package nn
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -30,8 +32,7 @@ import (
 type Dropout struct {
 	Rate     float64 // probability of dropping a unit, in [0,1)
 	Training bool    // when false, Forward is the identity (inference)
-	rng      *rand.Rand
-	pcg      *rand.PCG // concrete source shared with rng; drawn directly in the hot mask loop
+	pcg      *rand.PCG
 }
 
 // NewDropout builds a dropout layer with the given drop rate, in training mode.
@@ -41,7 +42,7 @@ func NewDropout(rate float64, seed uint64) *Dropout {
 		panic(fmt.Sprintf("nn: dropout rate %g out of [0,1)", rate))
 	}
 	pcg := rand.NewPCG(seed, 0xd709)
-	return &Dropout{Rate: rate, Training: true, rng: rand.New(pcg), pcg: pcg}
+	return &Dropout{Rate: rate, Training: true, pcg: pcg}
 }
 
 // Train and Eval toggle the mode. In eval mode Forward is the identity.
@@ -59,44 +60,8 @@ func (d *Dropout) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tenso
 	if !d.Training || d.Rate == 0 {
 		return x, nil
 	}
-	keep := 1 - d.Rate
-	scale := 1 / keep
 	mask := tensor.New(x.Dtype(), x.Shape())
-	n := x.Numel()
-	// The mask is freshly allocated by tensor.New, hence contiguous and zeroed: its
-	// flat index IS its storage index, so a typed slice walk replaces the per-element
-	// Unravel+SetF64 dispatch (§T910 fast path). Dropped units keep the allocator's 0;
-	// only survivors are written. The RNG is drawn once per element in flat order in
-	// EVERY branch, so the Bernoulli sequence — and the mask — is bit-identical to the
-	// generic fallback (F16/BF16/strided).
-	// d.rng.Float64() routes through the rand.Source INTERFACE field (an indirect,
-	// non-inlinable call per element). Draw from the concrete *rand.PCG directly and inline
-	// the stdlib float64 conversion so PCG's arithmetic folds into the loop. Bit-identical:
-	// rand.Rand.Float64() IS float64(src.Uint64()<<11>>11)/(1<<53) and rng wraps this same
-	// pcg, so one Uint64/element in flat order yields the same Bernoulli sequence + mask.
-	if mf := flatF64(mask); mf != nil {
-		for i := range mf {
-			if float64(d.pcg.Uint64()<<11>>11)/(1<<53) >= d.Rate {
-				mf[i] = scale
-			}
-		}
-	} else if mf := flatF32(mask); mf != nil {
-		s32 := float32(scale)
-		for i := range mf {
-			if float64(d.pcg.Uint64()<<11>>11)/(1<<53) >= d.Rate {
-				mf[i] = s32
-			}
-		}
-	} else {
-		for i := range n {
-			idx := tensor.Unravel(i, x.Shape())
-			if d.rng.Float64() < d.Rate {
-				mask.SetF64(0, idx...)
-			} else {
-				mask.SetF64(scale, idx...)
-			}
-		}
-	}
+	fillDropoutMask(mask, d.pcg, d.Rate)
 	//perfscan:ignore PS3038 resource-only, time flat (alloc-only)
 	out, err := backend.Execute(ctx, backend.OpMul, []*tensor.Tensor{x, mask}, nil)
 	if err != nil {
@@ -107,3 +72,51 @@ func (d *Dropout) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tenso
 
 // Params returns nil — dropout has no learnable parameters.
 func (d *Dropout) Params() []*tensor.Tensor { return nil }
+
+func fillDropoutMask(mask *tensor.Tensor, src *rand.PCG, rate float64) {
+	threshold := maskThreshold(rate)
+	scale := 1 / (1 - rate)
+	switch mask.Dtype() {
+	case tensor.F64:
+		fillMask(mask.Storage().F64(), src, threshold, scale)
+	case tensor.F32:
+		fillMask(mask.Storage().F32(), src, threshold, float32(scale))
+	default:
+		// The original half loop tested draw < rate, including for NaN.
+		if math.IsNaN(rate) {
+			threshold = 0
+		}
+		v := half.NarrowF16(float32(scale))
+		if mask.Dtype() == tensor.BF16 {
+			v = half.NarrowBF16(float32(scale))
+		}
+		fillMask(mask.Storage().U16(), src, threshold, v)
+	}
+}
+
+func fillMask[T float32 | float64 | uint16](dst []T, src *rand.PCG, threshold uint64, scale T) {
+	maskRows(src, len(dst), func(r *rand.PCG, lo, hi int) {
+		var buf [stepTile]uint64
+		for start := lo; start < hi; start += stepTile {
+			end := min(hi, start+stepTile)
+			keep := buf[:end-start]
+			maskBlock(r, threshold, keep)
+			switch out := any(dst[start:end]).(type) {
+			case []float32:
+				v := math.Float32bits(float32(scale))
+				for i, k := range keep {
+					out[i] = math.Float32frombits(v & uint32(k))
+				}
+			case []float64:
+				v := math.Float64bits(float64(scale))
+				for i, k := range keep {
+					out[i] = math.Float64frombits(v & k)
+				}
+			case []uint16:
+				for i, k := range keep {
+					out[i] = uint16(scale) & uint16(k)
+				}
+			}
+		}
+	})
+}

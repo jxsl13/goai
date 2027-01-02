@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Parallelized deterministic dropout and DARE masks. FP32 dropout forward and backward at 50% drop over 524,288 activations fell from 7.05 to 0.94 ms on eight M2 Pro workers. [Training mask measurements](docs/benchmarking.md#training-masks-on-apple-m2-pro-2027-01-02)
+
 - Accelerated uniform and greedy checkpoint averaging. Uniform averaging of 32 BF16 rank-16 adapters fell from 10.43 to 0.13 ms on eight M2 Pro workers in the longer control. [Checkpoint averaging measurements](docs/benchmarking.md#checkpoint-averaging-on-apple-m2-pro-2027-01-02)
 
 - Reduced TIES checkpoint merge time and memory use. Merging four FP16 fine-tunes of 524,288 weights at 20% density fell from 59.59 to 4.34 ms on eight M2 Pro workers. [TIES measurements](docs/benchmarking.md#ties-checkpoint-merging-on-apple-m2-pro-2027-01-02)

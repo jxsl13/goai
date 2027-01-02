@@ -56,7 +56,7 @@ func mergeTIES(base *tensor.Tensor, models [][]*tensor.Tensor, index, keep int, 
 			for j, x := range b {
 				tmp[j] = x + lambda*votes[j].mean()
 			}
-			tiesStore(out, i, end, tmp[:end-i])
+			mergeStore(out, i, end, tmp[:end-i])
 		}
 	}
 	if split && n >= 1<<15 {
@@ -113,7 +113,7 @@ func mergeValues(p *tensor.Tensor, lo, hi int, buf []float64) []float64 {
 	return buf
 }
 
-func tiesStore(p *tensor.Tensor, lo, hi int, values []float64) {
+func mergeStore(p *tensor.Tensor, lo, hi int, values []float64) {
 	if x := flatF64(p); x != nil {
 		copy(x[lo:hi], values)
 		return

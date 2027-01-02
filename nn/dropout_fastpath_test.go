@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -13,12 +14,8 @@ import (
 	_ "github.com/jxsl13/goai/backend/ref"
 )
 
-// The Dropout/DropPath Forward mask builders were switched from a per-element
-// tensor.Unravel+SetF64 walk to a typed contiguous slice walk (flatF64/flatF32,
-// §T910). These tests prove the switch is BIT-IDENTICAL: they reconstruct the exact
-// generic walk the fast path replaced — same PCG stream, same draw order — and assert
-// the whole Forward output (mask ⊙ x through the same backend op) matches to the bit,
-// across F64/F32 (fast path) and F16/BF16 (generic fallback, now the else-branch).
+// Compare each forward pass with a scalar mask from the same seed.
+// Dropout mask generation for half storage is checked separately.
 
 // dropoutStream and dropPathStream mirror the second PCG seed each constructor uses
 // (nn.NewDropout: 0xd709, nn.NewDropPath: 0x24a7). A parity test against a specific
@@ -94,9 +91,7 @@ func TestDropoutFastPathParity(t *testing.T) {
 	const rate = 0.3
 	const seed = 0x9e37
 	shapes := []tensor.Shape{{1}, {7}, {129}, {3, 5}, {2, 3, 4}, {5, 7, 3}}
-	// F64/F32 only: they have both the flatF64/flatF32 fast path AND a mul kernel. The
-	// F16/BF16 else-branch is the verbatim pre-existing loop, and mul/f16 has no cpu
-	// kernel — so Forward errors at the multiply exactly as it did before this change.
+	// The CPU multiply kernel accepts FP32 and FP64 inputs.
 	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32} {
 		for _, shape := range shapes {
 			x := ramp(dt, shape)
@@ -161,5 +156,23 @@ func BenchmarkDropPathForward(b *testing.B) {
 		if _, err := d.Forward(ctx, x); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestDropoutParallelGradient(t *testing.T) {
+	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		shape := tensor.Shape{257, 513}
+		x := ramp(dt, shape)
+		d := nn.NewDropout(.37, 789)
+		tape := autograd.NewTape()
+		y, err := d.Forward(tape.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tape.Backward(y); err != nil {
+			t.Fatal(err)
+		}
+		ref := refDropoutMask(dt, shape, .37, 789)
+		assertBitEqual(t, tape.Grad(x), ref, dt, shape)
 	}
 }
