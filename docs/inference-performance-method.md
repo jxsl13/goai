@@ -2546,6 +2546,15 @@ Compare complete output and response time in both cases.
      and paged caches. A matching top token can hide a cache mismatch.
      [Gemma projection grids](perf-notes-quant-prefill.md#gemma-projection-grids).
 
+251. When two engines disagree, replay identical IDs with different
+     chunk boundaries inside each engine. Keep position IDs fixed and
+     request the same final row. Vary attention and cache precision
+     independently. Recompute the disputed prefixes with scalar
+     float64 arithmetic on decoded weights. Record which code and data
+     this reference shares with the optimized path. Compare the full
+     distribution as well as the top two logits.
+     [Gemma prompt splits](perf-notes-quant-prefill.md#gemma-prompt-splits).
+
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
 

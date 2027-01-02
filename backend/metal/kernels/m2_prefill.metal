@@ -319,7 +319,7 @@ constant bool singleQ5 [[function_constant(24)]];
 
 template<typename T, typename V, bool packedHalf>
 inline void project_qk(device const V *x, device const uchar *weight, device float *out,
-    constant Shape &s, uint group, ushort simd, ushort lane) {
+    constant Shape &s, uint group, ushort simd, ushort lane, uint start = 0) {
     ushort2 pos = fragment_position(lane);
     uint row = ((singleQ5 ? 1 : 2) * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 256;
@@ -399,7 +399,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t) {
         if (tailRows && t == tokenTiles - 1) continue;
-        uint token = 8 * t + pos.y;
+        uint token = start + 8 * t + pos.y;
         if (token < s.tokens)
             out[ulong(token) * s.outputs + row] = sums[t].thread_elements()[0];
         if (token + 1 < s.tokens)
@@ -412,6 +412,16 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
     constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     project_qk<float, float2, false>(x, weight, out, s, group, simd, lane);
+}
+
+// Keep the one-tile kernel independent of the extra indexing used by
+// multi-tile prompts. Each packed input tile contains eight float rows.
+kernel void qk_projection_grid(device const float2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint start = group.y * 8;
+    project_qk<float, float2, false>(x + ulong(start) * s.inputs / 2, weight, out, s, group.x, simd, lane, start);
 }
 
 kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],

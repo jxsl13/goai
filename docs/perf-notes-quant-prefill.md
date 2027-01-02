@@ -924,3 +924,94 @@ and `nlp/gpu/decoder.go`, tokenized by llama.cpp with
 All 45 GoAI top IDs matched the parent. All 15 prompt top IDs
 matched llama.cpp. These results do not cover the previously
 reported four-token discrepancy.
+
+## Short FP32 K-quant grids
+
+On M2 Pro, the ninth token moved strict Q4_K and Q6_K
+projections off the eight-row matrix kernel. Test three
+alternatives on Gemma 3 1B IT. Stage weights in threadgroup
+memory, compute several token tiles in one SIMD group, or
+pack the prompt once and schedule independent groups of
+eight rows. At 16 tokens, the first two screens took 19.0
+and 15.3 ms. Independent groups took 14.7 ms. Including
+the shorter attention projection reduced this to 13.4 ms.
+
+For 9–32 rows and at least 1024 inputs and outputs, use
+the second grid dimension for eight-row tiles when the caller
+requires FP32. Keep single-tile and multi-tile pipelines separate.
+Compare all output elements with float64 dot products of decoded
+weights, alternating the two routes in the same process. Include
+a ragged final output group and guard the storage after the last row.
+
+### Matched latency
+
+Repeat the [Gemma FP32 protocol](#reproduce-the-matched-comparison)
+on Go 1.27.5 cgo SIMD with parent `5ab9db8d9` and
+[llama.cpp b13915](https://github.com/ggml-org/llama.cpp/releases/tag/b13915).
+Use the same checkpoint and 1280 context positions in each engine.
+Run parent, revised and llama.cpp and then reverse order.
+Warm each shape once per process and time ten calls. Compare
+the means of 20 synchronized calls through the final vocabulary
+copy. Copy the benchmark to the parent for the control.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/metal -run '^TestKQuantFloatGrid$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^TestGemma3MetalPromptSplits$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkMetalMatchedPrefillGrid$' -benchtime=10x
+```
+
+| Tokens | Parent ms | Revised ms | Speedup | llama.cpp ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 10.90 | 11.04 | 0.988× | 10.25 |
+| 8 | 11.55 | 11.37 | 1.016× | 10.59 |
+| 9 | 16.50 | 13.66 | 1.208× | 14.40 |
+| 16 | 21.84 | 13.96 | 1.565× | 15.69 |
+| 17 | 23.98 | 17.09 | 1.403× | 21.31 |
+| 23 | 28.52 | 17.41 | 1.638× | 22.09 |
+| 24 | 23.49 | 17.06 | 1.378× | 21.47 |
+| 25 | 25.78 | 21.46 | 1.201× | 22.48 |
+| 31 | 25.71 | 21.87 | 1.175× | 22.70 |
+| 32 | 26.78 | 22.60 | 1.185× | 21.74 |
+| 33 | 31.08 | 31.40 | 0.990× | 31.19 |
+
+Every length from 9 to 32 improved over the parent. The median
+of the 24 speedup ratios was 1.389×. GoAI led llama.cpp at
+9–31 tokens with a median ratio across 9–32 of 1.090×.
+llama.cpp led at 32 and all three control lengths. These timings
+cover one deterministic token sequence and one device.
+
+### Gemma prompt splits
+
+All 81 GoAI rows (27 prompts and two fixed continuations per
+prompt) retained the parent top token. Minimum cosine was
+0.9999993 and maximum softmax total variation was 0.003778.
+Within each build all replayed vectors matched byte for byte.
+
+Both GoAI builds disagreed with the one-call llama.cpp Metal
+top token at the same four lengths. Compare each against a
+scalar forward pass. It shares the loaded geometry, frequencies
+and GGUF weight decoding. It independently evaluates projections,
+normalization, split-half rotation, causal attention, GeGLU,
+residuals and final scores in float64 without a KV cache.
+The opt-in test checks every partition of the four-token case
+and the entire longer prefixes, requiring the scalar top ID
+and softmax total variation at most 0.02.
+
+| Rows | Scalar and GoAI ID | llama.cpp one-call ID | GoAI TV vs scalar | llama.cpp one-call TV vs scalar |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 208391 | 123782 | 0.004138 | 0.154240 |
+| 10 | 108 | 107 | 0.001288 | 0.049948 |
+| 18 | 236751 | 519 | 0.003959 | 0.028583 |
+| 22 | 108 | 602 | 0.002952 | 0.021972 |
+
+Repeat llama.cpp Metal with one or two tokens per call, explicit
+absolute positions and only the final output requested. Both
+schedules agreed with the scalar top token in all four cases.
+For IDs 32, 133, 234 and 335 the scalar logit difference between
+208391 and 123782 was +0.544. GoAI Metal gave +0.556. The
+one-call llama.cpp Metal result was −0.342, and remained negative
+with flash attention disabled and FP32 cache storage. A separate
+llama.cpp CPU control selected ID 125. This isolates sensitivity
+to the execution path. It does not identify a particular faulty
+kernel or establish agreement on other checkpoints.
