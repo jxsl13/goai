@@ -59,6 +59,15 @@ var imageUnit = func() [256]float32 {
 // RGB values in [0,1]. It uses the high bytes of color.Color.RGBA, so
 // translucent pixels are alpha-premultiplied and the alpha channel is dropped.
 func ImageTensor(img image.Image) (*tensor.Tensor, error) {
+	return ImageTensorInto(nil, img)
+}
+
+// ImageTensorInto converts img as in [ImageTensor], using the beginning
+// of dst when its capacity holds three full image planes. Otherwise it
+// allocates fresh storage. The returned tensor aliases the chosen storage.
+// Keep dst disjoint from the image and consume or copy the tensor before
+// reusing the destination. Validation errors leave dst unchanged.
+func ImageTensorInto(dst []float32, img image.Image) (*tensor.Tensor, error) {
 	if img == nil {
 		return nil, fmt.Errorf("vision: ImageTensor needs an image")
 	}
@@ -67,9 +76,11 @@ func ImageTensor(img image.Image) (*tensor.Tensor, error) {
 	if w <= 0 || h <= 0 || w > math.MaxInt/12/h {
 		return nil, fmt.Errorf("vision: invalid image bounds %v", b)
 	}
-	out := tensor.New(tensor.F32, tensor.Shape{1, 3, h, w})
-	data := out.Storage().F32()
 	plane := w * h
+	if cap(dst) < 3*plane {
+		dst = make([]float32, 3*plane)
+	}
+	data := dst[: 3*plane : 3*plane]
 	// Only standard in-memory images guarantee independent pixel reads.
 	fill := func(lo, hi int) {
 		for y := lo; y < hi; y++ {
@@ -116,7 +127,7 @@ func ImageTensor(img image.Image) (*tensor.Tensor, error) {
 	default:
 		fill(0, h)
 	}
-	return out, nil
+	return tensor.WrapFloat32(tensor.Shape{1, 3, h, w}, data), nil
 }
 
 // ResizeImage resizes the spatial axes of an F32 or F64 NCHW tensor on ctx
