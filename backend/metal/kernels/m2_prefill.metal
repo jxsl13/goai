@@ -51,10 +51,12 @@ inline void pack_compact(device const float *x, device uint4 *packed, constant S
     packed[id] = values;
 }
 
-// Above 128 rows MLX4, Q4_K and Q6_K share the compact pack. Round the stride
-// to whole 64-row slices, retaining the live row count for loads and stores.
+// Match the host pack stride. Two slices need an even tile count.
+// Larger packs round to whole 64-row slices. Loads and stores use live rows.
 inline uint compact_tiles(uint rows) {
-    return rows > 128 ? ((rows + 63) / 64) * 8 : (rows + 7) / 8;
+    if (rows > 128) return ((rows + 63) / 64) * 8;
+    if (rows > 64) return ((rows + 15) / 16) * 2;
+    return (rows + 7) / 8;
 }
 
 kernel void pack_prefill_compact(device const float *x [[buffer(0)]],
@@ -475,6 +477,7 @@ constant bool q5kPrefill = is_function_constant_defined(q5kPrefillValue) && q5kP
 constant ushort q5PrefillValue [[function_constant(35)]];
 constant ushort q5Prefill = is_function_constant_defined(q5PrefillValue) ? q5PrefillValue : 0;
 // Formats other than Q4_K that the Q6_K-less template decodes.
+constant bool legacyQ5 = q5Prefill == 6 || q5Prefill == 7;
 constant bool otherPrefill = mlx4Prefill || iq4Prefill || q41Prefill || lowKPrefill != 0 || gridPrefillOn || q5kPrefill ||
                              q5Prefill != 0;
 constant float iq4xsLevels[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
@@ -739,8 +742,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     bool compact = wideSum && (tokenTiles <= 3 || tiles >= 4);
     bool paired = wideSum && !compact;
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || compact);
-    uint blocks = s.inputs / 256;
-    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 176 : q5Prefill == 7 ? 192 : q5Prefill == 2 ? 144 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefillOn ? gridBlockBytes : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
+    const ushort bands = legacyQ5 ? 2 : 8;
+    uint blocks = s.inputs / (32 * bands);
+    uint bytes = sixBit ? 210 : q5kPrefill ? 176 : q5Prefill == 6 ? 22 * bands : q5Prefill == 7 ? 24 * bands : q5Prefill == 2 ? 144 : iq4xsPrefill ? 136 : q41Prefill ? 160 : gridPrefillOn ? gridBlockBytes : lowKPrefill == 10 ? 84 : lowKPrefill == 11 ? 110 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
     // MLX4 rows hold all codes before the group parameters; see mlx4Prefill.
@@ -766,7 +770,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         sum[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
 
     // Compact slices read one vector per token tile and band. Advance
-    // through all eight bands once per 256-input block.
+    // through one block at a time, including two-band Q5 blocks.
     bool advance = compact && (tiles >= 3 || mlxTail);
     uint prefix = tokenTiles >= 3 ? tail * (s.inputs / 8) : 0;
     // Shared slices advance by the full padded stride between bands.
@@ -790,7 +794,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         }
         ushort highBits[4];
         #pragma clang loop unroll(full)
-        for (ushort bandPair = 0; bandPair < 4; bandPair++) {
+        for (ushort bandPair = 0; bandPair < bands / 2; bandPair++) {
             // Four neighboring Q6_K bands share the same high-bit words.
             if (reuseQ6High && bandPair % 2 == 0) {
                 #pragma clang loop unroll(full)
@@ -906,13 +910,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         }
                     }
                     if (tailFirst) {
-                        trailing.accumulate(tailBase, b * 8 + band,
+                        trailing.accumulate(tailBase, b * bands + band,
                                             mlxTail ? 0 : pos.y, part, tail, pair, extra);
                     }
                     simdgroup_half8x8 w;
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
-                    uint kTile = b * 32 + band * 4 + part;
+                    uint kTile = (b * bands + band) * 4 + part;
                     half4 activations;
                     if (paired) {
                         uint base = (kTile * tokenTiles + firstTile) / 2;
@@ -941,13 +945,13 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         }
                     }
                     if (tail && !tailFirst) {
-                        trailing.accumulate((device const uint4 *)x, b * 8 + band,
+                        trailing.accumulate((device const uint4 *)x, b * bands + band,
                                             pos.y, part, tail, pair, extra);
                     }
                 }
             }
         }
-        if (advance && b + 1 < blocks) packedInput += 8 * stride * 32;
+        if (advance && b + 1 < blocks) packedInput += bands * stride * 32;
     }
 
     if (tail) store_tail(out, s, extra, row, pos.y, tail);
@@ -956,7 +960,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     for (ushort t = 0; t < matrixTiles; t++) {
         uint token = 8 * (firstTile + t) + pos.y;
         float2 pair(sum[t].thread_elements()[0], sum[t].thread_elements()[1]);
-        if (!wideSum) pair = float2(half2(pair));
+        // Match the half result storage of the displaced MPS product.
+        if (!wideSum || (legacyQ5 && s.inputs % 256 != 0)) pair = float2(half2(pair));
         if (token < s.tokens) out[ulong(token) * s.outputs + row] = pair.x;
         if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = pair.y;
     }
@@ -1187,7 +1192,7 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     // tile, so every later group shifts left by that many tiles.
     // Keep both loop bounds constant for the matrix accumulator array.
     uint first = tokenSlice * prefillSliceTiles;
-    if (!otherPrefill && prefillSliceTiles >= 6 && s.tokens > 128) {
+    if ((!otherPrefill || legacyQ5) && prefillSliceTiles >= 6 && s.tokens > 128) {
         uint slices = (s.tokens + 63) / 64;
         uint shortSlices = slices * prefillSliceTiles - (s.tokens + 7) / 8;
         first -= min(tokenSlice, shortSlices);

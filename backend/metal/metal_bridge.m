@@ -2258,10 +2258,11 @@ static NSString* const kQMatMulQ8Source =
      "                         device const uchar* W [[buffer(1)]],\n"
      "                         device float* O [[buffer(2)]],\n"
      "                         constant int* P [[buffer(3)]],\n"
-     "                         uint gid [[thread_position_in_grid]]) {\n"
+     "                         uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {\n"
      "  int M=P[0], K=P[1], N=P[2];\n"
-     "  if ((int)gid >= M*N) return;\n"
-     "  int mi=gid/N, ni=gid%N;\n"
+     "  if ((int)gid.x >= M*N) return;\n"
+     "  int mi=grid.z > 1 ? gid.y : gid.x/N;\n"
+     "  int ni=grid.z > 1 ? gid.z*grid.x + gid.x : gid.x%N;\n"
      "  int nb=K/32; int rowBytes=nb*34; int woffRow=ni*rowBytes;\n"
      "  float acc=0.0f;\n"
      "  for (int b=0;b<nb;b++){\n"
@@ -8558,14 +8559,21 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if (!m2Sources[M2Prefill] || m < 1 || (m == 1 && !outOffset)) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
-    // Keep the compact pack within 512 x 16384 half values (16 MiB).
+    // Bound the compact pack to 16 MiB. Short Q5 blocks can also
+    // cover longer prompts when the activation width fits the budget.
     // The stride is rounded to a multiple of eight tiles. Q4_K and Q6_K
     // use this upper bound per slice. The shader skips unused tiles.
+    const bool legacyQ5 = qt == 6 || qt == 7;
     const bool sharedPack = m > 128;
     const uint16_t liveTiles = (m + 7) / 8;
     uint16_t packedTiles = liveTiles, tiles = liveTiles;
+    if (legacyQ5 && m > 64 && m <= 128 && k % 256 != 0) {
+        // Two groups need equal widths. Zero-pad at most one more tile.
+        packedTiles = tiles = (liveTiles + 1) & ~1;
+    }
     if (sharedPack) {
-        if (m > 512 || !wideSum || mixed || k > 16384) return NO;
+        if (!wideSum || mixed || k > 16384 || m > 1024) return NO;
+        if (m > 512 && (!legacyQ5 || k > 8192)) return NO;
         const uint16_t slices = (m + 63) / 64;
         packedTiles = slices * 8;
         if (qt == 1000) {
@@ -8576,7 +8584,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
                 return NO;
             }
             tiles = 8;
-        } else if ((qt == 12 || qt == 14) && m < 512) {
+        } else if (legacyQ5 || ((qt == 12 || qt == 14) && m < 512)) {
             tiles = (liveTiles + slices - 1) / slices;
         } else {
             return NO;
@@ -10232,7 +10240,7 @@ static bool encode_quant_batch_f32(void *rec, void *x, void *weights, size_t off
     // A single output fragment keeps enough groups in flight at 2048
     // outputs. Reuse low-bit K weights across all token tiles there.
     const bool wide = n >= 4096;
-    const bool share = wide || ((iq >= 0 || qtype == 10 || qtype == 11) && n >= 2048);
+    const bool share = wide || (q5 && m >= 128) || ((iq >= 0 || qtype == 10 || qtype == 11) && n >= 2048);
     const int rows = (m + 7) / 8;
     const int tiles = share ? MIN(rows, 4) : 1;
     const uint16_t variant = (wide ? 4 : 0) + tiles - 1;
@@ -10464,6 +10472,12 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     const bool medium = gDeviceIsM2Pro && M > 64 && M < 128;
     const bool narrowKV = medium && K >= 2048 && N >= 128;
     const bool decodeInPlace = quant_decodes_in_place(M, qtype, ordinaryCache);
+    // Each Q5 band pair covers 64 inputs. Stream weights
+    // whose row width misses the ordinary 256-input projection path.
+    if (allowHalf && gDeviceIsM2Pro && xb != ob &&
+        (qtype == 6 || qtype == 7) && M > 32 && M <= 1024 && K >= 512 && K <= 16384 &&
+        K % 64 == 0 && K % 256 != 0 && N >= 4096 && gDQGemmF16Enabled &&
+        encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, M)) return 0;
     // A full MLX4 decoder chunk can share one activation pack across all
     // eight slices. Narrow outputs decline the shared grid and use MPS.
     if (allowHalf && qtype == 1000 && M == 512 && splitLimit == 512 && K % 256 == 0 &&
@@ -10537,6 +10551,9 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         recorder_end_compute_encoder(rec, me);
         return 0;
     }
+    const bool narrowQ8 = gDeviceIsM2Pro && qtype == 8 && !allowHalf && !cooperative &&
+        M > 64 && M <= 1024 && N >= 256 && N < 512 && N % 8 == 0;
+    if (narrowQ8) profileLabel = @"qmatmul.q8_0.narrow";
     if (qtype == 8 && M > 1 && gridRows == 1) profileLabel = @"qmatmul.q8_0.rows";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
@@ -10547,6 +10564,10 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];
     if (cooperative) {
         [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    } else if (narrowQ8) {
+        // Adjacent token rows read the same eight weight rows. Preserve
+        // the scalar accumulation order for strict attention projections.
+        [enc dispatchThreads:MTLSizeMake(8, M, N/8) threadsPerThreadgroup:MTLSizeMake(8, 16, 1)];
     } else {
         int total = M * N;
         NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
