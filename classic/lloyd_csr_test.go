@@ -115,3 +115,71 @@ func BenchmarkLloydCSR(b *testing.B) {
 		})
 	}
 }
+
+func TestLloydCSRUpdateChunks(t *testing.T) {
+	// Cross both chunk limits. Exercise empty rows, all four tails,
+	// a stable cluster and nonassociative sums at the boundaries.
+	const n, d = 32779, 23
+	x := CSR{Cols: d, RowPtr: make([]int, n+1)}
+	labels := make([]int, n)
+	p := indexedLloyd{csr: &x, prior: make([]int, n), changed: make([]bool, 3)}
+	want := make([]float64, 3*d)
+	counts := []int{0, 0, 0}
+	for i := range labels {
+		c := i % 3
+		labels[i] = c
+		p.prior[i] = -1
+		for j := 0; j < i%d; j++ {
+			v := []float64{1e16, .5, -1e16, 2}[(i+j)%4]
+			x.ColInd = append(x.ColInd, j)
+			x.Values = append(x.Values, v)
+			want[c*d+j] += v
+		}
+		x.RowPtr[i+1] = len(x.Values)
+	}
+	sums := make([]float64, 3*d)
+	for round := range 2 {
+		if round == 1 {
+			labels[0] = 1
+			// Move a second, nonempty row, leaving cluster two untouched.
+			labels[3] = 1
+			clear(want)
+			for i, c := range labels {
+				for j := x.RowPtr[i]; j < x.RowPtr[i+1]; j++ {
+					want[c*d+x.ColInd[j]] += x.Values[j]
+				}
+			}
+		}
+		p.update(labels, counts, sums, d)
+		expected := make([]int, 3)
+		for _, c := range labels {
+			expected[c]++
+		}
+		if !slices.Equal(counts, expected) || !slices.Equal(sums, want) {
+			t.Fatalf("round %d: counts %v, want %v or ordered sums differed", round, counts, expected)
+		}
+	}
+}
+
+func TestLloydCSRWideUpdate(t *testing.T) {
+	// An oversized row between small rows must be counted exactly once.
+	const d = 1<<18 + 1
+	x := CSR{Cols: d, RowPtr: []int{0, 1, d + 1, d + 2}, ColInd: make([]int, d+2), Values: make([]float64, d+2)}
+	x.Values[0], x.Values[d+1] = 2, 3
+	for j := range d {
+		x.ColInd[j+1] = j
+		x.Values[j+1] = .5
+	}
+	p := indexedLloyd{csr: &x, prior: []int{-1, -1, -1}, changed: make([]bool, 2)}
+	sums := make([]float64, 2*d)
+	counts := make([]int, 2)
+	p.update([]int{0, 1, 0}, counts, sums, d)
+	if counts[0] != 2 || counts[1] != 1 || sums[0] != 5 {
+		t.Fatalf("counts %v, first sum %g", counts, sums[0])
+	}
+	for j, v := range sums[d:] {
+		if v != .5 {
+			t.Fatalf("sum %d = %g", j, v)
+		}
+	}
+}
