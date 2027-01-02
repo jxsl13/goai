@@ -74,3 +74,52 @@ func TestResamplePaddedWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestHorizontalFilterExact(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1234, 88))
+	for _, step := range []int{1, 3, 4} {
+		for _, width := range []int{7, 8, 11, 16, 19, 32, 63, 64, 65, 191, 224, 225, 467, 721, 1280, 1920, 3840, 8191} {
+			in := make([]byte, width*step)
+			for i := range in {
+				in[i] = byte(rng.Uint32())
+			}
+			for _, filter := range []resampleFilter{bicubicFilter, bilinearFilter} {
+				for _, dst := range []int{8, 17, 53, 224} {
+					if width == dst {
+						continue
+					}
+					channels := min(step, 3)
+					want := make([]byte, channels*dst)
+					for x, tap := range resampleTaps(width, dst, filter, 1) {
+						for c := range channels {
+							sum := int64(1 << 21)
+							for j, w := range tap.weights {
+								sum += int64(w) * int64(in[(tap.start+j)*step+c])
+							}
+							want[x*channels+c] = byte(max(0, min(255, sum>>22)))
+						}
+					}
+					for _, align := range []int{1, 8} {
+						run := horizontalFilter(filterRGBRow)
+						if align == 8 && (width < 2*dst || step == 1 || nativeResample.horizontal == nil) {
+							continue
+						}
+						taps := resampleTaps(width, dst, filter, align)
+						if align == 8 {
+							run = nativeResample.horizontal
+							if nativeResample.prepare != nil {
+								run = nativeResample.prepare(taps, 64)
+							}
+						}
+						buf := make([]byte, len(want)+2)
+						buf[0], buf[len(buf)-1] = 11, 13
+						run(buf[1:len(buf)-1], in, step, taps)
+						if !bytes.Equal(buf[1:len(buf)-1], want) || buf[0] != 11 || buf[len(buf)-1] != 13 {
+							t.Fatalf("step %d width %d dst %d align %d radius %g", step, width, dst, align, filter.radius)
+						}
+					}
+				}
+			}
+		}
+	}
+}
