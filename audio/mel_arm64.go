@@ -31,3 +31,11 @@ func melNormalize(row []float32, floor float32) {
 		row[i] = (max(v, floor) + 4) * .25
 	}
 }
+
+//go:noescape
+func melFill16(row *float32, blocks int, value float32)
+
+func melFill(dst []float32, value float32) {
+	// Both supported filter bank sizes are multiples of 16.
+	melFill16(&dst[0], len(dst)/16, value)
+}

@@ -1,0 +1,126 @@
+// Paired complex butterflies. LOADPAIR and STOREPAIR select the
+// interleaved or separated representation at each stage boundary.
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD rotations+16(FP), R2
+	MOVD factors+24(FP), R3
+	MOVD width+32(FP), R4
+	MOVD stride+40(FP), R13
+	ADD R13<<4, R1, R5
+	ADD R13<<4, R5, R6
+	ADD R13<<4, R6, R7
+	ADD R13<<4, R7, R8
+	ADD R4<<4, R0, R9
+	ADD R4<<4, R9, R10
+	ADD R4<<4, R10, R11
+	ADD R4<<4, R11, R12
+	// With odd row spacing the caller has already handled bin zero.
+	BIC $1, R4, R4
+	VLD1R.P 8(R3), [V26.D2]
+	VLD1R.P 8(R3), [V27.D2]
+	VLD1R.P 8(R3), [V28.D2]
+	VLD1R (R3), [V29.D2]
+#ifdef SHORTPASS
+	MOVD $5, R14
+shortgroup:
+	MOVD $8, R4
+#endif
+pair:
+	LOADPAIR.P 32(R5), [V2.D2, V3.D2]
+	VLD1.P 64(R2), [V10.D2, V11.D2, V12.D2, V13.D2]
+	LOADPAIR.P 32(R6), [V4.D2, V5.D2]
+	LOADPAIR.P 32(R7), [V6.D2, V7.D2]
+	VLD1.P 64(R2), [V14.D2, V15.D2, V16.D2, V17.D2]
+	LOADPAIR.P 32(R8), [V8.D2, V9.D2]
+	// Round each real twiddle product before applying its imaginary part.
+	VFMUL V10.D2, V2.D2, V18.D2
+	VFMUL V10.D2, V3.D2, V19.D2
+	VFMUL V12.D2, V4.D2, V20.D2
+	VFMUL V12.D2, V5.D2, V21.D2
+	VFMUL V14.D2, V6.D2, V22.D2
+	VFMUL V14.D2, V7.D2, V23.D2
+	VFMUL V16.D2, V8.D2, V24.D2
+	VFMUL V16.D2, V9.D2, V25.D2
+	VFMLS V11.D2, V3.D2, V18.D2
+	VFMLA V11.D2, V2.D2, V19.D2
+	VFMLS V13.D2, V5.D2, V20.D2
+	VFMLA V13.D2, V4.D2, V21.D2
+	VFMLS V15.D2, V7.D2, V22.D2
+	VFMLA V15.D2, V6.D2, V23.D2
+	VFMLS V17.D2, V9.D2, V24.D2
+	VFMLA V17.D2, V8.D2, V25.D2
+	LOADPAIR.P 32(R1), [V0.D2, V1.D2]
+	// sum1, sum2, diff1, diff2 in consecutive register pairs.
+	VFADD V24.D2, V18.D2, V2.D2
+	VFADD V25.D2, V19.D2, V3.D2
+	VFADD V22.D2, V20.D2, V4.D2
+	VFADD V23.D2, V21.D2, V5.D2
+	VFSUB V24.D2, V18.D2, V6.D2
+	VFSUB V25.D2, V19.D2, V7.D2
+	VFSUB V22.D2, V20.D2, V8.D2
+	VFSUB V23.D2, V21.D2, V9.D2
+	// Keep products and sums separate as in speechScale and speechRotate.
+	VFMUL V26.D2, V2.D2, V10.D2
+	VFMUL V26.D2, V3.D2, V11.D2
+	VFMUL V27.D2, V2.D2, V12.D2
+	VFMUL V27.D2, V3.D2, V13.D2
+	VFMUL V27.D2, V4.D2, V18.D2
+	VFMUL V27.D2, V5.D2, V19.D2
+	VFMUL V26.D2, V4.D2, V20.D2
+	VFMUL V26.D2, V5.D2, V21.D2
+	VFADD V0.D2, V10.D2, V10.D2
+	VFADD V1.D2, V11.D2, V11.D2
+	VFADD V0.D2, V12.D2, V12.D2
+	VFADD V1.D2, V13.D2, V13.D2
+	VFADD V2.D2, V0.D2, V0.D2
+	VFADD V3.D2, V1.D2, V1.D2
+	VFMUL V28.D2, V6.D2, V14.D2
+	VFMUL V28.D2, V7.D2, V15.D2
+	VFMUL V29.D2, V6.D2, V16.D2
+	VFMUL V29.D2, V7.D2, V17.D2
+	VFMUL V29.D2, V8.D2, V22.D2
+	VFMUL V29.D2, V9.D2, V23.D2
+	VFMUL V28.D2, V8.D2, V24.D2
+	VFMUL V28.D2, V9.D2, V25.D2
+	VFADD V4.D2, V0.D2, V0.D2
+	VFADD V5.D2, V1.D2, V1.D2
+	VFADD V18.D2, V10.D2, V10.D2
+	VFADD V19.D2, V11.D2, V11.D2
+	VFADD V20.D2, V12.D2, V12.D2
+	VFADD V21.D2, V13.D2, V13.D2
+	VFADD V22.D2, V14.D2, V14.D2
+	VFADD V23.D2, V15.D2, V15.D2
+	VFSUB V24.D2, V16.D2, V16.D2
+	VFSUB V25.D2, V17.D2, V17.D2
+	STOREPAIR.P [V0.D2, V1.D2], 32(R0)
+	// Apply the quarter turns while combining conjugate branches.
+	VFADD V15.D2, V10.D2, V2.D2
+	VFSUB V14.D2, V11.D2, V3.D2
+	VFADD V17.D2, V12.D2, V4.D2
+	VFSUB V16.D2, V13.D2, V5.D2
+	VFSUB V17.D2, V12.D2, V6.D2
+	VFADD V16.D2, V13.D2, V7.D2
+	VFSUB V15.D2, V10.D2, V8.D2
+	VFADD V14.D2, V11.D2, V9.D2
+	STOREPAIR.P [V2.D2, V3.D2], 32(R9)
+	STOREPAIR.P [V4.D2, V5.D2], 32(R10)
+	STOREPAIR.P [V6.D2, V7.D2], 32(R11)
+	STOREPAIR.P [V8.D2, V9.D2], 32(R12)
+	SUBS $2, R4
+	BNE pair
+
+#ifdef SHORTPASS
+	SUBS $1, R14
+	BEQ finished
+	// All input streams advanced eight complex positions. Continue
+	// with the next 40-point group and rewind its four rotations.
+	MOVD R12, R0
+	ADD $128, R0, R9
+	ADD $128, R9, R10
+	ADD $128, R10, R11
+	ADD $128, R11, R12
+	SUB $512, R2
+	B shortgroup
+finished:
+#endif
+	RET

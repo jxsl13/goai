@@ -75,3 +75,18 @@ tail:
 done:
 	MOVD R2, ret+16(FP)
 	RET
+
+// Store a constant spectrum without rereading the destination.
+TEXT ·melFill16(SB), NOSPLIT, $0-20
+	MOVD row+0(FP), R0
+	MOVD blocks+8(FP), R1
+	FMOVS value+16(FP), F0
+	VDUP V0.S[0], V0.S4
+	VMOV V0.B16, V1.B16
+	VMOV V0.B16, V2.B16
+	VMOV V0.B16, V3.B16
+fill:
+	VST1.P [V0.S4, V1.S4, V2.S4, V3.S4], 64(R0)
+	SUBS $1, R1
+	BNE fill
+	RET

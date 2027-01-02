@@ -2,8 +2,13 @@
 
 package realfft
 
-func radixFive(dst, src []complex128, width int) {
-	scalarFive(dst, src, width)
+const speechPacked = false
+
+func speechFives(scratch, intermediate *[200]complex128) {
+	for i := range 5 {
+		scalarFive(intermediate[i*40:][:40], scratch[i*8:], 8)
+	}
+	scalarFive(scratch[:], intermediate[:], 40)
 }
 
 func powerBins(dst *[201]float64, scratch *[200]complex128) {

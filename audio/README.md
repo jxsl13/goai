@@ -51,6 +51,25 @@ uses the same capacity rule. Keep input and destination separate.
 At 16 kHz, `ResampleInto` copies into the destination while `Resample`
 returns the original slice.
 
+## Reusing log-mel output
+
+For repeated clips, allocate one float32 buffer sized for the largest
+clip and pass it to `WhisperLogMelInto`. A 30-second 16 kHz clip has
+3000 complete frames. The returned tensor shares the destination when
+capacity is sufficient, so finish using it before the next extraction.
+Keep the samples separate from the destination.
+
+```go
+dst := make([]float32, 128*3000)
+for _, samples := range clips {
+    features, err := audio.WhisperLogMelInto(dst, samples, 128)
+    if err != nil {
+        return err
+    }
+    consume(features)
+}
+```
+
 ## Resampling and feature benchmarks
 
 On M2 Pro, the one-worker median for a ten-second 48 kHz clip

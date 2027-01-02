@@ -92,7 +92,36 @@ func TestExportMelWorkload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			write(fmt.Sprintf("%s%d.out", name, bins), y.Storage().F32())
+			values := y.Storage().F32()
+			dst := make([]float32, len(values))
+			for i := range dst {
+				dst[i] = float32(math.NaN())
+			}
+			if _, err := WhisperLogMelInto(dst, x, bins); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range values {
+				if math.Float32bits(v) != math.Float32bits(dst[i]) {
+					t.Fatalf("%s%d element %d differs with output reuse", name, bins, i)
+				}
+			}
+			write(fmt.Sprintf("%s%d.out", name, bins), values)
+		}
+	}
+}
+
+func BenchmarkMelInto(b *testing.B) {
+	for _, name := range melCases {
+		x := melWorkload(name)
+		for _, bins := range []int{80, 128} {
+			b.Run(fmt.Sprintf("%s%d", name, bins), func(b *testing.B) {
+				dst := make([]float32, bins*(len(x)/hop))
+				for b.Loop() {
+					if _, err := WhisperLogMelInto(dst, x, bins); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }

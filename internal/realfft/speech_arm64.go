@@ -2,6 +2,9 @@
 
 package realfft
 
+// The first two stages store each pair as (r0,r1), (i0,i1).
+const speechPacked = true
+
 // Pack real and imaginary parts separately for pairs of adjacent frequencies.
 // The short pass reads every fifth rotation of the long pass.
 type fivePair [4][2][2]float64
@@ -23,17 +26,19 @@ var fiveFactors = [4]float64{speechC1, speechC2, speechS1, speechS2}
 //go:noescape
 func fivePairs(dst, src *complex128, rotations *fivePair, factors *[4]float64, width, stride int)
 
-func radixFive(dst, src []complex128, width int) {
-	table := longFive
-	if width == 8 {
-		table = shortFive
-	}
-	fivePairs(&dst[0], &src[0], &table[0], &fiveFactors, width, 40)
+//go:noescape
+func speechShort(dst, src *complex128, rotations *fivePair, factors *[4]float64, width, stride int)
+
+//go:noescape
+func speechLong(dst, src *complex128, rotations *fivePair, factors *[4]float64, width, stride int)
+
+func speechFives(scratch, intermediate *[200]complex128) {
+	speechShort(&intermediate[0], &scratch[0], &shortFive[0], &fiveFactors, 8, 40)
+	speechLong(&scratch[0], &intermediate[0], &longFive[0], &fiveFactors, 40, 40)
 }
 
 // Both rotations for each pair of bins, in increasing and decreasing
-// frequency order. Negate the upper imaginary part and lower real part
-// of the dr coefficients in the kernel.
+// frequency order. The kernel uses both signs of dr.
 var powerRotations = func() [50][4][2]float64 {
 	var table [50][4][2]float64
 	for i := range 100 {
