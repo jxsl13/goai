@@ -1202,7 +1202,10 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     // tile, so every later group shifts left by that many tiles.
     // Keep both loop bounds constant for the matrix accumulator array.
     uint first = tokenSlice * prefillSliceTiles;
-    if ((!otherPrefill || legacyQ5) && prefillSliceTiles >= 6 && s.tokens > 128) {
+    // Two K-quant slices may need only nine live tiles (four plus
+    // five). Their packed stride still includes the tenth tile.
+    if ((!otherPrefill && prefillSliceTiles >= 5 && s.tokens > 64) ||
+        (legacyQ5 && prefillSliceTiles >= 6 && s.tokens > 128)) {
         uint slices = (s.tokens + 63) / 64;
         uint shortSlices = slices * prefillSliceTiles - (s.tokens + 7) / 8;
         first -= min(tokenSlice, shortSlices);

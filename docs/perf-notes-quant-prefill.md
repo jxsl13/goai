@@ -1015,3 +1015,97 @@ with flash attention disabled and FP32 cache storage. A separate
 llama.cpp CPU control selected ID 125. This isolates sensitivity
 to the execution path. It does not identify a particular faulty
 kernel or establish agreement on other checkpoints.
+
+## Two-slice projections
+
+On M2 Pro, the 65th token introduced a second activation pack
+for some mapped Q4_K and Q6_K products. The next group of
+eight tokens could switch back to one pack while still decoding
+weights in separate 16-row groups. Measure both the number of
+packs and the number of groups that read each weight.
+
+### Use the output width to select the grid
+
+For 65–128 rows with at least 2048 inputs and 2048–4095 outputs,
+share a compact pack between two groups per output tile. With
+512–2047 outputs use this grid only for odd counts of eight-row
+tiles. Two independent 16-row groups can supply more parallel
+work on narrow outputs when the tile count divides evenly.
+Keep the existing grid for wider products.
+
+At 65 rows there are nine live tiles. The packer rounds the
+stride to ten. The first group processes four tiles, and the
+second starts at tile four and processes five. The stride
+between input bands stays ten for both groups. Verify every
+result bit against independent eight-row projections, check
+the output guard and require exactly one pack. Include outputs
+that end inside a group.
+
+### Measure projections separately
+
+Compare Go 1.27.5 cgo SIMD with parent `e146361fb` on M2 Pro.
+Copy the benchmark helper to the parent. Disable the expanded
+weight cache and rotate distinct resident matrices in each
+command buffer. Warm each shape before measuring. Run parent,
+revised, revised, parent with 14 iterations per process.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/metal -run '^TestMappedPrefillSharedPack$'
+GOEXPERIMENT=simd go test ./backend/metal -run '^$' \
+  -bench '^BenchmarkMappedProjectionSlices$' -benchtime=14x
+```
+
+| Format | Inputs × outputs | 65 rows | 80 rows | 96 rows | 128 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_K | 2048 × 512 | 1.177× | 0.995× | 0.997× | 0.998× |
+| Q4_K | 6144 × 2048 | 1.109× | 1.177× | 1.194× | 1.132× |
+| Q6_K | 2048 × 512 | 1.267× | 0.997× | 0.989× | 0.997× |
+| Q6_K | 6144 × 2048 | 1.198× | 1.191× | 1.227× | 1.297× |
+| Q6_K | 8192 × 3072 | 1.177× | 1.283× | 1.348× | 1.356× |
+
+Always using the compact layout at 512 outputs cost Q4_K
+about 8% in latency at 128 rows in the first screen. The
+selected policy retains the old path there. A noisy control
+at 6144 outputs warranted four 30-iteration runs per version.
+Across both formats and eight lengths the revised times
+stayed within 1.6% of the parent in that repeat.
+
+### Six-model cold prefill
+
+Follow the [matched Metal protocol](perf-notes-omlx.md#matched-metal-prompts)
+with 1280 context positions and
+[llama.cpp b13917](https://github.com/ggml-org/llama.cpp/releases/tag/b13917).
+Use the same Q4_K_M GGUF files and final-logit copy boundary.
+Measure 64, 65, 72, 80, 81, 88, 96, 97, 104, 112, 113, 120
+and 128 tokens. Run each engine in a fresh process in parent,
+revised, llama.cpp order and then reverse it. After one warm-up
+per length and process, average six calls per GoAI build and
+four for llama.cpp. Set `GOAI_BENCH_PREFILL_GGUF` to each file.
+
+```sh
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkMetalMatchedPrefillSlices$' -benchtime=3x
+```
+
+The ratios are medians over the 12 lengths above the 64-token
+control. Times are milliseconds at 96 tokens.
+
+| Checkpoint | vs parent | vs llama.cpp | Parent | Revised | llama.cpp |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LFM2.5 1.2B Instruct | 1.074× | 1.268× | 45.83 | 42.71 | 49.73 |
+| Qwen3.5 2B | 1.059× | 1.329× | 67.01 | 62.88 | 79.63 |
+| Phi-4 Mini Instruct | 1.058× | 1.183× | 155.43 | 144.20 | 152.44 |
+| Qwen3 4B Instruct 2507 | 1.053× | 1.173× | 172.94 | 161.95 | 171.13 |
+| Granite 4.2 3B | 1.064× | 1.229× | 144.93 | 133.80 | 152.10 |
+| LFM3 1.7B | 1.077× | 1.216× | 70.07 | 65.26 | 77.14 |
+
+All 72 affected cases improved over the parent and finished
+ahead of llama.cpp. At 64 tokens the largest latency increase
+was under 0.7%. All 234 prompt and two-step continuation rows
+matched the parent byte for byte. Of 78 prompt rows including
+controls, 72 shared the llama.cpp top ID. The six differences
+were LFM2.5 at 97 and 113 tokens, Granite at 104, 112 and 113,
+and LFM3 at 65. All six agreed with GoAI when llama.cpp ran
+one token per call. This establishes chunk sensitivity on
+these inputs. It does not establish which reduction is more
+accurate.

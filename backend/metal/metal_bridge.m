@@ -8567,8 +8567,13 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const bool sharedPack = m > 128;
     const uint16_t liveTiles = (m + 7) / 8;
     uint16_t packedTiles = liveTiles, tiles = liveTiles;
-    if (legacyQ5 && m > 64 && m <= 128 && k % 256 != 0) {
-        // Two groups need equal widths. Zero-pad at most one more tile.
+    // Below 2048 outputs keep the extra parallelism of 16-row groups
+    // unless an odd tile count would require a second activation pack.
+    const bool compactK = wideSum && !mixed && (qt == 12 || qt == 14) &&
+        m > 64 && m <= 128 && k >= 2048 && n >= 512 && n < 4096 &&
+        (n >= 2048 || liveTiles % 2);
+    if (compactK || (legacyQ5 && m > 64 && m <= 128 && k % 256 != 0)) {
+        // Keep the stride even. The K-quant shader skips the padding tile.
         packedTiles = tiles = (liveTiles + 1) & ~1;
     }
     if (sharedPack) {
@@ -8611,7 +8616,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     const uint16_t tail = mapped && gDeviceIsM2Pro && !matrixRemainder ? short_tail_rows(m, k, n, qt) : 0;
     // With fewer output groups, 16-row slices provide more parallelism
     // when the token tiles divide evenly. A dot tail needs one compact slice.
-    const bool compact = mapped && (sharedPack || tiles <= 3 || !pair || n >= 4096 || tail);
+    const bool compact = mapped && (sharedPack || compactK || tiles <= 3 || !pair || n >= 4096 || tail);
     const unsigned tilesPerLoad = compact ? 4 : pair ? 2 : 1;
     // Longer transformer prompts will also need attention. Start building
     // its library while the first projection compiles.
@@ -10507,8 +10512,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
                     ob, (NSUInteger)prefix * N * sizeof(float), M - prefix, K, N, qtype, NULL, M)) return 0;
         }
         // Round all but the last chunk to whole eight-row tiles.
-        // An odd number of tiles above 64 rows cannot share a single
-        // pack. Two aligned slices avoid extra pack and projection passes.
+        // For grids that declined a shared pack, keep intermediate
+        // slices aligned to avoid extra projection passes.
         int limit = wideSum && (N >= 4096 || medium) ? 64 : 32;
         int chunks = (M + limit - 1) / limit;
         bool encoded = true;
