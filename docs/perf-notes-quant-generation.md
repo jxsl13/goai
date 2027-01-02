@@ -159,3 +159,58 @@ export GOAI_BENCH_MAMBA_GGUF=/path/to/mamba-370m-hf.Q8_0.gguf
 GOEXPERIMENT=simd go test ./nlp -run '^TestQuantMamba(PrefillState|PromptTiles)$' -bench '^BenchmarkQuantMambaGenerate$' -benchtime=3x
 GOEXPERIMENT=simd go test ./format/gguf -run '^TestQMatMulDecodeRows' -bench 'BenchmarkQMatMulDecodeRows/8/' -benchtime=250ms
 ```
+
+## Reusing Mamba layer storage
+
+A 64-token Mamba 370M Q8_0 request allocated 374.39 MB on
+`fa4ab679e`. In the allocation profile, the layer mixer accounted
+for 1,800 of the 2,109 MiB attributed to Generate. Profile
+allocations separately from CPU time. Buffer reuse alone
+barely moved the 64-token latency.
+
+Bind the built-in CPU kernels to a private F32 allocator for each
+multi-row tile. Let the GGUF projection follow the input device's
+allocator. Keep the residual outside the workspace and consume
+the last layer temporary before resetting the allocator. The
+convolution window, hidden state and output logits retain their
+own storage. The allocator also serves GPT training, which
+retains its previous block size and lifetime.
+
+For the scan, widen contiguous F32 decay weights directly at state
+creation. Use the existing exact SIMD exponential for independent
+state elements and keep the original scalar summation order.
+Channels remain statically partitioned. A dynamic queue measured
+263.36 versus 265.26 ms at 64 inputs in a separate screen, too
+close to justify the extra scheduling code.
+
+Follow the [Mamba timing protocol](#separate-dispatch-from-weight-reuse)
+on the same M2 Pro, Go 1.27.5, SIMD and 12 logical CPUs. Compare
+the parent, a prototype with only buffer reuse, and the final
+revision. Run in that order and in reverse twice. Median
+milliseconds to one greedy token across four processes follow.
+
+| Inputs | Parent | Reuse only | Revision | Overall speedup |
+| --- | --- | --- | --- | --- |
+| 1 | 38.27 | 38.39 | 22.96 | 1.67× |
+| 8 | 72.30 | 70.57 | 50.40 | 1.43× |
+| 32 | 207.37 | 201.19 | 133.08 | 1.56× |
+| 64 | 398.39 | 399.44 | 264.17 | 1.51× |
+
+The one-input path bypasses the workspace. The 64-token benchmark
+allocated 38.13 MB per request after the change, down 89.8%.
+These are cumulative bytes allocated, not peak memory. The
+[earlier llama.cpp control](#trained-checkpoints) still leads at
+64 inputs.
+
+All 12 sampled score vectors and timed greedy tokens agreed
+across the three versions. The trained state test passed with
+SIMD and with cgo disabled. Qwen3.5 2B CPU checkpoint parity
+also passed. To reproduce the allocation breakdown, set
+`GOAI_BENCH_MAMBA_GGUF` to the 370M file and run the following
+from a clean checkout.
+
+```sh
+GOEXPERIMENT=simd go test ./nlp -run '^$' -bench '^BenchmarkQuantMambaGenerate/64$' -benchtime=6x -memprofile=mem.prof
+go tool pprof -alloc_space -top -cum mem.prof
+GOEXPERIMENT=simd go test ./nlp -run '^Test(QuantMambaScanScalarOrder|QuantMambaPrefillState|F32WorkspaceLayers)$'
+```
