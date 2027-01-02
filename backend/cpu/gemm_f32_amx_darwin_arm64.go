@@ -22,6 +22,12 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if n == rowTile && m >= 64 && m <= 128 && m%columnTile == 0 && k >= 128 && k <= 512 && bf16amx.Available() {
 		return narrowAdapterAMX(a, b, out, m, k, n)
 	}
+	if (n == 8 || n == 16) && m%rowTile == 0 && bf16amx.Available() {
+		projection := m >= 16 && m <= 128 && k >= 128 && k <= 1024
+		if projection || narrowGradientAMX(a, b, m, k, n) {
+			return directNarrowAMX(a, b, out, m, k, n)
+		}
+	}
 	if !bf16amx.Available() || n < columnTile || n%columnTile != 0 || k < 2 {
 		return false
 	}
@@ -229,5 +235,36 @@ func narrowAdapterAMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 		return false
 	}
 	strided.TransposeF32(out.Storage().F32(), *buf, n, m, 0, m)
+	return true
+}
+
+// Keep one right panel for the entire rank-8 or rank-16 product.
+// Each tile is dense, so the existing 32-column converter can drain
+// consecutive rows together without reading beyond the active tile.
+func directNarrowAMX(a, b, out *tensor.Tensor, m, k, n int) bool {
+	lda, ta, oka := hostmatmul.BLASLayout(a)
+	ldb, tb, okb := hostmatmul.BLASLayout(b)
+	if !oka || !okb {
+		return false
+	}
+	work := getF64GemmPack(16*k + n*k + 16*n + 32)
+	defer putF64GemmPack(work)
+	buf := alignF64GemmPanel(*work, 16*k+n*k+16*n)
+	left, right, tile := buf[:16*k], buf[16*k:][:n*k], buf[(16+n)*k:]
+	packWidenedAMXPanel(right, b.Storage().F32()[b.Offset():], 0, n, k, ldb, !tb)
+	x := a.Storage().F32()[a.Offset():]
+	dst := out.Storage().F32()[:m*n]
+	for row := 0; row < m; row += 16 {
+		packWidenedAMXPanel(left, x, row, 16, k, lda, ta)
+		bf16amx.NarrowF64(&left[0], &right[0], &tile[0], k, n)
+		narrowAMXTileF32(&dst[row*n], &tile[0], 32, n/2)
+	}
+	if !simd.AllFiniteF32(dst) {
+		for _, v := range dst {
+			if math.IsNaN(float64(v)) {
+				return false
+			}
+		}
+	}
 	return true
 }

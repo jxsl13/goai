@@ -285,3 +285,12 @@ func BenchmarkNarrowAdapterAMX(b *testing.B) {
 		}
 	}
 }
+
+func TestDirectNarrowAMX(t *testing.T) {
+	if !bf16amx.Available() {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	for _, size := range [][3]int{{16, 1024, 8}, {64, 512, 16}, {128, 256, 8}, {32, 259, 16}, {1024, 16, 8}, {512, 64, 16}} {
+		testWidenedMatMulBits(t, directNarrowAMX, size[0], size[1], size[2])
+	}
+}
