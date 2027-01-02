@@ -214,3 +214,78 @@ GOEXPERIMENT=simd go test ./nlp -run '^$' -bench '^BenchmarkQuantMambaGenerate/6
 go tool pprof -alloc_space -top -cum mem.prof
 GOEXPERIMENT=simd go test ./nlp -run '^Test(QuantMambaScanScalarOrder|QuantMambaPrefillState|F32WorkspaceLayers)$'
 ```
+
+## Batched projections with per-query attention
+
+After [removing unused head projections](#trained-checkpoints),
+Pythia still dispatched every layer's projections once per input.
+Reuse the ARM64 CPU projection tiles for GPT-NeoX, StarCoder2 and
+Falcon. These decoders have different attention head counts, rotary
+dimensions, bias rules and residual order. Share embedding lookup,
+the decode-order projection fallback, GELU projections and the
+attention prefix calculation. Keep each decoder's own ordering.
+
+Append all keys and values in a tile. If the cache now contains
+S keys and the tile has R queries, query i can see the first
+S − R + i + 1 keys, counting i from zero. Give each worker a
+disjoint set of queries and read-only views of these prefixes.
+On the final layer only the last query is needed for sampling.
+The earlier keys and values must still reach the next decode step.
+
+A single causal matrix attention call changed full score bits
+after a 17-token Pythia prompt. Retaining individual attention
+calls preserved the existing arithmetic. In a separate comparison
+at 64 inputs the median times were 72.29 ms on the parent,
+16.27 ms with tiled projections and sequential queries, and
+13.99 ms with concurrent queries.
+
+### Pythia 70M Q8_0 results
+
+Use the [trained checkpoint protocol](#trained-checkpoints) on
+M2 Pro, Go 1.27.5, SIMD and 12 logical CPUs. Compare `7b3161c44`,
+the eight-thread llama.cpp CPU build with BLAS unloaded and the
+revision. Run in that order, then reverse, and repeat twice.
+Use the same prompt IDs, warm with three inputs and measure
+one greedy output after each length below. Median milliseconds
+across four monitored processes per version follow.
+
+| Inputs | Parent | Revision | Speedup | llama.cpp |
+| --- | --- | --- | --- | --- |
+| 1 | 1.739 | 1.687 | 1.03× | 0.789 |
+| 2 | 2.913 | 2.256 | 1.29× | 0.797 |
+| 4 | 5.072 | 2.535 | 2.00× | 0.865 |
+| 8 | 9.369 | 3.364 | 2.78× | 0.980 |
+| 16 | 19.833 | 4.750 | 4.18× | 1.298 |
+| 31 | 37.350 | 7.454 | 5.01× | 1.961 |
+| 32 | 40.146 | 7.274 | 5.52× | 1.880 |
+| 33 | 39.468 | 8.625 | 4.58× | 1.883 |
+| 64 | 75.171 | 14.160 | 5.31× | 4.441 |
+| 128 | 145.672 | 27.030 | 5.39× | 7.396 |
+| 256 | 302.239 | 57.639 | 5.24× | 12.865 |
+| 512 | 644.605 | 133.033 | 4.85× | 33.207 |
+
+The one-input control bypasses batching. Both GoAI revisions
+agreed on all timed tokens. llama.cpp led every timing and
+selected a different token at 4, 32 and 33 inputs. Compare
+four greedy score vectors after 1, 5, 17, 31, 32, 33, 65,
+129 and 257 inputs. All 36 matched the parent byte for byte.
+
+In the five-input fixture benchmark, Falcon improved 1.29×,
+GPT-NeoX 1.62× and StarCoder2 1.48×. Mamba, which already
+used batched projections, measured 1.00×. Run parent, revision,
+revision and parent with three 500-iteration samples per process.
+
+### Regression checks
+
+The synthetic fixtures compare the complete scores of three
+sampling decisions with serial decoding at six lengths for
+each of Q8_0 and Q4_0. The latter exercises the projection
+fallback. The trained test also compares every key and value
+after uneven tiles and a continuation step. Both pure Go and
+SIMD runs passed on ARM64.
+
+```sh
+export GOAI_BENCH_PYTHIA_GGUF=/path/to/pythia-70m.Q8_0.gguf
+GOEXPERIMENT=simd go test ./nlp -run 'TestQuantGPTNeoXPrefillState|TestQuantAttentionPromptTiles|TestDecodeAttentionRowPrefixes' -count=1
+GOEXPERIMENT=simd go test ./nlp -run '^$' -bench 'BenchmarkQuantGenerateStepPrefill/.*(StarCoder2|GPTNeoX|Falcon|Mamba)$' -benchtime=500x -count=3
+```

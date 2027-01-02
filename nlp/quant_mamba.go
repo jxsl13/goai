@@ -3,7 +3,6 @@ package nlp
 import (
 	"fmt"
 	"math"
-	"runtime"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
@@ -367,11 +366,11 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 	if len(ls.ConvBuf) != (K-1)*D || len(ls.H) != D*N {
 		return nil, fmt.Errorf("nlp: Mamba decode state sized for a different model (conv %d, h %d)", len(ls.ConvBuf), len(ls.H))
 	}
-	xin, err := mambaProject(ctx, b.InX, u)
+	xin, err := projectDecodeRows(ctx, b.InX, u)
 	if err != nil {
 		return nil, err
 	}
-	z, err := mambaProject(ctx, b.InZ, u)
+	z, err := projectDecodeRows(ctx, b.InZ, u)
 	if err != nil {
 		return nil, err
 	}
@@ -381,11 +380,11 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 	}
 
 	// Input-dependent Δ, B, C — the same projection ops as forward.
-	dtLow, err := mambaProject(ctx, b.DtLow, xc)
+	dtLow, err := projectDecodeRows(ctx, b.DtLow, xc)
 	if err != nil {
 		return nil, err
 	}
-	projected, err := mambaProject(ctx, b.DtProj, dtLow)
+	projected, err := projectDecodeRows(ctx, b.DtProj, dtLow)
 	if err != nil {
 		return nil, err
 	}
@@ -397,11 +396,11 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 	if err != nil {
 		return nil, err
 	}
-	bRow, err := mambaProject(ctx, b.BProj, xc)
+	bRow, err := projectDecodeRows(ctx, b.BProj, xc)
 	if err != nil {
 		return nil, err
 	}
-	cRow, err := mambaProject(ctx, b.CProj, xc)
+	cRow, err := projectDecodeRows(ctx, b.CProj, xc)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +415,7 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 	if y, err = exec1(ctx, backend.OpMul, nil, y, gate); err != nil {
 		return nil, err
 	}
-	return mambaProject(ctx, b.OutProj, y)
+	return projectDecodeRows(ctx, b.OutProj, y)
 }
 
 // DecodeStep advances the quantized model one token in recurrent mode and
@@ -434,23 +433,10 @@ func (m *QuantMamba) decodeRows(ctx *backend.Context, st *MambaDecodeState, toke
 	if len(st.Layers) != len(m.Layers) {
 		return nil, fmt.Errorf("nlp: Mamba decode state has %d layers, model has %d", len(st.Layers), len(m.Layers))
 	}
-	for _, token := range tokens {
-		if token < 0 || token >= m.Config.Vocab {
-			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
-		}
+	x, err := embedDecodeRows(m.Embed, tokens, m.Config.DModel, m.Config.Vocab)
+	if err != nil {
+		return nil, err
 	}
-	dim := m.Config.DModel
-	var x *tensor.Tensor
-	if len(tokens) == 1 {
-		x = embedRow(m.Embed, tokens[0], dim)
-	} else {
-		x = tensor.New(tensor.F32, tensor.Shape{len(tokens), dim})
-		data := m.Embed.Contiguous().Storage().F32()
-		for i, token := range tokens {
-			copy(x.Storage().F32()[i*dim:], data[token*dim:][:dim])
-		}
-	}
-	var err error
 	layerCtx := ctx
 	var work *f32Workspace
 	if len(tokens) > 1 {
@@ -499,11 +485,7 @@ func (m *QuantMamba) decodeRows(ctx *backend.Context, st *MambaDecodeState, toke
 // (Greedy() for deterministic argmax). Unlike the attention twins there is no
 // context-length ceiling — the state is constant-size at any sequence length.
 func (m *QuantMamba) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	width := 1
-	if runtime.GOARCH == "arm64" && m.Embed.Dtype() == tensor.F32 {
-		width = 32 // QMatMulDecodeRows tile limit
-	}
-	return generateQuantBatches(prompt, maxNew, m.Config.Vocab, s, opts, m.NewDecodeState, width, m.decodeRows)
+	return generateQuantBatches(prompt, maxNew, m.Config.Vocab, s, opts, m.NewDecodeState, quantPromptWidth(m.Embed), m.decodeRows)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized
@@ -531,27 +513,6 @@ func (m *QuantMamba) Close() error {
 		note(m.Head.Close())
 	}
 	return first
-}
-
-// Batch only projections with the same reduction order as single-token
-// decoding. In particular, ordinary multi-row Q8_0 uses different sums.
-func mambaProject(ctx *backend.Context, w *nn.QuantLinear, x *tensor.Tensor) (*tensor.Tensor, error) {
-	rows := x.Shape()[0]
-	if rows == 1 {
-		return w.Forward(ctx, x)
-	}
-	if y, ok := gguf.QMatMulDecodeRows(x, w.Weight, w.QT, w.Out, w.In); ok {
-		return y, nil
-	}
-	out := tensor.New(tensor.F32, tensor.Shape{rows, w.Out})
-	for i := range rows {
-		row, err := w.Forward(ctx, rowCopy(x, i))
-		if err != nil {
-			return nil, err
-		}
-		copy(out.Storage().F32()[i*w.Out:], row.Storage().F32()[row.Offset():][:w.Out])
-	}
-	return out, nil
 }
 
 // Prefix each tile with the previous K-1 pre-convolution rows. The

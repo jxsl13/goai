@@ -2426,6 +2426,13 @@ Compare complete output and response time in both cases.
      control that bypasses reuse. Compare all recurrent state
      bits with a scalar reference after vectorizing the scan.
      [Mamba layer storage](perf-notes-quant-generation.md#reusing-mamba-layer-storage).
+240. Separate the projection batch size from the attention query
+     count. If matrix attention changes score bits, try batching
+     the surrounding projections and processing queries independently.
+     Derive each visible key range from the cached prefix and
+     tile length. Verify cached values as well as logits across
+     full tiles, uneven tails and the first generated token.
+     [Per-query attention](perf-notes-quant-generation.md#batched-projections-with-per-query-attention).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
