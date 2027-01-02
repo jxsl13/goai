@@ -499,6 +499,10 @@ func init() {
 	reg(backend.OpAdd, binaryKernel(addOp{}))
 	reg(backend.OpSub, binaryKernel(subOp{}))
 	reg(backend.OpMul, binaryKernel(mulOp{}))
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpMul, dt, binaryKernel(mulOp{}))
+		std.add(backend.OpAdd, dt, binaryKernel(addOp{}))
+	}
 	reg(backend.OpDiv, binaryKernel(divOp{}))
 	reg(backend.OpMaximum, binaryKernel(maximumOp{}))
 	reg(backend.OpMinimum, binaryKernel(minimumOp{}))

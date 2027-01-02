@@ -15,6 +15,103 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half-precision training on Apple M2 Pro, 2027-01-02
+
+CPU and reference backends now support FP16 and BF16 multiplication
+and addition. This enables dropout, stochastic depth and accumulation
+of the gradients from two residual branches. Revision `66046e7c7`
+returned a missing-kernel error for these half operations. The timing
+baseline below is the newly registered scalar reference.
+
+The CPU implementation processes bounded tiles with a portable Go
+fallback. On Darwin ARM64 the vector path widens, computes and narrows
+in registers when supported. Non-default floating-point control settings
+and NaN outputs use the fallback. The fallback widens both operands to
+FP64 before arithmetic to match signaling NaN handling. Tests compare
+raw storage against the reference across all 65,536 encodings of one
+operand paired with a permutation of the other, plus random finite
+inputs, offsets, transposes, broadcasting and partial tiles.
+
+GoAI won all eight dropout forward comparisons against PyTorch 2.12.1
+CPU by up to 4.11×. It won seven of eight forward-plus-backward cases
+by up to 2.32×. PyTorch won six of eight residual cases and 13 of 24
+standalone arithmetic comparisons. On eight workers, BF16 dropout
+forward and backward over 524,288 activations took 0.762 ms in GoAI
+and 1.767 ms in PyTorch.
+
+Median milliseconds per call over eight alternating rounds of four
+calls. Bias adds a vector along the final axis. Dropout uses 10% drop.
+Backward includes dropout forward with a unit cotangent. Residual
+includes forward and backward for x + DropPath(x) at 10% drop with
+the same x in both branches. PyTorch broadcasts one mask value per
+row. GoAI fills a dense mask by row. Random sequences differ across
+libraries. The tile pilot uses FP32 scratch arithmetic and the original
+scalar DropPath mask fill. Its NaN behavior differed from the oracle
+and was corrected in the final implementation.
+
+| Workers | Operation | Type | Shape | Reference | Tile | CPU | PyTorch |
+|---:|---|---|---|---:|---:|---:|---:|
+| 1 | Mul | F16 | 4096 × 16 | 1.4949 | 0.0563 | 0.0225 | 0.0056 |
+| 1 | Add | F16 | 4096 × 16 | 1.4890 | 0.0264 | 0.0106 | 0.0057 |
+| 1 | Bias | F16 | 4096 × 16 | 1.9244 | 0.0399 | 0.0131 | 0.0067 |
+| 1 | Dropout | F16 | 4096 × 16 | 1.8936 | 0.1844 | 0.1535 | 0.2042 |
+| 1 | Backward | F16 | 4096 × 16 | 5.2107 | 0.3133 | 0.2176 | 0.2283 |
+| 1 | Residual | F16 | 4096 × 16 | 8.5507 | 0.7675 | 0.2113 | 0.0654 |
+| 1 | Mul | F16 | 1024 × 512 | 12.3590 | 0.3584 | 0.1283 | 0.0340 |
+| 1 | Add | F16 | 1024 × 512 | 12.1537 | 0.2252 | 0.1229 | 0.0340 |
+| 1 | Bias | F16 | 1024 × 512 | 15.3391 | 0.4325 | 0.1141 | 0.0256 |
+| 1 | Dropout | F16 | 1024 × 512 | 14.4135 | 1.5512 | 1.2981 | 1.5938 |
+| 1 | Backward | F16 | 1024 × 512 | 39.4148 | 2.4433 | 1.7616 | 1.6714 |
+| 1 | Residual | F16 | 1024 × 512 | 63.7727 | 5.3955 | 1.0682 | 0.1593 |
+| 1 | Mul | BF16 | 4096 × 16 | 1.4464 | 0.0356 | 0.0094 | 0.0130 |
+| 1 | Add | BF16 | 4096 × 16 | 1.4467 | 0.0209 | 0.0099 | 0.0256 |
+| 1 | Bias | BF16 | 4096 × 16 | 1.8281 | 0.0277 | 0.0116 | 0.0266 |
+| 1 | Dropout | BF16 | 4096 × 16 | 1.5501 | 0.1736 | 0.1462 | 0.2180 |
+| 1 | Backward | BF16 | 4096 × 16 | 4.5952 | 0.2720 | 0.1995 | 0.2461 |
+| 1 | Residual | BF16 | 4096 × 16 | 8.0270 | 0.6373 | 0.1829 | 0.1138 |
+| 1 | Mul | BF16 | 1024 × 512 | 12.1272 | 0.3385 | 0.1408 | 0.0931 |
+| 1 | Add | BF16 | 1024 × 512 | 12.0084 | 0.1886 | 0.1110 | 0.1937 |
+| 1 | Bias | BF16 | 1024 × 512 | 15.0248 | 0.4025 | 0.1163 | 0.1936 |
+| 1 | Dropout | BF16 | 1024 × 512 | 13.3880 | 1.5315 | 1.2650 | 1.7025 |
+| 1 | Backward | BF16 | 1024 × 512 | 37.6683 | 2.3694 | 1.7376 | 1.8363 |
+| 1 | Residual | BF16 | 1024 × 512 | 63.0726 | 4.7828 | 1.0622 | 0.6006 |
+| 8 | Mul | F16 | 4096 × 16 | 1.3989 | 0.0402 | 0.0214 | 0.0332 |
+| 8 | Add | F16 | 4096 × 16 | 1.2813 | 0.0202 | 0.0142 | 0.0317 |
+| 8 | Bias | F16 | 4096 × 16 | 1.6482 | 0.0337 | 0.0170 | 0.0345 |
+| 8 | Dropout | F16 | 4096 × 16 | 1.5155 | 0.1178 | 0.1012 | 0.2611 |
+| 8 | Backward | F16 | 4096 × 16 | 4.3602 | 0.2195 | 0.1706 | 0.3570 |
+| 8 | Residual | F16 | 4096 × 16 | 7.0183 | 0.6952 | 0.2101 | 0.2109 |
+| 8 | Mul | F16 | 1024 × 512 | 10.3592 | 0.1731 | 0.1012 | 0.0426 |
+| 8 | Add | F16 | 1024 × 512 | 10.2379 | 0.1220 | 0.0792 | 0.0428 |
+| 8 | Bias | F16 | 1024 × 512 | 13.1929 | 0.2330 | 0.1024 | 0.0425 |
+| 8 | Dropout | F16 | 1024 × 512 | 11.6796 | 0.5257 | 0.4327 | 1.5819 |
+| 8 | Backward | F16 | 1024 × 512 | 33.2696 | 1.0166 | 0.8065 | 1.7293 |
+| 8 | Residual | F16 | 1024 × 512 | 54.6631 | 4.4819 | 0.9495 | 0.2535 |
+| 8 | Mul | BF16 | 4096 × 16 | 1.2268 | 0.0304 | 0.0137 | 0.0358 |
+| 8 | Add | BF16 | 4096 × 16 | 1.2242 | 0.0166 | 0.0116 | 0.0399 |
+| 8 | Bias | BF16 | 4096 × 16 | 1.5757 | 0.0251 | 0.0141 | 0.0388 |
+| 8 | Dropout | BF16 | 4096 × 16 | 1.3891 | 0.1025 | 0.0811 | 0.2799 |
+| 8 | Backward | BF16 | 4096 × 16 | 3.9657 | 0.2127 | 0.1904 | 0.3792 |
+| 8 | Residual | BF16 | 4096 × 16 | 6.5901 | 0.5887 | 0.1896 | 0.2331 |
+| 8 | Mul | BF16 | 1024 × 512 | 9.8623 | 0.1495 | 0.0930 | 0.0521 |
+| 8 | Add | BF16 | 1024 × 512 | 9.7559 | 0.1139 | 0.0841 | 0.0677 |
+| 8 | Bias | BF16 | 1024 × 512 | 12.7444 | 0.2240 | 0.0928 | 0.0719 |
+| 8 | Dropout | BF16 | 1024 × 512 | 10.4369 | 0.4794 | 0.4010 | 1.6499 |
+| 8 | Backward | BF16 | 1024 × 512 | 30.2172 | 1.0312 | 0.7623 | 1.7665 |
+| 8 | Residual | BF16 | 1024 × 512 | 52.1469 | 3.9547 | 0.9159 | 0.3329 |
+
+Build with Go 1.27.5. For `/tmp/ref`, repeat at the baseline with
+only the new registrations in `backend/ref/elementwise.go` and
+`nn/half_training_bench_test.go` copied in. The optional third
+argument accepts the intermediate tile pilot.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/half_training_compare.py /tmp/ref /tmp/after
+```
+
+[Half training trials and allocations](../internal/benchcompare/leadership/evidence/m2-half-training-20270102/timings.csv)
+
 ## Training masks on Apple M2 Pro, 2027-01-02
 
 Dropout and DARE now compare each draw's low 53 bits to an integer
