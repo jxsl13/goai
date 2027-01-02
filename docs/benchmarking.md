@@ -15,6 +15,69 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Prepared LoRA and QLoRA updates on Apple M2 Pro, 2027-01-02
+
+For repeated updates on fixed activations, call `Prepare(x)` on a
+LoRA or QLoRA workspace, then `ForwardPrepared(batch)` and `Backward`.
+The batch owns a copy of the input, its transpose view and the frozen
+projection. The two matrices cost 4 × rows × (input width + output
+width) bytes, 128 or 256 KiB below. Rebuild when the base or input
+changes. Only the creating workspace accepts the batch. The adapter
+matrices and scale can change between updates. A shared QLoRA scratch
+buffer can serve other layers between passes. Requesting the input
+gradient can require a new NF4 decode if the scratch was reused.
+
+The M2 CPU kernel also reverses eligible rank-16 matrix products,
+computing the transpose using a full 16-row tile. Only the small result
+is transposed back. At 64, 96 and 128 rows, widths 128, 256 and 512,
+both right layouts and one or eight workers, this improved all 36
+matrix medians by 2.01–2.90× over NEON. Bitwise tests include padded
+and transposed inputs and fallback on NaNs. See the
+[matrix trials](../internal/benchcompare/leadership/evidence/m2-adapter-batch-20270102/matrix.csv).
+
+Median microseconds with eight Go workers or PyTorch threads follow.
+Fresh recomputes the frozen projection and decodes NF4 where applicable.
+Prepare is the one-time cost. Reuse and Torch both cache the projection.
+Each update includes forward, both adapter gradients with the output
+as cotangent, and FP32 AdamW. The input gradient is omitted. GoAI's
+default CPU build uses ordered FP64 accumulation. The optional Apple
+Accelerate BLAS and PyTorch 2.12.1 eager CPU use native FP32 products.
+Accelerate controls its own worker count. PyTorch uses fused AdamW.
+
+| Backend | Base | Rows × width × rank | Fresh | Prepare | Reuse | Torch |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| CPU | Dense | 16 × 1024 × 8 | 240.52 | 131.21 | 107.72 | 179.35 |
+| CPU | NF4 | 16 × 1024 × 8 | 311.50 | 213.24 | 107.18 | 174.69 |
+| CPU | Dense | 64 × 512 × 16 | 268.55 | 126.42 | 142.96 | 175.56 |
+| CPU | NF4 | 64 × 512 × 16 | 299.20 | 158.28 | 146.62 | 175.95 |
+| BLAS | Dense | 16 × 1024 × 8 | 73.31 | 49.18 | 42.09 | 179.35 |
+| BLAS | NF4 | 16 × 1024 × 8 | 216.25 | 180.72 | 41.56 | 174.69 |
+| BLAS | Dense | 64 × 512 × 16 | 79.35 | 46.26 | 52.13 | 175.56 |
+| BLAS | NF4 | 64 × 512 × 16 | 107.43 | 71.81 | 52.73 | 175.95 |
+
+Over both worker counts, reuse improved on fresh execution by 1.52–5.40×.
+Adding preparation to two warm updates cost less than two fresh updates
+in each case. BLAS reported zero median Go allocations per warm update
+and led PyTorch by 1.80–4.26×. PyTorch won all four single-worker
+comparisons against the pure Go build. Pure Go won all four at eight
+workers. Rank-16 pure Go updates fell from 197 to 143 µs for dense
+weights and 198 to 147 µs for NF4 between the
+[initial sweep](../internal/benchcompare/leadership/evidence/m2-adapter-batch-20270102/timings.csv)
+and the [final sweep](../internal/benchcompare/leadership/evidence/m2-adapter-batch-20270102/control.csv).
+
+Reproduce with Go 1.27.5. The existing NF4 export supplies PyTorch with
+the same quantized base. The runner reverses implementation order in
+alternate rounds, timing 48 calls per sample over eight rounds.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/adapter-cpu ./nn
+CGO_ENABLED=1 go test -tags=blas -c -o /tmp/adapter-blas ./nn
+mkdir -p /tmp/adapter-nf4
+GOAI_BENCH_NF4_EXPORT=/tmp/adapter-nf4 /tmp/adapter-cpu -test.run='^$' -test.bench='^BenchmarkNF4Training$/cpu/reuse/adapter' -test.benchtime=1x
+python internal/benchcompare/adapter_batch_compare.py /tmp/adapter-cpu /tmp/adapter-blas /tmp/adapter-nf4
+CGO_ENABLED=0 go test ./backend/cpu -run '^$' -bench '^BenchmarkNarrowAdapterAMX$' -benchmem -benchtime=100x -count=8 -cpu=1,8
+```
+
 ## Llama fine-tuning sessions on Apple M2 Pro, 2027-01-02
 
 `LlamaFineTuneBatch.NewAdamWSession` binds AdamW state to the trainable

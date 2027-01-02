@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added prepared LoRA and QLoRA batches for repeated adapter training on fixed inputs. Eight-worker rank-8 NF4 updates including AdamW fell from 216 to 42 µs with Accelerate after preparing the frozen projection. [Adapter measurements](docs/benchmarking.md#prepared-lora-and-qlora-updates-on-apple-m2-pro-2027-01-02)
+
 - Added `LlamaFineTuneSession` to share AdamW state and temporary buffers across prepared sequences. On eight M2 Pro workers with three of six blocks frozen, FP32 allocations fell from 17.80 to 1.31 MB per update. [Session measurements](docs/benchmarking.md#llama-fine-tuning-sessions-on-apple-m2-pro-2027-01-02)
 
 - Added `Llama.PrepareFineTune` to reuse frozen activations across updates on the same tokens. With all six blocks frozen, an eight-worker BF16 update fell from 4.28 to 0.68 ms after 3.54 ms of preparation. [Frozen block measurements](docs/benchmarking.md#llama-frozen-blocks-on-apple-m2-pro-2027-01-02)

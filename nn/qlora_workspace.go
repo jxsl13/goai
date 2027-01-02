@@ -74,15 +74,9 @@ func (w *QLoRAWorkspace) decode() {
 // Forward decodes the base and computes both projections. Keep x and
 // the layer unchanged through Backward. A new call discards the previous pass.
 func (w *QLoRAWorkspace) Forward(x *tensor.Tensor) (*tensor.Tensor, error) {
-	if w.inner == nil {
-		return nil, fmt.Errorf("nn: uninitialized QLoRA workspace")
+	if err := w.checkLayer(); err != nil {
+		return nil, err
 	}
-	w.inner.x = nil
-	q, l := w.q, w.inner.layer
-	if q.A != l.A || q.B != l.B || q.R != l.R || q.In != l.W.Shape()[0] || q.Out != l.W.Shape()[1] {
-		return nil, fmt.Errorf("nn: QLoRA layer changed")
-	}
-	l.Alpha = q.Alpha
 	w.scratch.mu.Lock()
 	defer w.scratch.mu.Unlock()
 	w.decode()
@@ -104,4 +98,17 @@ func (w *QLoRAWorkspace) Backward(dy *tensor.Tensor, needInput bool) (da, db, dx
 		}
 	}
 	return w.inner.Backward(dy, needInput)
+}
+
+func (w *QLoRAWorkspace) checkLayer() error {
+	if w.inner == nil {
+		return fmt.Errorf("nn: uninitialized QLoRA workspace")
+	}
+	w.inner.x, w.inner.xt = nil, nil
+	q, l := w.q, w.inner.layer
+	if q.A != l.A || q.B != l.B || q.R != l.R || q.In != l.W.Shape()[0] || q.Out != l.W.Shape()[1] {
+		return fmt.Errorf("nn: QLoRA layer changed")
+	}
+	l.Alpha = q.Alpha
+	return nil
 }
