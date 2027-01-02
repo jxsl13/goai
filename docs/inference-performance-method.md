@@ -133,6 +133,38 @@ before timing the other request. This isolates server backpressure from
 buffering inside the client or TCP stack.
 [DeepSeek scheduler measurements](perf-notes-frontier-matrix.md#prefill-while-another-stream-is-paused)
 
+## Separate prefill precision from decode accuracy
+
+When two optimized paths disagree, run the same tokens through
+`backend.Reference()`. Compare every decode logit against that
+forward pass. Check both peak absolute error and normalized root
+mean square error (NRMSE) for batched prefill. Keep the comparison
+between production backends too. A single bad logit can disappear
+in an average, and a shared rounding error can disappear in a
+pairwise comparison.
+
+On M2 Pro with Go 1.27.5 and cgo, run the mapped Qwen2-MoE fixture
+twice. The two cases use Q5_0 and Q8_0 down projections.
+
+```sh
+go test ./nlp/gpu -run '^TestQuantQwen2MoEMetalMappedGGUF$' -count=1 -v
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^TestQuantQwen2MoEMetalMappedGGUF$' -count=1 -v
+```
+
+At revision `e260aed80`, CPU decode stayed within 0.000003 of
+the reference. With SIMD, the 41-row CPU forward pass peaked at
+0.00342 and 0.00354 with NRMSE below 0.00064. Bypassing half
+operands for K-quant projections alone restored agreement within
+0.0001. Time that substitution before adopting it. Across nine
+matrix shapes, Q4_K and Q6_K, and 32, 41, 64 and 128 rows, half
+operands took a median 62.4% of the FP32 kernel time. This measures
+projection cost only.
+
+Verify each test by injecting errors separately in a temporary
+copy. A single prefill error of 0.01, a uniform prefill scale of
+1.002 and a single decode error of 0.0002 should trip the peak,
+NRMSE and decode checks respectively.
+
 ## Count the work and find where it jumps
 
 Follow one call from the public entry point to the selected implementation.
