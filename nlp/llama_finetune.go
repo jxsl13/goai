@@ -167,7 +167,8 @@ func (b *LlamaFineTuneBatch) LossAndGrad(targets *tensor.Tensor, opts ...nn.CEOp
 			}
 			// Keep the FP32 masked kernel's exact accumulation policy
 			// even on builds that use approximate unmasked softmax.
-			if !masked && x.Dtype() != tensor.F32 {
+			exact, ok := b.ctx.Backend.(interface{ ExactF32MeanLoss() bool })
+			if !masked && (x.Dtype() != tensor.F32 || ok && exact.ExactF32MeanLoss()) {
 				a.HasIgnoreIndex = false
 				a.IgnoreIndex = 0
 			}

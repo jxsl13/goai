@@ -35,3 +35,7 @@ func (b *gptAdamWWorkspaceBackend) Kernel(op backend.Op, dt tensor.Dtype) (backe
 	}
 	return k, ok
 }
+
+// ExactF32MeanLoss reports whether removing an unused ignore index
+// preserves the FP32 cross-entropy arithmetic on this workspace.
+func (*gptAdamWWorkspaceBackend) ExactF32MeanLoss() bool { return !vexpF32Fast }

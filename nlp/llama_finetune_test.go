@@ -168,12 +168,20 @@ func TestLlamaFineTuneGuards(t *testing.T) {
 
 // The baseline already prunes gradients for every frozen parameter.
 func BenchmarkLlamaFineTune(b *testing.B) {
+	benchmarkFineTune(b, []string{"Recompute", "Prepare", "Reuse"})
+}
+
+func BenchmarkLlamaFineTuneSession(b *testing.B) {
+	benchmarkFineTune(b, []string{"Separate", "Session"})
+}
+
+func benchmarkFineTune(b *testing.B, modes []string) {
 	cpu, _ := backend.Get(backend.CPU)
 	ctx := backend.NewContext().WithBackend(cpu)
 	const rows, dim, vocab, layers = 128, 128, 4096, 6
 	for _, dt := range []tensor.Dtype{tensor.BF16, tensor.F32} {
 		for _, frozen := range []int{3, 5, 6} {
-			for _, mode := range []string{"Recompute", "Prepare", "Reuse"} {
+			for _, mode := range modes {
 				b.Run(fmt.Sprintf("%s-%s-%d", mode, dt, frozen), func(b *testing.B) {
 					m, err := nlp.NewLlamaWithDtype(nlp.LlamaConfig{Vocab: vocab, Ctx: rows, Dim: dim, Heads: 4, KVHeads: 2, Layers: layers, Hidden: 384, Eps: 1e-5}, 37, dt)
 					if err != nil {
@@ -206,11 +214,32 @@ func BenchmarkLlamaFineTune(b *testing.B) {
 					for i, p := range ps {
 						indices[p] = i
 					}
-					opt := nn.NewAdamW(ps, 0.001, 0.01)
-					opt.Eps = 1e-4
+					cfg := nlp.DefaultGPTAdamWConfig(0.001, 0.01)
+					cfg.Eps = 1e-4
+					var session *nlp.LlamaFineTuneSession
+					var opt interface{ Step(nn.GradFn) error }
+					if mode == "Session" {
+						session, err = batch.NewAdamWSession(cfg)
+						if err != nil {
+							b.Fatal(err)
+						}
+					} else if mode == "Separate" && dt == tensor.F32 {
+						adam := nn.NewAdamWF32(ps, cfg.LR, cfg.WeightDecay)
+						adam.Eps = cfg.Eps
+						opt = adam
+					} else {
+						adam := nn.NewAdamW(ps, cfg.LR, cfg.WeightDecay)
+						adam.Eps = cfg.Eps
+						opt = adam
+					}
 					step := func() {
 						var grads []*tensor.Tensor
 						switch mode {
+						case "Session":
+							if _, err := session.Step(batch, targets, nn.WithIgnoreIndex(-100)); err != nil {
+								b.Fatal(err)
+							}
+							return
 						case "Prepare":
 							if _, err := m.PrepareFineTune(ctx, tokens, frozen); err != nil {
 								b.Fatal(err)
