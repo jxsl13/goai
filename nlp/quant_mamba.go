@@ -8,6 +8,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -339,11 +340,15 @@ func (m *QuantMamba) NewDecodeState() *MambaDecodeState {
 	for l := range m.Layers {
 		mb := m.Layers[l].Mixer
 		a := make([]float64, mb.DInner*mb.N)
-		//perfscan:ignore PS3067 one-time state-init A copy, cold path
-		for d := range mb.DInner {
-			//perfscan:ignore PS1005 one-time AtF64 A-copy at state init, cold
-			for n := range mb.N {
-				a[d*mb.N+n] = mb.A.AtF64(d, n)
+		if mb.A.Dtype() == tensor.F32 && mb.A.IsContiguous() {
+			for i, v := range mb.A.Storage().F32()[mb.A.Offset():][:len(a)] {
+				a[i] = float64(v)
+			}
+		} else {
+			for d := range mb.DInner {
+				for n := range mb.N {
+					a[d*mb.N+n] = mb.A.AtF64(d, n)
+				}
 			}
 		}
 		st.Layers[l] = MambaLayerState{
@@ -446,17 +451,33 @@ func (m *QuantMamba) decodeRows(ctx *backend.Context, st *MambaDecodeState, toke
 		}
 	}
 	var err error
+	layerCtx := ctx
+	var work *f32Workspace
+	if len(tokens) > 1 {
+		// Multi-row calls are private, synchronous CPU tiles. Allocate
+		// enough for a few model-width buffers per block, capped at 1 MiB
+		// unless a single allocation needs more.
+		work = &f32Workspace{blockSize: min(1<<18, 4*x.Numel())}
+		layerCtx = ctx.WithBackend(&mambaCPU{ctx.Backend, tensor.NewCPUDevice(work)})
+	}
 	for l := range m.Layers {
-		n, err := m.Layers[l].Norm.Forward(ctx, x)
+		n, err := m.Layers[l].Norm.Forward(layerCtx, x)
 		if err != nil {
 			return nil, err
 		}
-		mix, err := m.Layers[l].Mixer.step(ctx, &st.Layers[l], n)
+		mix, err := m.Layers[l].Mixer.step(layerCtx, &st.Layers[l], n)
 		if err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 single OpAdd dispatch in layer loop, not a kernel
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, mix); err != nil {
+		if work != nil {
+			// x and the recurrent state outlive the layer. Consume the last
+			// temporary before allowing its storage to be reassigned.
+			dst := x.Storage().F32()
+			for i, v := range mix.Storage().F32()[:len(dst)] {
+				dst[i] += v
+			}
+			work.reset()
+		} else if x, err = exec1(ctx, backend.OpAdd, nil, x, mix); err != nil {
 			return nil, err
 		}
 	}
@@ -537,7 +558,11 @@ func mambaProject(ctx *backend.Context, w *nn.QuantLinear, x *tensor.Tensor) (*t
 // window tail is valid even when the new tile is shorter than K-1.
 func (b *QuantMambaMixer) decodeConv(ctx *backend.Context, ls *MambaLayerState, xin *tensor.Tensor) (*tensor.Tensor, error) {
 	rows, d, k := xin.Shape()[0], b.DInner, b.DConv
-	win := tensor.New(tensor.F32, tensor.Shape{rows + k - 1, d})
+	dev := tensor.CPU()
+	if rows > 1 {
+		dev = ctx.Device()
+	}
+	win := tensor.NewOn(dev, tensor.F32, tensor.Shape{rows + k - 1, d})
 	buf := win.Storage().F32()
 	for i, v := range ls.ConvBuf {
 		buf[i] = float32(v)
@@ -547,7 +572,15 @@ func (b *QuantMambaMixer) decodeConv(ctx *backend.Context, ls *MambaLayerState, 
 	if err != nil {
 		return nil, err
 	}
-	tail, err := full.Slice(0, k-1, k-1+rows)
+	start := k - 1
+	if rows > 1 {
+		// The convolution prefix is dead. Move the live rows over it
+		// so Contiguous can return a zero-offset view without copying.
+		data := full.Storage().F32()
+		copy(data, data[start*d:])
+		start = 0
+	}
+	tail, err := full.Slice(0, start, start+rows)
 	if err != nil {
 		return nil, err
 	}
@@ -565,20 +598,34 @@ func (b *QuantMambaMixer) decodeConv(ctx *backend.Context, ls *MambaLayerState, 
 // the channel and round once per output, as in single-token decoding.
 func (b *QuantMambaMixer) scanRows(ls *MambaLayerState, xc, delta, bRow, cRow *tensor.Tensor) *tensor.Tensor {
 	rows, d, n := xc.Shape()[0], b.DInner, b.N
-	y := tensor.New(tensor.F32, xc.Shape())
+	dev := tensor.CPU()
+	if rows > 1 {
+		dev = xc.Device()
+	}
+	y := tensor.NewOn(dev, tensor.F32, xc.Shape())
 	uu, dd := xc.Contiguous().Storage().F32(), delta.Contiguous().Storage().F32()
 	bb, cc := bRow.Contiguous().Storage().F32(), cRow.Contiguous().Storage().F32()
 	dst := y.Storage().F32()
-	run := func(lo, hi int) {
+	worker := func(lo, hi int) {
+		var buf [32]float64
+		exp := buf[:]
+		if n > len(exp) {
+			exp = make([]float64, n)
+		}
+		exp = exp[:n]
 		for ch := lo; ch < hi; ch++ {
 			base := ch * n
 			skip := b.Dskip.AtF64(ch)
 			for t := range rows {
 				i := t*d + ch
 				dt, ut := float64(dd[i]), float64(uu[i])
+				if !simd.TryExpScaledF64Exact(exp, ls.a[base:][:n], dt) {
+					for j := range n {
+						exp[j] = math.Exp(dt * ls.a[base+j])
+					}
+				}
 				var yv float64
-				for j := range n {
-					abar := math.Exp(dt * ls.a[base+j])
+				for j, abar := range exp {
 					hv := abar*ls.H[base+j] + dt*float64(bb[t*n+j])*ut
 					ls.H[base+j] = hv
 					yv += float64(cc[t*n+j]) * hv
@@ -589,9 +636,18 @@ func (b *QuantMambaMixer) scanRows(ls *MambaLayerState, xc, delta, bRow, cRow *t
 		}
 	}
 	if rows > 1 {
-		parallel.Rows(d, run)
+		parallel.Rows(d, worker)
 	} else {
-		run(0, d)
+		worker(0, d)
 	}
 	return y
 }
+
+// mambaCPU binds the existing CPU kernels to the current layer's
+// private allocator. It is never registered or used for the logits.
+type mambaCPU struct {
+	backend.Backend
+	device tensor.Device
+}
+
+func (m *mambaCPU) Device() tensor.Device { return m.device }

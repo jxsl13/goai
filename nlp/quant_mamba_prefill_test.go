@@ -96,3 +96,54 @@ func BenchmarkQuantMambaGenerate(b *testing.B) {
 		})
 	}
 }
+
+func TestQuantMambaScanScalarOrder(t *testing.T) {
+	const d = 17
+	input := func(rows, cols int) *tensor.Tensor {
+		x := tensor.New(tensor.F32, tensor.Shape{rows, cols})
+		for i := range x.Storage().F32() {
+			x.Storage().F32()[i] = float32(math.Sin(float64(i) * .37))
+		}
+		return x
+	}
+	for _, n := range []int{1, 15, 16, 32, 33, 64} {
+		for _, rows := range []int{1, 7} {
+			mixer := QuantMambaMixer{DInner: d, N: n, Dskip: tensor.New(tensor.F32, tensor.Shape{d})}
+			ls := MambaLayerState{H: make([]float64, d*n), a: make([]float64, d*n)}
+			for i := range ls.a {
+				ls.a[i] = -float64(i%13) * .0625
+				ls.H[i] = math.Cos(float64(i))
+			}
+			ls.a[0] = -900
+			h := slices.Clone(ls.H)
+			u, dt, b, c := input(rows, d), input(rows, d), input(rows, n), input(rows, n)
+			for i, v := range dt.Storage().F32() {
+				dt.Storage().F32()[i] = v + 1
+			}
+			for i := range mixer.Dskip.Storage().F32() {
+				mixer.Dskip.Storage().F32()[i] = float32(i) * .01
+			}
+			got := mixer.scanRows(&ls, u, dt, b, c)
+			for t0 := range rows {
+				for ch := range d {
+					step, x := dt.AtF64(t0, ch), u.AtF64(t0, ch)
+					var sum float64
+					for j := range n {
+						i := ch*n + j
+						h[i] = math.Exp(step*ls.a[i])*h[i] + step*b.AtF64(t0, j)*x
+						sum += c.AtF64(t0, j) * h[i]
+					}
+					sum += mixer.Dskip.AtF64(ch) * x
+					if math.Float32bits(got.Storage().F32()[t0*d+ch]) != math.Float32bits(float32(sum)) {
+						t.Fatalf("n=%d row=%d channel=%d output differs", n, t0, ch)
+					}
+				}
+			}
+			for i, v := range h {
+				if math.Float64bits(v) != math.Float64bits(ls.H[i]) {
+					t.Fatalf("n=%d rows=%d state[%d] differs", n, rows, i)
+				}
+			}
+		}
+	}
+}

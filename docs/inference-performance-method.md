@@ -2419,6 +2419,13 @@ Compare complete output and response time in both cases.
      state element after a tile shorter than the convolution
      window, a full tile and a single continuation token.
      [Mamba prefill on ARM64](perf-notes-quant-generation.md#bounded-mamba-prefill-on-arm64).
+239. Attribute temporary storage to a request with an allocation
+     profile. Identify which values cross the layer boundary
+     before resetting any buffers. Measure a reuse-only variant
+     separately from arithmetic changes and include a one-row
+     control that bypasses reuse. Compare all recurrent state
+     bits with a scalar reference after vectorizing the scan.
+     [Mamba layer storage](perf-notes-quant-generation.md#reusing-mamba-layer-storage).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

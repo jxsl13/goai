@@ -18,7 +18,7 @@ func decodeRowsARM64(x *tensor.Tensor, weight []byte, qt QuantType, m, n, k, rb 
 		order = &q6Order[0]
 	}
 	src := x.Storage().F32()[x.Offset():][:m*k]
-	result := tensor.New(tensor.F32, tensor.Shape{m, n})
+	result := tensor.NewOn(x.Device(), tensor.F32, tensor.Shape{m, n})
 	dst := result.Storage().F32()
 	qmatmulParallelChunksAligned(n, m*k, 2, func(lo, hi int) {
 		buf, holder := borrowQuantScratch(2 * k)
@@ -65,7 +65,7 @@ func decodeQ8Rows(x *tensor.Tensor, weight []byte, m, n, k, rb int) (*tensor.Ten
 	// Share each worker dispatch across prompt rows, retaining the
 	// single-row NEON order even for two inputs.
 	src := x.Storage().F32()[x.Offset():][:m*k]
-	result := tensor.New(tensor.F32, tensor.Shape{m, n})
+	result := tensor.NewOn(x.Device(), tensor.F32, tensor.Shape{m, n})
 	dst := result.Storage().F32()
 	qmatmulParallelChunks(n, m*k, func(lo, hi int) {
 		row := 0
