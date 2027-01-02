@@ -2,11 +2,9 @@ package nn
 
 import (
 	"fmt"
-	"runtime"
 	"sort"
-	"sync"
-	"sync/atomic"
 
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -32,7 +30,7 @@ func UniformSoup(models [][]*tensor.Tensor) ([]*tensor.Tensor, error) {
 	for i := range idx {
 		idx[i] = i
 	}
-	return averageModels(models, idx), nil
+	return soupMean(models, idx, nil, 0), nil
 }
 
 // GreedySoup builds a soup by greedy selection (Algorithm 1). It sorts the candidate models by
@@ -41,7 +39,10 @@ func UniformSoup(models [][]*tensor.Tensor) ([]*tensor.Tensor, error) {
 // average under eval (the held-out accuracy of a soup, supplied by the caller). The first (best)
 // model is always taken. It returns the averaged soup weights and the accepted ORIGINAL model
 // indices in the order they were added (always non-empty). eval is called on candidate averaged
-// weights; higher is better.
+// weights; higher is better. Each trial is independent. While selecting,
+// keep the input checkpoints fixed. Once two models are accepted with
+// at least two trials remaining, an FP64 running sum uses eight bytes
+// per weight to avoid repeatedly reading the accepted checkpoints.
 func GreedySoup(models [][]*tensor.Tensor, valAcc []float64, eval func([]*tensor.Tensor) float64) (soup []*tensor.Tensor, chosen []int, err error) {
 	if err := checkModels(models); err != nil {
 		return nil, nil, err
@@ -60,16 +61,26 @@ func GreedySoup(models [][]*tensor.Tensor, valAcc []float64, eval func([]*tensor
 	//perfscan:ignore PS3002,PS6009 tiny n (models), eval-dominated cold merge path | tiny n cold model-merge sort
 	sort.SliceStable(order, func(a, b int) bool { return valAcc[order[a]] > valAcc[order[b]] })
 
-	best := eval(averageModels(models, order[:1])) // the top model is always the first ingredient
-	chosen = []int{order[0]}
-	for _, m := range order[1:] {
-		trial := append(append([]int(nil), chosen...), m)
-		if acc := eval(averageModels(models, trial)); acc >= best {
-			chosen = trial
-			best = acc
+	chosen = make([]int, 0, len(models))
+	var sums [][]float64
+	cached := 0
+	var best float64
+	for i, m := range order {
+		// Defer committing the last accepted model to the next pass.
+		// Never subtract a rejected trial from a rounded running sum.
+		if sums == nil && len(chosen) >= 2 && len(order)-i >= 2 {
+			sums = zeroLike(models[0])
+		}
+		trial := append(chosen, m)
+		candidate := soupMean(models, trial, sums, cached)
+		if sums != nil {
+			cached = len(chosen)
+		}
+		if score := eval(candidate); i == 0 || score >= best {
+			chosen, best = trial, score
 		}
 	}
-	return averageModels(models, chosen), chosen, nil
+	return soupMean(models, chosen, sums, cached), chosen, nil
 }
 
 // checkModels validates a non-empty model list with a consistent parameter layout.
@@ -97,76 +108,86 @@ func checkModels(models [][]*tensor.Tensor) error {
 	return nil
 }
 
-// averageModels returns the uniform elementwise mean over the models at the given indices as fresh
-// tensors matching the parameter layout (float64 accumulation, §V10).
-func averageModels(models [][]*tensor.Tensor, idxs []int) []*tensor.Tensor {
-	ref := models[idxs[0]]
+// Start each tile with the exact sum of previously accepted weights, if
+// any. Each result owns its storage, including candidates handed to eval.
+func soupMean(models [][]*tensor.Tensor, idxs []int, sums [][]float64, cached int) []*tensor.Tensor {
+	ref := models[0]
+	// Only accepted models may be committed to the prefix. The final
+	// return may have no pending model if the last trial was rejected.
+	pending := idxs[cached:]
+	var commit []int
+	if sums != nil && len(pending) > 1 {
+		commit, pending = pending[:len(pending)-1], pending[len(pending)-1:]
+	}
 	out := make([]*tensor.Tensor, len(ref))
 	inv := 1 / float64(len(idxs))
-	// Each parameter's average is independent (out[i] depends only on models[·][i] and a
-	// local accumulator), so the per-tensor work fans out across cores — a large win when
-	// merging real models with many tensors. The per-tensor math is unchanged, so the
-	// result is identical regardless of how the tensors are scheduled.
-	do := func(i int) {
-		p := ref[i]
-		acc := make([]float64, p.Numel())
-		// Typed contiguous fast path (§base-perf; model-merge sibling of SLERP/DARE/TIES):
-		// accumulate each contiguous model directly from its backing []T — no per-element
-		// Unravel/AtF64 dispatch. Same model-then-element order (so the float sum is
-		// unchanged) and the same *inv rescale as the generic walk → bit-identical.
-		//perfscan:ignore PS1007 one-time model merge, already typed+parallel fast path
-		for _, t := range idxs {
-			mp := models[t][i]
-			if mf := flatF64(mp); mf != nil {
-				for e := range acc {
-					acc[e] += mf[e]
-				}
-			} else if mf := flatF32(mp); mf != nil {
-				for e := range acc {
-					acc[e] += float64(mf[e])
-				}
-			} else {
-				for e := range mp.Numel() {
-					acc[e] += mp.AtF64(tensor.Unravel(e, mp.Shape())...)
-				}
-			}
-		}
-		res := tensor.New(p.Dtype(), p.Shape())
-		if rf := flatF64(res); rf != nil {
-			for e := range rf {
-				rf[e] = acc[e] * inv
-			}
-		} else if rf := flatF32(res); rf != nil {
-			for e := range rf {
-				rf[e] = float32(acc[e] * inv)
-			}
-		} else {
-			for e := range res.Numel() {
-				res.SetF64(acc[e]*inv, tensor.Unravel(e, p.Shape())...)
-			}
-		}
-		out[i] = res
-	}
-	workers := min(runtime.GOMAXPROCS(0), len(ref))
-	if workers > 1 {
-		var next atomic.Int64
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Go(func() {
-				for {
-					i := int(next.Add(1)) - 1 // work-steal (tensors vary in size)
-					if i >= len(ref) {
-						return
+	parallel.Rows(len(ref), func(first, last int) {
+		for k := first; k < last; k++ {
+			p := ref[k]
+			dst := tensor.New(p.Dtype(), p.Shape())
+			out[k] = dst
+			body := func(lo, hi int) {
+				var buf [stepTile]float64
+				for i := lo; i < hi; i += stepTile {
+					end := min(hi, i+stepTile)
+					acc := buf[:end-i]
+					if sums != nil {
+						prefix := sums[k][i:end]
+						for j, m := range commit {
+							soupAdd(prefix, models[m][k], i, end, cached == 0 && j == 0)
+						}
+						copy(acc, prefix)
 					}
-					do(i)
+					for j, m := range pending {
+						soupAdd(acc, models[m][k], i, end, sums == nil && j == 0)
+					}
+					soupWrite(dst, i, end, acc, inv)
 				}
-			})
+			}
+			if len(ref) == 1 && p.Numel() >= 1<<15 && len(idxs) > 1 && sums == nil {
+				parallel.Rows(p.Numel(), body)
+			} else if len(ref) == 1 {
+				parStep(p.Numel(), body)
+			} else {
+				body(0, p.Numel())
+			}
 		}
-		wg.Wait()
-	} else {
-		for i := range ref {
-			do(i)
-		}
-	}
+	})
 	return out
+}
+
+func soupAdd(acc []float64, x *tensor.Tensor, lo, hi int, first bool) {
+	if d := flatF64(x); d != nil {
+		accumulateChunk(acc, d[lo:hi], first)
+		return
+	}
+	if d := flatF32(x); d != nil {
+		accumulateChunk(acc, d[lo:hi], first)
+		return
+	}
+	if d := flatHalf(x); d != nil {
+		done := accumHalfPrefix(acc, d[lo:hi], x.Dtype() == tensor.BF16, first)
+		if done == len(acc) {
+			return
+		}
+		lo += done
+		acc = acc[done:]
+	}
+	var tmp [stepTile]float64
+	values := mergeValues(x, lo, hi, tmp[:hi-lo])
+	accumulateChunk(acc, values, first)
+}
+
+func soupWrite(dst *tensor.Tensor, lo, hi int, acc []float64, inv float64) {
+	if d := flatF64(dst); d != nil {
+		scaleClippedGradients(d[lo:hi], acc, inv)
+		return
+	}
+	if d := flatF32(dst); d != nil {
+		accumMeanF32(d[lo:hi], acc, inv)
+		return
+	}
+	var buf [stepTile]float32
+	accumMeanF32(buf[:hi-lo], acc, inv)
+	storeStepTile(dst, lo, hi, buf[:hi-lo])
 }

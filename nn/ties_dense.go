@@ -19,8 +19,8 @@ func mergeTIES(base *tensor.Tensor, models [][]*tensor.Tensor, index, keep int, 
 				tau := make([]float64, n)
 				for i := 0; i < n; i += stepTile {
 					end := min(n, i+stepTile)
-					b := tiesValues(base, i, end, buf[:end-i])
-					x := tiesValues(models[m][index], i, end, tmp[:end-i])
+					b := mergeValues(base, i, end, buf[:end-i])
+					x := mergeValues(models[m][index], i, end, tmp[:end-i])
 					for j, v := range x {
 						tau[i+j] = v - b[j]
 					}
@@ -39,7 +39,7 @@ func mergeTIES(base *tensor.Tensor, models [][]*tensor.Tensor, index, keep int, 
 		var buf, tmp [stepTile]float64
 		for i := lo; i < hi; i += stepTile {
 			end := min(hi, i+stepTile)
-			b := tiesValues(base, i, end, buf[:end-i])
+			b := mergeValues(base, i, end, buf[:end-i])
 			var votes [stepTile]tiesVote
 			for m := range models {
 				if trimmed != nil {
@@ -47,7 +47,7 @@ func mergeTIES(base *tensor.Tensor, models [][]*tensor.Tensor, index, keep int, 
 						votes[j].add(v)
 					}
 				} else {
-					x := tiesValues(models[m][index], i, end, tmp[:end-i])
+					x := mergeValues(models[m][index], i, end, tmp[:end-i])
 					for j, v := range x {
 						votes[j].add(v - b[j])
 					}
@@ -95,7 +95,7 @@ func (v *tiesVote) mean() float64 {
 	return v.sums[sign] / float64(v.counts[sign])
 }
 
-func tiesValues(p *tensor.Tensor, lo, hi int, buf []float64) []float64 {
+func mergeValues(p *tensor.Tensor, lo, hi int, buf []float64) []float64 {
 	if x := flatF64(p); x != nil {
 		return x[lo:hi]
 	}
