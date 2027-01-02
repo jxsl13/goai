@@ -74,6 +74,7 @@ func TestQuantGPTNeoXPrefillState(t *testing.T) {
 	}
 	defer m.Close()
 	a, b := m.NewCache(), m.NewCache()
+	tileCtx := newPromptContext(ctx, 128)
 	pos := 0
 	for _, rows := range []int{2, 3, 7, 31, 32, 1, 32, 16, 1} {
 		tokens := make([]int, rows)
@@ -81,7 +82,11 @@ func TestQuantGPTNeoXPrefillState(t *testing.T) {
 			tokens[i] = (73*(pos+i) + 1) % m.Config.Vocab
 		}
 		wantLogits := pos != 0
-		got, err := m.decodeRows(ctx, a, tokens, pos, wantLogits)
+		active := ctx
+		if rows > 1 {
+			active = tileCtx
+		}
+		got, err := m.decodeRows(active, a, tokens, pos, wantLogits)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +104,70 @@ func TestQuantGPTNeoXPrefillState(t *testing.T) {
 		for i := range m.Blocks {
 			if !equalAttentionBits(a.K[i], b.K[i]) || !equalAttentionBits(a.V[i], b.V[i]) {
 				t.Fatalf("layer %d cache differs at position %d", i, pos)
+			}
+		}
+	}
+}
+
+func TestPromptCacheSurvivesWorkspaceReuse(t *testing.T) {
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Skip("requires CPU")
+	}
+	ctx := newPromptContext(backend.NewContext().WithBackend(cpu), 5)
+	var bufs kvBufs
+	keys, values := make([]*tensor.Tensor, 2), make([]*tensor.Tensor, 2)
+	for _, rows := range []int{2, 3} {
+		for l := range keys {
+			k := tensor.NewOn(ctx.Device(), tensor.F32, tensor.Shape{rows, 4})
+			v := tensor.NewOn(ctx.Device(), tensor.F32, tensor.Shape{rows, 4})
+			for j := range k.Storage().F32() {
+				k.Storage().F32()[j] = float32(rows + l)
+				v.Storage().F32()[j] = -float32(rows + l)
+			}
+			keys[l], values[l] = bufs.appendPromptKV(ctx, keys, values, l, k, v)
+			resetPromptLayer(ctx, k)
+		}
+	}
+	// Overwrite every scratch block after the last append.
+	for _, block := range promptWorkspace(ctx).work.blocks {
+		clear(block)
+	}
+	for l := range keys {
+		for row := range 5 {
+			want := float64(2 + l)
+			if row >= 2 {
+				want++
+			}
+			if keys[l].AtF64(row, 0) != want || values[l].AtF64(row, 0) != -want {
+				t.Fatalf("layer %d row %d aliased scratch", l, row)
+			}
+		}
+	}
+}
+
+func TestPromptRotaryMatchesCPU(t *testing.T) {
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Skip("requires CPU")
+	}
+	ctx := backend.NewContext().WithBackend(cpu)
+	tile := newPromptContext(ctx, 32)
+	for _, dims := range []int{2, 16, 30, 64} {
+		for _, heads := range []int{1, 4, 8} {
+			x := tensor.NewOn(tile.Device(), tensor.F32, tensor.Shape{17, heads * 64})
+			for i := range x.Storage().F32() {
+				x.Storage().F32()[i] = float32(math.Sin(.33 * float64(i)))
+			}
+			attrs := backend.RoPEAttrs{Base: 10000, PosOffset: 37}
+			want, err := partialRoPE(ctx, x, heads, dims, attrs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rot := newDecodeRotary(tile, attrs.Base, dims, attrs.PosOffset, 17)
+			got, err := rot.apply(tile, x, heads)
+			if err != nil || got != x || !equalAttentionBits(got, want) {
+				t.Fatalf("heads %d dims %d differs: %v", heads, dims, err)
 			}
 		}
 	}

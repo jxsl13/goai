@@ -257,7 +257,9 @@ func (m *QuantStarCoder2) decodeRows(ctx *backend.Context, cache *StarCoder2Cach
 	if err != nil {
 		return nil, err
 	}
+	rope := newDecodeRotary(ctx, cfg.RopeBase, cfg.Dim/cfg.Heads, pos, len(tokens))
 	for l, b := range m.Blocks {
+		resetPromptLayer(ctx, x)
 		xn, err := b.InputNorm.Forward(ctx, x)
 		if err != nil {
 			return nil, err
@@ -274,15 +276,13 @@ func (m *QuantStarCoder2) decodeRows(ctx *backend.Context, cache *StarCoder2Cach
 		if err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6016,PS6017 resource-only 1-alloc hoist; per-block decode, matmul-dominated | resource-only 1-alloc/call; unbenchmarked de
-		if q, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads, PosOffset: pos}, q); err != nil {
+		if q, err = rope.apply(ctx, q, cfg.Heads); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6016,PS6017 resource-only 1-alloc hoist; matmul-dominated | resource-only 1-alloc/call; unbenchmarked decode path
-		if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv, PosOffset: pos}, k); err != nil {
+		if k, err = rope.apply(ctx, k, kv); err != nil {
 			return nil, err
 		}
-		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
+		kNew, vNew := cache.bufs.appendPromptKV(ctx, cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
 		// All keys and values are live. Only the final query feeds the sampler.
 		if !wantLogits && l == len(m.Blocks)-1 {
@@ -299,8 +299,7 @@ func (m *QuantStarCoder2) decodeRows(ctx *backend.Context, cache *StarCoder2Cach
 		if a, err = decodeProjectionBias(ctx, a, b.Wo, b.Bo); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 resource-only 1-alloc/call; unbenchmarked decode path
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, a); err != nil {
+		if x, err = addDecodeResidual(ctx, x, a); err != nil {
 			return nil, err
 		}
 		xn2, err := b.PostAttnNorm.Forward(ctx, x)
@@ -311,8 +310,7 @@ func (m *QuantStarCoder2) decodeRows(ctx *backend.Context, cache *StarCoder2Cach
 		if err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 resource-only 1-alloc/call; unbenchmarked decode path
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, f); err != nil {
+		if x, err = addDecodeResidual(ctx, x, f); err != nil {
 			return nil, err
 		}
 	}

@@ -49,13 +49,18 @@ func TestQuantMambaPrefillState(t *testing.T) {
 
 	a, b := m.NewDecodeState(), m.NewDecodeState()
 	equal := func(x, y float64) bool { return math.Float64bits(x) == math.Float64bits(y) }
+	tileCtx := newPromptContext(ctx, 128)
 	pos := 0
 	for _, size := range []int{2, 3, 4, 7, 31, 32, 1} {
 		tokens := make([]int, size)
 		for i := range tokens {
 			tokens[i] = (73*(pos+i) + 1) % m.Config.Vocab
 		}
-		got, err := m.decodeRows(ctx, a, tokens, pos, true)
+		active := ctx
+		if size > 1 {
+			active = tileCtx
+		}
+		got, err := m.decodeRows(active, a, tokens, pos, true)
 		if err != nil {
 			t.Fatal(err)
 		}

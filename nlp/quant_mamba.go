@@ -437,33 +437,17 @@ func (m *QuantMamba) decodeRows(ctx *backend.Context, st *MambaDecodeState, toke
 	if err != nil {
 		return nil, err
 	}
-	layerCtx := ctx
-	var work *f32Workspace
-	if len(tokens) > 1 {
-		// Multi-row calls are private, synchronous CPU tiles. Allocate
-		// enough for a few model-width buffers per block, capped at 1 MiB
-		// unless a single allocation needs more.
-		work = &f32Workspace{blockSize: min(1<<18, 4*x.Numel())}
-		layerCtx = ctx.WithBackend(&mambaCPU{ctx.Backend, tensor.NewCPUDevice(work)})
-	}
 	for l := range m.Layers {
-		n, err := m.Layers[l].Norm.Forward(layerCtx, x)
+		resetPromptLayer(ctx, x)
+		n, err := m.Layers[l].Norm.Forward(ctx, x)
 		if err != nil {
 			return nil, err
 		}
-		mix, err := m.Layers[l].Mixer.step(layerCtx, &st.Layers[l], n)
+		mix, err := m.Layers[l].Mixer.step(ctx, &st.Layers[l], n)
 		if err != nil {
 			return nil, err
 		}
-		if work != nil {
-			// x and the recurrent state outlive the layer. Consume the last
-			// temporary before allowing its storage to be reassigned.
-			dst := x.Storage().F32()
-			for i, v := range mix.Storage().F32()[:len(dst)] {
-				dst[i] += v
-			}
-			work.reset()
-		} else if x, err = exec1(ctx, backend.OpAdd, nil, x, mix); err != nil {
+		if x, err = addDecodeResidual(ctx, x, mix); err != nil {
 			return nil, err
 		}
 	}
@@ -603,12 +587,3 @@ func (b *QuantMambaMixer) scanRows(ls *MambaLayerState, xc, delta, bRow, cRow *t
 	}
 	return y
 }
-
-// mambaCPU binds the existing CPU kernels to the current layer's
-// private allocator. It is never registered or used for the logits.
-type mambaCPU struct {
-	backend.Backend
-	device tensor.Device
-}
-
-func (m *mambaCPU) Device() tensor.Device { return m.device }

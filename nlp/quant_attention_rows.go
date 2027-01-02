@@ -95,7 +95,7 @@ func decodeAttentionRows(ctx *backend.Context, attr backend.AttnAttrs, q, k, v *
 	if rows == 1 {
 		return exec1(ctx, backend.OpMHA, attr, q, k, v)
 	}
-	out := tensor.New(tensor.F32, q.Shape())
+	out := tensor.NewOn(ctx.Device(), tensor.F32, q.Shape())
 	start := k.Shape()[0] - rows
 	var errs [quantPromptRows]error
 	src := q.Contiguous().Storage().F32()
@@ -126,4 +126,36 @@ func decodeAttentionRows(ctx *backend.Context, attr backend.AttnAttrs, q, k, v *
 		}
 	}
 	return out, nil
+}
+
+// Reuse a tile of split-half rotation angles across heads and layers.
+type decodeRotary struct {
+	attrs  backend.RoPEAttrs
+	dims   int
+	angles []qwen35Angle
+}
+
+func newDecodeRotary(ctx *backend.Context, base float64, dims, pos, rows int) decodeRotary {
+	r := decodeRotary{attrs: backend.RoPEAttrs{Base: base, PosOffset: pos}, dims: dims}
+	if promptWorkspace(ctx) != nil && dims > 0 && dims%2 == 0 {
+		rates, _ := backend.RoPEFreqs(dims, r.attrs)
+		r.angles = ropeAngles(rates, pos, rows)
+	}
+	return r
+}
+
+// Only the prompt workspace owns private, disposable projections.
+func (r decodeRotary) apply(ctx *backend.Context, x *tensor.Tensor, heads int) (*tensor.Tensor, error) {
+	hd := x.Shape()[1] / heads
+	if r.angles == nil || r.dims > hd || !x.IsContiguous() || x.Dtype() != tensor.F32 {
+		return partialRoPE(ctx, x, heads, r.dims, r.attrs)
+	}
+	src := x.Storage().F32()[x.Offset():][:x.Numel()]
+	for i := range x.Shape()[0] {
+		angles := r.angles[i*(r.dims/2):][:r.dims/2]
+		for h := range heads {
+			rotateQwen35Head(src[(i*heads+h)*hd:][:hd], angles)
+		}
+	}
+	return x, nil
 }

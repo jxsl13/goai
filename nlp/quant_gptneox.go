@@ -256,13 +256,13 @@ func (m *QuantGPTNeoX) decodeRows(ctx *backend.Context, cache *GPTNeoXCache, tok
 	}
 	cfg := m.Config
 	kv := cfg.kvHeads()
-	rot := cfg.rotaryDim()
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, PosOffset: pos}
 	x, err := embedDecodeRows(m.TokEmb, tokens, cfg.Dim, cfg.Vocab)
 	if err != nil {
 		return nil, err
 	}
+	rope := newDecodeRotary(ctx, cfg.RopeBase, cfg.rotaryDim(), pos, len(tokens))
 	for l, b := range m.Blocks {
+		resetPromptLayer(ctx, x)
 		// input_layernorm feeds attention; post_attention_layernorm feeds the MLP; both
 		// read the same raw residual x.
 		an, err := b.InputNorm.Forward(ctx, x)
@@ -281,13 +281,13 @@ func (m *QuantGPTNeoX) decodeRows(ctx *backend.Context, cache *GPTNeoXCache, tok
 		if err != nil {
 			return nil, err
 		}
-		if q, err = partialRoPE(ctx, q, cfg.Heads, rot, rope); err != nil {
+		if q, err = rope.apply(ctx, q, cfg.Heads); err != nil {
 			return nil, err
 		}
-		if k, err = partialRoPE(ctx, k, kv, rot, rope); err != nil {
+		if k, err = rope.apply(ctx, k, kv); err != nil {
 			return nil, err
 		}
-		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
+		kNew, vNew := cache.bufs.appendPromptKV(ctx, cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
 		// All keys and values are live. Only the final query feeds the sampler.
 		if !wantLogits && l == len(m.Blocks)-1 {
@@ -313,12 +313,10 @@ func (m *QuantGPTNeoX) decodeRows(ctx *backend.Context, cache *GPTNeoXCache, tok
 			return nil, err
 		}
 		// Sum both sublayer outputs onto the raw residual.
-		//perfscan:ignore PS6017 OpAdd residual dispatch, kernel-dominated
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, a); err != nil {
+		if x, err = addDecodeResidual(ctx, x, a); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 OpAdd residual dispatch, kernel-dominated
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, f); err != nil {
+		if x, err = addDecodeResidual(ctx, x, f); err != nil {
 			return nil, err
 		}
 	}
