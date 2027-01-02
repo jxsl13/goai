@@ -30,6 +30,9 @@ func (x CSR) validate() (int, error) {
 	if err := x.checkShape(); err != nil {
 		return 0, err
 	}
+	if x.validFullRows() {
+		return x.Cols, nil
+	}
 	width := 1
 	start := 0
 	for i, end := range x.RowPtr[1:] {

@@ -10,13 +10,20 @@ import (
 // scores choose the lowest index and empty clusters keep their centers.
 // Features and initial centers must be finite.
 func KMeansCSR(x CSR, init [][]float64, maxIter int) ([][]float64, []int, error) {
-	n, k, d := len(x.RowPtr)-1, len(init), x.Cols
+	n, k := len(x.RowPtr)-1, len(init)
 	if n <= 0 || k == 0 {
 		return nil, nil, fmt.Errorf("classic: kmeans needs data and init centers")
 	}
 	if _, err := x.validate(); err != nil {
 		return nil, nil, err
 	}
+	return x.kmeansValidated(init, maxIter, nil)
+}
+
+// The caller has validated x and supplied nonempty samples and centers.
+// A mixture fit can also lend its row headers for a full matrix.
+func (x CSR) kmeansValidated(init [][]float64, maxIter int, rows [][]float64) ([][]float64, []int, error) {
+	n, k, d := len(x.RowPtr)-1, len(init), x.Cols
 	for _, row := range init {
 		if len(row) != d {
 			return nil, nil, fmt.Errorf("classic: kmeans init center width %d, want %d", len(row), d)
@@ -46,9 +53,11 @@ func KMeansCSR(x CSR, init [][]float64, maxIter int) ([][]float64, []int, error)
 	} else if len(x.Values)/n == d && k <= lloydLimit && d <= 128 {
 		// Canonical indices guarantee every row is full. Borrow the
 		// contiguous values so no sparse indexing is necessary.
-		rows := make([][]float64, n)
-		for i := range rows {
-			rows[i] = x.Values[i*d:][:d:d]
+		if rows == nil {
+			rows = make([][]float64, n)
+			for i := range rows {
+				rows[i] = x.Values[i*d:][:d:d]
+			}
 		}
 		lloydBounded(rows, centers, labels, d, maxIter)
 	} else {

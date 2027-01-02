@@ -1,0 +1,57 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// For each pair, flag column mismatches and all-ones exponents.
+#define CHECK(C, X, E, A) \
+	VEOR E.B16, C.B16, C.B16; \
+	VAND V16.B16, X.B16, X.B16; \
+	VCMEQ V16.D2, X.D2, X.D2; \
+	VORR X.B16, C.B16, C.B16; \
+	VORR C.B16, A.B16, A.B16; \
+	VADD V17.D2, E.D2, E.D2
+
+TEXT ·csrFullFinite(SB), NOSPLIT, $0-33
+	MOVD cols+0(FP), R0
+	MOVD values+8(FP), R1
+	MOVD n+16(FP), R2
+	MOVD d+24(FP), R3
+	MOVD $0x7ff0000000000000, R4
+	VDUP R4, V16.D2
+	MOVD $8, R4
+	VDUP R4, V17.D2
+	VEOR V18.B16, V18.B16, V18.B16
+	MOVD $1, R4
+	VMOV R4, V18.D[1]
+	MOVD $2, R4
+	VDUP R4, V19.D2
+	VADD V19.D2, V18.D2, V20.D2
+	VADD V19.D2, V20.D2, V21.D2
+	VADD V19.D2, V21.D2, V22.D2
+	VEOR V12.B16, V12.B16, V12.B16
+	VEOR V13.B16, V13.B16, V13.B16
+row:
+	MOVD R3, R5
+	VMOV V18.B16, V8.B16
+	VMOV V20.B16, V9.B16
+	VMOV V21.B16, V10.B16
+	VMOV V22.B16, V11.B16
+block:
+	VLD1.P 64(R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R1), [V4.D2, V5.D2, V6.D2, V7.D2]
+	CHECK(V0, V4, V8, V12)
+	CHECK(V1, V5, V9, V13)
+	CHECK(V2, V6, V10, V12)
+	CHECK(V3, V7, V11, V13)
+	SUBS $8, R5
+	BNE block
+	SUBS $1, R2
+	BNE row
+	VORR V12.B16, V13.B16, V12.B16
+	VMOV V12.D[0], R0
+	VMOV V12.D[1], R1
+	ORR R1, R0, R0
+	CMP $0, R0
+	CSET EQ, R0
+	MOVB R0, ret+32(FP)
+	RET
