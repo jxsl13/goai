@@ -15,6 +15,106 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Half activation gates on Apple M2 Pro, 2027-01-02
+
+The CPU and reference backends now support FP16 and BF16 SiLU, exact
+erf-based GELU and their backward operations. CPU also supports
+caller-owned outputs. Revision `046ae6721` had no half kernels for
+these operations. The reference column uses the scalar formulas with
+the new registrations. The scalar CPU pilot uses parallel typed loops.
+
+The CPU builds a separate table per format and operation on demand.
+Each input bit pattern has its own entry. Forward stores rounded words.
+SiLU backward keeps two FP64 factors to preserve the order of the
+multiplications with the upstream gradient. GELU backward keeps the
+FP64 derivative. All tables together retain 3.5 MiB. Inputs below 512
+elements and mixed-format gradients use the direct scalar loop.
+
+On 128 × 16 inputs with eight workers, first-call medians over six
+fresh processes ranged from 0.138 to 0.555 ms, including initialization.
+Serial initialization measured 0.349–1.422 ms. The warm comparison
+below excludes table construction. Results for one-off small calls
+can therefore differ substantially.
+
+GoAI won 47 of 48 warm comparisons against PyTorch 2.12.1 CPU, with
+a peak 4.71× lead. In a separate 96-call control on 256 × 2,048 inputs,
+GoAI won 15 of 16 comparisons. PyTorch retained the eight-worker
+FP16 SwiGLU advantage at 0.416 ms versus 0.449 ms for GoAI.
+
+Median milliseconds per call over eight alternating rounds of four
+calls after one warmup. SiLU and GELU measure forward only. SwiGLU
+and GEGLU measure activation, multiplication by a separate up tensor,
+and gradients for both inputs with a nonuniform cotangent. The gate
+and up projections and final matrix multiplication are excluded.
+
+| Workers | Gate | Type | Shape | Reference | Scalar CPU | Table CPU | Torch |
+|---:|---|---|---|---:|---:|---:|---:|
+| 1 | SiLU | F16 | 128 × 16 | 0.07100 | 0.02729 | 0.00188 | 0.00402 |
+| 1 | GELU | F16 | 128 × 16 | 0.08097 | 0.04128 | 0.00159 | 0.00339 |
+| 1 | SwiGLU | F16 | 128 × 16 | 0.12319 | 0.05944 | 0.00804 | 0.03044 |
+| 1 | GEGLU | F16 | 128 × 16 | 0.17149 | 0.10750 | 0.00746 | 0.02785 |
+| 1 | SiLU | F16 | 128 × 512 | 2.31672 | 0.87489 | 0.03307 | 0.07276 |
+| 1 | GELU | F16 | 128 × 512 | 2.64811 | 1.23796 | 0.03227 | 0.07423 |
+| 1 | SwiGLU | F16 | 128 × 512 | 4.33873 | 1.84571 | 0.18994 | 0.19717 |
+| 1 | GEGLU | F16 | 128 × 512 | 5.82296 | 3.21593 | 0.14608 | 0.24868 |
+| 1 | SiLU | F16 | 256 × 2048 | 20.62382 | 6.93598 | 0.31223 | 0.56012 |
+| 1 | GELU | F16 | 256 × 2048 | 23.45372 | 10.06943 | 0.26681 | 0.58312 |
+| 1 | SwiGLU | F16 | 256 × 2048 | 34.74835 | 14.80672 | 1.13385 | 1.39849 |
+| 1 | GEGLU | F16 | 256 × 2048 | 45.73671 | 25.91112 | 0.90200 | 1.82641 |
+| 1 | SiLU | BF16 | 128 × 16 | 0.06959 | 0.02735 | 0.00149 | 0.00384 |
+| 1 | GELU | BF16 | 128 × 16 | 0.08338 | 0.04057 | 0.00165 | 0.00361 |
+| 1 | SwiGLU | BF16 | 128 × 16 | 0.12359 | 0.05893 | 0.00620 | 0.02710 |
+| 1 | GEGLU | BF16 | 128 × 16 | 0.17166 | 0.10581 | 0.00582 | 0.02743 |
+| 1 | SiLU | BF16 | 128 × 512 | 2.75016 | 0.85583 | 0.03210 | 0.08141 |
+| 1 | GELU | BF16 | 128 × 512 | 3.21036 | 1.22695 | 0.03182 | 0.08269 |
+| 1 | SwiGLU | BF16 | 128 × 512 | 4.31391 | 1.85387 | 0.12714 | 0.23432 |
+| 1 | GEGLU | BF16 | 128 × 512 | 5.83328 | 3.18891 | 0.09832 | 0.29402 |
+| 1 | SiLU | BF16 | 256 × 2048 | 20.10614 | 6.99604 | 0.25015 | 0.64904 |
+| 1 | GELU | BF16 | 256 × 2048 | 24.03466 | 9.94911 | 0.25165 | 0.66354 |
+| 1 | SwiGLU | BF16 | 256 × 2048 | 33.52226 | 14.65786 | 0.97708 | 1.72207 |
+| 1 | GEGLU | BF16 | 256 × 2048 | 45.78706 | 25.69855 | 0.88532 | 2.20264 |
+| 8 | SiLU | F16 | 128 × 16 | 0.07070 | 0.02754 | 0.00318 | 0.00370 |
+| 8 | GELU | F16 | 128 × 16 | 0.09223 | 0.04200 | 0.00235 | 0.00341 |
+| 8 | SwiGLU | F16 | 128 × 16 | 0.13050 | 0.05992 | 0.00952 | 0.02862 |
+| 8 | GEGLU | F16 | 128 × 16 | 0.17682 | 0.11135 | 0.00965 | 0.02731 |
+| 8 | SiLU | F16 | 128 × 512 | 2.29916 | 0.23297 | 0.02307 | 0.05786 |
+| 8 | GELU | F16 | 128 × 512 | 2.63132 | 0.30253 | 0.02089 | 0.04410 |
+| 8 | SwiGLU | F16 | 128 × 512 | 4.00965 | 0.58881 | 0.18557 | 0.23738 |
+| 8 | GEGLU | F16 | 128 × 512 | 5.44191 | 0.85326 | 0.16438 | 0.23676 |
+| 8 | SiLU | F16 | 256 × 2048 | 18.34232 | 1.46452 | 0.14599 | 0.16795 |
+| 8 | GELU | F16 | 256 × 2048 | 21.36765 | 2.01418 | 0.13968 | 0.16889 |
+| 8 | SwiGLU | F16 | 256 × 2048 | 32.10033 | 3.32909 | 0.53223 | 0.51865 |
+| 8 | GEGLU | F16 | 256 × 2048 | 44.18623 | 5.27774 | 0.50358 | 0.59939 |
+| 8 | SiLU | BF16 | 128 × 16 | 0.06645 | 0.02789 | 0.00209 | 0.00374 |
+| 8 | GELU | BF16 | 128 × 16 | 0.08377 | 0.04284 | 0.00197 | 0.00359 |
+| 8 | SwiGLU | BF16 | 128 × 16 | 0.12107 | 0.06063 | 0.00753 | 0.02774 |
+| 8 | GEGLU | BF16 | 128 × 16 | 0.17072 | 0.10646 | 0.00622 | 0.02857 |
+| 8 | SiLU | BF16 | 128 × 512 | 2.17343 | 0.23288 | 0.01998 | 0.06271 |
+| 8 | GELU | BF16 | 128 × 512 | 2.56722 | 0.31016 | 0.02079 | 0.04701 |
+| 8 | SwiGLU | BF16 | 128 × 512 | 3.88772 | 0.54470 | 0.12232 | 0.24629 |
+| 8 | GEGLU | BF16 | 128 × 512 | 5.29713 | 0.79710 | 0.11735 | 0.25292 |
+| 8 | SiLU | BF16 | 256 × 2048 | 17.14351 | 1.41384 | 0.10792 | 0.16853 |
+| 8 | GELU | BF16 | 256 × 2048 | 19.57272 | 1.95196 | 0.12612 | 0.18329 |
+| 8 | SwiGLU | BF16 | 256 × 2048 | 31.07488 | 3.23874 | 0.56246 | 0.60145 |
+| 8 | GEGLU | BF16 | 256 × 2048 | 42.25487 | 5.14226 | 0.49026 | 0.62232 |
+
+Build with Go 1.27.5. For `/tmp/ref`, repeat at the baseline with
+only the new registrations in `backend/ref/elementwise.go` and
+`nn/half_gate_bench_test.go`. For the optional third binary, route
+all half activations through scalarWrite. To repeat the longer
+control, remove the reference arm, filter to `256x2048`, set steps
+to 96 and expect eight cases. Measure each cold case separately
+in a new process, replacing the example filter as needed. The serial
+initialization pilot constructs the same tables on one goroutine.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/half_gate_compare.py /tmp/ref /tmp/after
+GOAI_BENCH_COLD=1 GOMAXPROCS=8 /tmp/after -test.run='^$' -test.bench='^BenchmarkHalfGate$/^SwiGLU-f16-128x16$' -test.benchtime=1x
+```
+
+[Warm trials](../internal/benchcompare/leadership/evidence/m2-half-gate-20270102/timings.csv) · [Large controls](../internal/benchcompare/leadership/evidence/m2-half-gate-20270102/large.csv) · [First calls](../internal/benchcompare/leadership/evidence/m2-half-gate-20270102/cold.csv)
+
 ## Reusable channel outputs on Apple M2 Pro, 2027-01-02
 
 CPU ExecuteInto now writes multiplication and addition into dense

@@ -49,6 +49,12 @@ func (b *Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, boo
 
 // IntoKernel exposes fixed-output CPU kernels through backend.ExecuteInto.
 func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKernel, bool) {
+	if dtype.IsFloat16() {
+		switch op {
+		case backend.OpSiLU, backend.OpSiLUBackward, backend.OpGELU, backend.OpGELUBackward:
+			return halfGate{op}.into, true
+		}
+	}
 	if dtype == tensor.F32 || dtype == tensor.F64 || dtype.IsFloat16() {
 		switch op {
 		case backend.OpMul:

@@ -500,6 +500,10 @@ func init() {
 	reg(backend.OpSub, binaryKernel(subOp{}))
 	reg(backend.OpMul, binaryKernel(mulOp{}))
 	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpSiLU, dt, unaryKernel(siluOp{}))
+		std.add(backend.OpSiLUBackward, dt, siluBackwardKernel)
+		std.add(backend.OpGELU, dt, unaryKernel(geluOp{}))
+		std.add(backend.OpGELUBackward, dt, geluBackwardKernel)
 		std.add(backend.OpMul, dt, binaryKernel(mulOp{}))
 		std.add(backend.OpAdd, dt, binaryKernel(addOp{}))
 	}
