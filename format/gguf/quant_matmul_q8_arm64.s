@@ -492,7 +492,7 @@ q50single:
 	FMOVS F6, (R9)
 	RET
 
-// Share each dequantized weight band across four independent prompt rows.
+// Share each dequantized weight band across two to four independent rows.
 #define Q8_ROW(PTR,A,B,C,D) \
 	VLD1.P 64(PTR), [V12.S4, V13.S4, V14.S4, V15.S4]; \
 	VFMLA V8.S4, V12.S4, A.S4; \
@@ -500,21 +500,25 @@ q50single:
 	VFMLA V10.S4, V14.S4, C.S4; \
 	VFMLA V11.S4, V15.S4, D.S4
 
-#define Q8_FOUR(SRC) \
+#define Q8_TWO(SRC) \
 	DEQUANT_Q8(SRC); \
 	Q8_ROW(R0,V0,V1,V2,V3); \
-	Q8_ROW(R8,V4,V5,V6,V7); \
+	Q8_ROW(R8,V4,V5,V6,V7)
+
+#define Q8_FOUR(SRC) \
+	Q8_TWO(SRC); \
 	Q8_ROW(R9,V16,V17,V18,V19); \
 	Q8_ROW(R10,V20,V21,V22,V23)
 
-TEXT ·dotQ8FourNeon(SB), NOSPLIT, $0-56
+TEXT ·dotQ8TileNeon(SB), NOSPLIT, $0-64
 	MOVD x+0(FP), R0
 	MOVD raw+8(FP), R1
 	MOVD scales+16(FP), R2
 	MOVD indexes+24(FP), R3
 	MOVD blocks+32(FP), R7
 	MOVD stride+40(FP), R11
-	MOVD dst+48(FP), R12
+	MOVD count+48(FP), R13
+	MOVD dst+56(FP), R12
 	ADD R11, R0, R8
 	ADD R11, R8, R9
 	ADD R11, R9, R10
@@ -535,6 +539,24 @@ TEXT ·dotQ8FourNeon(SB), NOSPLIT, $0-56
 	VEOR V21.B16, V21.B16, V21.B16
 	VEOR V22.B16, V22.B16, V22.B16
 	VEOR V23.B16, V23.B16, V23.B16
+	CMP $2, R13
+	BNE full
+twoBlock:
+	MOVHU (R1), R4
+	ADD R4<<2, R2, R4
+	VLD1R (R4), [V28.S4]
+	ADD $2, R1, R6
+	VLD1 (R6), [V30.B16, V31.B16]
+	Q8_TWO(V30)
+	Q8_TWO(V31)
+	ADD $34, R1, R1
+	SUBS $1, R7, R7
+	BNE twoBlock
+	B reduce
+full:
+	// Duplicate the third row for a short tile. The caller only writes live lanes.
+	CMP $3, R13
+	CSEL EQ, R9, R10, R10
 fourBlock:
 	MOVHU (R1), R4
 	ADD R4<<2, R2, R4
@@ -546,6 +568,7 @@ fourBlock:
 	ADD $34, R1, R1
 	SUBS $1, R7, R7
 	BNE fourBlock
+reduce:
 	// Reproduce the reduction tree of dotQ8RowNeon.
 	WORD $0x4e21d400 // FADD V0.4S, V0.4S, V1.4S
 	WORD $0x4e23d442 // FADD V2.4S, V2.4S, V3.4S

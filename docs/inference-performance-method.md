@@ -2447,6 +2447,12 @@ Compare complete output and response time in both cases.
      Check all-position scores and long prompts, then repeat against
      the fastest external configuration for each input length.
      [Q8_0 FP32 AMX panels](perf-notes-quant-generation.md#q8_0-prefill-with-fp32-amx-panels).
+243. Sweep all remainders between adjacent dispatch thresholds.
+     Compare routing alone against a specialized tail and count
+     weight decodes per remaining row. Put nonfinite sentinels
+     just beyond the logical input, then move one into the last
+     valid row to test both acceptance and rejection.
+     [Short Q8_0 prompts](perf-notes-quant-generation.md#short-q8_0-prompts-on-arm64).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

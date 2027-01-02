@@ -32,13 +32,13 @@ func TestQ8AMXPromptDispatch(t *testing.T) {
 	for i := range input.Storage().F32() {
 		input.Storage().F32()[i] = float32(math.Cos(.048 * float64(i)))
 	}
-	for _, rows := range []int{1, 2, 15, 16, 17, 31, 32, 33, 65} {
+	for _, rows := range []int{1, 2, 3, 4, 6, 7, 15, 16, 17, 31, 32, 33, 65} {
 		x, err := input.Slice(0, 1, 1+rows)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := std.QMatMul(x, raw, uint32(gguf.Q8_0), n, k)
-		if rows < 16 {
+		if rows == 1 {
 			if !errors.Is(err, backend.ErrQuantUnsupported) {
 				t.Fatalf("rows %d: %v", rows, err)
 			}
@@ -46,6 +46,22 @@ func TestQ8AMXPromptDispatch(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if rows < bf16amx.MinKQuantRows {
+			for i := range rows {
+				row, err := x.Slice(0, i, i+1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref, err := gguf.QMatMul(row, raw, gguf.Q8_0, n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got.Storage().F32()[i*n:][:n], ref.Storage().F32()[:n]) {
+					t.Fatalf("rows %d row %d: changed reduction", rows, i)
+				}
+			}
+			continue
 		}
 		want, err := gguf.QMatMulF32(x, raw, gguf.Q8_0, n, k)
 		if err != nil {
