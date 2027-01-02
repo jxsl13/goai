@@ -143,12 +143,16 @@ func benchmarkLloydCases(b *testing.B, cases []lloydCase) {
 func TestExportLloyd(t *testing.T)     { exportLloydCases(t, lloydCases, KMeans) }
 func TestExportLloydLine(t *testing.T) { exportLloydCases(t, lineLloydCases, KMeans) }
 func exportLloydCases(t *testing.T, cases []lloydCase, fit func([][]float64, [][]float64, int) ([][]float64, []int, error)) {
+	exportLloydInput(t, cases, lloydCase.data, fit)
+}
+
+func exportLloydInput(t *testing.T, cases []lloydCase, dataFor func(lloydCase) ([][]float64, [][]float64), fit func([][]float64, [][]float64, int) ([][]float64, []int, error)) {
 	dir := os.Getenv("GOAI_LLOYD_DIR")
 	if dir == "" {
 		t.Skip("set GOAI_LLOYD_DIR to export")
 	}
 	for _, tc := range cases {
-		x, init := tc.data()
+		x, init := dataFor(tc)
 		centers, labels, err := fit(x, init, tc.steps)
 		if err != nil {
 			t.Fatal(err)

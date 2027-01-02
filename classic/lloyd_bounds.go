@@ -58,10 +58,21 @@ func lloydRun(x, centers [][]float64, labels []int, d, maxIter int, p *indexedLl
 	}
 	work := n * k * d
 	if p != nil && p.csr != nil {
-		work = k * (len(p.csr.Values) + 4*n)
-		for i, end := range p.csr.RowPtr[1:] {
+		work = 4 * n * k
+		for i := range n {
+			id := i
+			if p.reps != nil {
+				id = p.reps[i]
+			}
+			vals := p.csr.row(id).vals
+			work += len(vals) * k
+			if p.unit {
+				norms[i] = float64(len(vals))
+				largest = max(largest, norms[i])
+				continue
+			}
 			var norm float64
-			for _, v := range p.csr.Values[p.csr.RowPtr[i]:end] {
+			for _, v := range vals {
 				norm += v * v
 			}
 			norms[i] = norm

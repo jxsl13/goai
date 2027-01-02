@@ -6,8 +6,9 @@ import (
 	"slices"
 )
 
-// Binary rows use indices alone. Real-valued rows use CSR storage.
-// Identical dense rows can share an assignment with integer multiplicity.
+// Packed binary rows use indices alone. CSR may hold binary or real
+// data. Identical rows can share an assignment, but only binary rows
+// use multiplicities when updating the sums.
 type indexedLloyd struct {
 	changed       []bool
 	csr           *CSR
@@ -15,6 +16,8 @@ type indexedLloyd struct {
 	rows          [][]uint16
 	prior         []int
 	owner, weight []int
+	reps          []int
+	unit          bool
 }
 
 func newBinaryLloyd(x, centers [][]float64) *indexedLloyd {
@@ -43,38 +46,33 @@ func newBinaryLloyd(x, centers [][]float64) *indexedLloyd {
 		active += bits.OnesCount64(v)
 	}
 	p := &indexedLloyd{changed: make([]bool, len(centers))}
-	if active > n*d/8 {
-		// Dense rows only pay off if many are repeated. Compact the private
-		// codes in place, keeping the first occurrence of each distinct row.
-		index := make(map[uint64]int)
-		p.owner = make([]int, n)
-		active = 0
-		for i := range n {
-			row := codes[i*words:][:words]
-			var hash uint64
-			for _, v := range row {
-				hash = (hash ^ v) * 0x9e3779b97f4a7c15
+	dense := active > n*d/8
+	if dense || n >= 512 && repeatedQueries(x) {
+		row := func(i int) []uint64 { return codes[i*words:][:words] }
+		hash := func(i int) uint64 {
+			var h uint64
+			for _, v := range row(i) {
+				h = (h ^ v) * 0x9e3779b97f4a7c15
 			}
-			id, ok := index[hash]
-			if ok && !slices.Equal(row, codes[id*words:][:words]) {
-				return nil
-			}
-			if !ok {
-				id = len(index)
-				if id >= n/4 {
-					return nil
-				}
-				index[hash] = id
-				p.weight = append(p.weight, 0)
-				copy(codes[id*words:], row)
-				for _, v := range row {
+			return h ^ (h >> 32)
+		}
+		owner, reps := groupLloyd(n, hash, func(a, b int) bool { return slices.Equal(row(a), row(b)) })
+		if reps != nil {
+			p.owner = owner
+			p.weight = lloydWeights(owner, len(reps))
+			active = 0
+			// Representatives occur in increasing order. Their source
+			// positions are never earlier than the compact destination.
+			for id, i := range reps {
+				copy(row(id), row(i))
+				for _, v := range row(id) {
 					active += bits.OnesCount64(v)
 				}
 			}
-			p.owner[i] = id
-			p.weight[id]++
+			n = len(reps)
+		} else if dense {
+			return nil
 		}
-		n = len(index)
 	}
 	p.rows = make([][]uint16, n)
 	p.prior = make([]int, n)
@@ -117,6 +115,9 @@ func lloydCompressionCandidate(x [][]float64) bool {
 
 func (p *indexedLloyd) score(dst, packed []float64, i int) {
 	if p.csr != nil {
+		if p.reps != nil {
+			i = p.reps[i]
+		}
 		p.csr.scoreCenters(dst, packed, i)
 		return
 	}
@@ -150,7 +151,7 @@ func (p *indexedLloyd) score(dst, packed []float64, i int) {
 // between clusters therefore produces the same sums as a full rescan.
 func (p *indexedLloyd) update(labels, counts []int, sums []float64, d int) {
 	clear(p.changed)
-	if p.csr != nil {
+	if p.csr != nil && !p.unit {
 		p.updateSparse(labels, counts, sums)
 		return
 	}
@@ -167,16 +168,30 @@ func (p *indexedLloyd) update(labels, counts []int, sums []float64, d int) {
 		p.changed[c] = true
 		counts[c] += weight
 		dst := sums[c*d:][:d]
-		for _, j := range p.rows[i] {
-			dst[j] += float64(weight)
-		}
+		var prev []float64
 		if old >= 0 {
 			p.changed[old] = true
 			counts[old] -= weight
-			prev := sums[old*d:][:d]
-			for _, j := range p.rows[i] {
-				prev[j] -= float64(weight)
+			prev = sums[old*d:][:d]
+		}
+		if p.csr != nil {
+			if p.reps != nil {
+				i = p.reps[i]
 			}
+			moveBinaryRow(p.csr.row(i).cols, dst, prev, float64(weight))
+		} else {
+			moveBinaryRow(p.rows[i], dst, prev, float64(weight))
+		}
+	}
+}
+
+func moveBinaryRow[T int | uint16](cols []T, dst, prev []float64, weight float64) {
+	for _, j := range cols {
+		dst[j] += weight
+	}
+	if prev != nil {
+		for _, j := range cols {
+			prev[j] -= weight
 		}
 	}
 }

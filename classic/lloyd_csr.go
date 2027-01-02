@@ -65,11 +65,25 @@ func KMeansCSR(x CSR, init [][]float64, maxIter int) ([][]float64, []int, error)
 }
 
 func (x *CSR) lloyd(centers [][]float64, labels []int, steps int) {
-	p := &indexedLloyd{csr: x, changed: make([]bool, len(centers)), prior: make([]int, len(labels))}
+	p := &indexedLloyd{csr: x, changed: make([]bool, len(centers))}
+	n := len(labels)
+	p.unit = uint64(n) <= 1<<53 && unitEntries(x.Values)
+	if steps > 1 {
+		p.groupCSR()
+	}
+	if p.reps != nil {
+		n = len(p.reps)
+	}
+	p.prior = make([]int, n)
 	for i := range p.prior {
 		p.prior[i] = -1
 	}
-	lloydRun(nil, centers, labels, x.Cols, steps, p)
+	lloydRun(nil, centers, labels[:n], x.Cols, steps, p)
+	// First occurrences are numbered in input order. Expand backwards
+	// so the compact label survives until its last use.
+	for i := len(p.owner) - 1; i >= 0; i-- {
+		labels[i] = labels[p.owner[i]]
+	}
 }
 
 // Eight independent centers share one input load. Feature order is
@@ -124,7 +138,12 @@ func (p *indexedLloyd) updateSparse(labels, counts []int, sums []float64) {
 			clear(sums[c*d:][:d])
 		}
 	}
-	for i, c := range labels {
+	for i := range len(x.RowPtr) - 1 {
+		id := i
+		if p.owner != nil {
+			id = p.owner[i]
+		}
+		c := labels[id]
 		if !p.changed[c] {
 			continue
 		}

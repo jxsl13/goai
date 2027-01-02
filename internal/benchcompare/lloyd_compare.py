@@ -28,17 +28,67 @@ def measure(x, init, steps, algorithm, rounds, weights=None, inverse=None):
     return model, median(samples[1:])
 
 
+def repeated_comparison(args, directory, raw):
+    times = {}
+    pattern = r"^BenchmarkLloydRepeated/(\w+)/(dense|csr)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
+    for case, kind, ns in re.findall(pattern, raw, re.M):
+        times.setdefault((case, kind), []).append(float(ns))
+
+    paths = sorted(directory.glob("*.bin"))
+    if not paths or len(paths)*2 != len(times):
+        raise ValueError("fixture and timing names differ")
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["case", "n", "d", "k", "limit", "distinct", "workers", "go_dense_ns",
+                     "go_csr_ns", "csr_lloyd_ns", "csr_elkan_ns", "weighted_lloyd_ns",
+                     "weighted_elkan_ns", "max_center_error", "label_differences", "iterations"])
+    for path in paths:
+        data = np.fromfile(path, "<f8")
+        n, d, k, limit = map(int, data[:4])
+        x, centers, labels = np.split(data[4:], [n*d, (n+k)*d])
+        x, centers, labels = x.reshape(n, d), centers.reshape(k, d), labels.astype(int)
+        for c in range(k):
+            np.testing.assert_allclose(x[labels == c].mean(axis=0), centers[c], rtol=1e-12, atol=1e-12)
+        # Supply pregrouped rows in first-occurrence order for an
+        # additional comparison excluding the cost of finding repeats.
+        _, indices, inverse, counts = np.unique(
+            x, axis=0, return_index=True, return_inverse=True, return_counts=True)
+        order = indices.argsort()
+        inverse = order.argsort()[inverse.reshape(-1)]
+        sparse = csr_matrix(x)
+        grouped = sparse[indices[order]]
+        row = [path.stem, n, d, k, limit, len(indices), args.workers]
+        for kind in ("dense", "csr"):
+            samples = times[path.stem, kind]
+            if len(samples) != args.rounds:
+                raise ValueError(f"missing samples for {path.stem} {kind}")
+            row.append(median(samples))
+        runs = [measure(sparse, x[:k], limit, algo, args.rounds) for algo in ("lloyd", "elkan")]
+        runs.extend(measure(grouped, x[:k], limit, algo, args.rounds, counts[order], inverse)
+                    for algo in ("lloyd", "elkan"))
+        for model, _ in runs:
+            np.testing.assert_allclose(centers, model.cluster_centers_, atol=1e-10, rtol=1e-10)
+            if model.n_iter_ < limit:
+                np.testing.assert_array_equal(labels, model.labels_)
+        writer.writerow(row + [ns for _, ns in runs] + [
+            max(np.max(np.abs(centers - m.cluster_centers_)) for m, _ in runs),
+            max(np.count_nonzero(labels != m.labels_) for m, _ in runs), runs[0][0].n_iter_])
+
+
 def compare(args, directory):
     suite = "LloydLine" if args.line else "LloydWorkload"
     export = "LloydLine" if args.line else "Lloyd"
     if args.csr:
         suite = export = "LloydCSR"
+    if args.repeated:
+        suite = export = "LloydRepeated"
     env = dict(os.environ, GOAI_LLOYD_DIR=str(directory), GOMAXPROCS=str(args.workers))
     subprocess.run([args.binary, f"-test.run=^TestExport{export}$"],
                    env=env, stdout=subprocess.DEVNULL, check=True)
     raw = subprocess.check_output(
         [args.binary, "-test.run=^$", f"-test.bench=^Benchmark{suite}$",
          "-test.benchtime=100ms", f"-test.count={args.rounds}"], text=True, env=env)
+    if args.repeated:
+        return repeated_comparison(args, directory, raw)
     times = {}
     pattern = rf"^Benchmark{suite}/(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op"
     for case, ns in re.findall(pattern, raw, re.M):
@@ -105,6 +155,7 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=1)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--csr", action="store_true", help="compare compressed sparse inputs")
+    mode.add_argument("--repeated", action="store_true", help="compare CSR and pregrouped sparse fits")
     mode.add_argument("--line", action="store_true", help="compare single-feature fits")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, threadpool_limits(limits=args.workers):
