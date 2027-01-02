@@ -397,3 +397,17 @@ func ExampleWithForestSoftVoting() {
 	fmt.Println(labels)
 	// Output: [-1 7]
 }
+
+func ExampleSVC_EvaluateInto() {
+	m := classic.NewSVC(classic.WithSVMKernel(classic.SVMKernelLinear))
+	if err := m.Fit([][]float64{{-2}, {-1}, {1}, {2}}, []float64{0, 0, 1, 1}); err != nil {
+		panic(err)
+	}
+	q := [][]float64{{-3}, {3}}
+	scores, labels := make([]float64, len(q)), make([]float64, len(q))
+	if err := m.EvaluateInto(scores, labels, q); err != nil {
+		panic(err)
+	}
+	fmt.Println(scores[0] < 0, scores[1] > 0, labels)
+	// Output: true true [0 1]
+}

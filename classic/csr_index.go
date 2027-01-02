@@ -3,6 +3,7 @@ package classic
 import (
 	"math"
 	"math/bits"
+	"sync"
 )
 
 // Each posting lists the rows storing a feature. For very wide spaces,
@@ -100,4 +101,35 @@ func sharedCost(u, v float64, l1 bool) float64 {
 		return 0
 	}
 	return min(math.Abs(u), math.Abs(v))
+}
+
+// Only row headers are pooled. Never retain caller-owned values.
+type csrRowView struct {
+	rows [][]float64
+}
+
+var fullViewPool sync.Pool
+
+// fullView requires a validated matrix with every coordinate stored.
+func (x CSR) fullView() *csrRowView {
+	n, d := len(x.RowPtr)-1, x.Cols
+	v, _ := fullViewPool.Get().(*csrRowView)
+	if v == nil {
+		v = new(csrRowView)
+	}
+	if cap(v.rows) < n {
+		v.rows = make([][]float64, n)
+	}
+	v.rows = v.rows[:n]
+	for i := range v.rows {
+		v.rows[i] = x.Values[i*d:][:d:d]
+	}
+	return v
+}
+
+func (v *csrRowView) release() {
+	if cap(v.rows) <= 1<<16 {
+		clear(v.rows)
+		fullViewPool.Put(v)
+	}
 }

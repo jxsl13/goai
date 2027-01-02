@@ -1,0 +1,96 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/breast-cancer-linear/predict-12    171426               816.7 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12          313531               444.4 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/high-C-linear/predict-12           753514               175.7 ns/op           240 B/op          1 allocs/op
+BenchmarkSVCPrediction/duplicate-linear/predict-12        556880               263.6 ns/op           576 B/op          1 allocs/op
+BenchmarkSVCPrediction/digits-parity-linear/predict-12     29366              4858 ns/op            3200 B/op          1 allocs/op
+BenchmarkSVCPrediction/tall-linear/predict-12              99367              1413 ns/op            4096 B/op          1 allocs/op
+BenchmarkSVCPrediction/wide-linear/predict-12             124789              1179 ns/op             576 B/op          1 allocs/op
+BenchmarkSVCPrediction/rank-deficient-linear/predict-12                   234324               624.3 ns/op          1152 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-4096-linear/predict-12                        23374              6140 ns/op           16384 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-8192-linear/predict-12                        23091              6211 ns/op           16384 B/op          1 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/breast-cancer-linear/predict-12    175566               811.0 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12          335468               438.1 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/high-C-linear/predict-12           821985               174.5 ns/op           240 B/op          1 allocs/op
+BenchmarkSVCPrediction/duplicate-linear/predict-12        604364               239.2 ns/op           576 B/op          1 allocs/op
+BenchmarkSVCPrediction/digits-parity-linear/predict-12     28506              5048 ns/op            3200 B/op          1 allocs/op
+BenchmarkSVCPrediction/tall-linear/predict-12             108736              1236 ns/op            4096 B/op          1 allocs/op
+BenchmarkSVCPrediction/wide-linear/predict-12             119115              1181 ns/op             576 B/op          1 allocs/op
+BenchmarkSVCPrediction/rank-deficient-linear/predict-12                   224259               627.8 ns/op          1152 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-4096-linear/predict-12                        26944              5440 ns/op           16384 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-8192-linear/predict-12                        27334              5274 ns/op           16384 B/op          1 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/breast-cancer-linear/predict-12    175690               804.3 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12          334827               438.4 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/high-C-linear/predict-12           901054               170.6 ns/op           240 B/op          1 allocs/op
+BenchmarkSVCPrediction/duplicate-linear/predict-12        590365               226.4 ns/op           576 B/op          1 allocs/op
+BenchmarkSVCPrediction/digits-parity-linear/predict-12     29572              4837 ns/op            3200 B/op          1 allocs/op
+BenchmarkSVCPrediction/tall-linear/predict-12             114406              1215 ns/op            4096 B/op          1 allocs/op
+BenchmarkSVCPrediction/wide-linear/predict-12             123598              1175 ns/op             576 B/op          1 allocs/op
+BenchmarkSVCPrediction/rank-deficient-linear/predict-12                   232170               632.1 ns/op          1152 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-4096-linear/predict-12                        26967              5353 ns/op           16384 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-8192-linear/predict-12                        27118              5350 ns/op           16384 B/op          1 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/breast-cancer-linear/predict-12    175008               808.6 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12          337094               434.7 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/high-C-linear/predict-12           917026               168.9 ns/op           240 B/op          1 allocs/op
+BenchmarkSVCPrediction/duplicate-linear/predict-12        518031               261.9 ns/op           576 B/op          1 allocs/op
+BenchmarkSVCPrediction/digits-parity-linear/predict-12     29277              4879 ns/op            3200 B/op          1 allocs/op
+BenchmarkSVCPrediction/tall-linear/predict-12              95239              1453 ns/op            4096 B/op          1 allocs/op
+BenchmarkSVCPrediction/wide-linear/predict-12             118838              1184 ns/op             576 B/op          1 allocs/op
+BenchmarkSVCPrediction/rank-deficient-linear/predict-12                   220088               630.3 ns/op          1152 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-4096-linear/predict-12                        22813              6260 ns/op           16384 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-8192-linear/predict-12                        22617              6323 ns/op           16384 B/op          1 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/breast-cancer-linear/predict-12    176455               813.0 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12          324292               436.7 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/high-C-linear/predict-12           949893               170.0 ns/op           240 B/op          1 allocs/op
+BenchmarkSVCPrediction/duplicate-linear/predict-12        544663               257.8 ns/op           576 B/op          1 allocs/op
+BenchmarkSVCPrediction/digits-parity-linear/predict-12     29257              4864 ns/op            3200 B/op          1 allocs/op
+BenchmarkSVCPrediction/tall-linear/predict-12              96020              1405 ns/op            4096 B/op          1 allocs/op
+BenchmarkSVCPrediction/wide-linear/predict-12             121137              1170 ns/op             576 B/op          1 allocs/op
+BenchmarkSVCPrediction/rank-deficient-linear/predict-12                   223827               629.1 ns/op          1152 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-4096-linear/predict-12                        23202              6203 ns/op           16384 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-8192-linear/predict-12                        23193              6198 ns/op           16384 B/op          1 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkSVCPrediction/breast-cancer-linear/predict-12    175096               810.2 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/overlap-linear/predict-12          325702               438.7 ns/op          1024 B/op          1 allocs/op
+BenchmarkSVCPrediction/high-C-linear/predict-12           794080               164.3 ns/op           240 B/op          1 allocs/op
+BenchmarkSVCPrediction/duplicate-linear/predict-12        630177               228.1 ns/op           576 B/op          1 allocs/op
+BenchmarkSVCPrediction/digits-parity-linear/predict-12     29334              4874 ns/op            3200 B/op          1 allocs/op
+BenchmarkSVCPrediction/tall-linear/predict-12             116296              1205 ns/op            4096 B/op          1 allocs/op
+BenchmarkSVCPrediction/wide-linear/predict-12             121549              1176 ns/op             576 B/op          1 allocs/op
+BenchmarkSVCPrediction/rank-deficient-linear/predict-12                   224407               627.5 ns/op          1152 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-4096-linear/predict-12                        26906              5268 ns/op           16384 B/op          1 allocs/op
+BenchmarkSVCPrediction/noisy-8192-linear/predict-12                        26782              5316 ns/op           16384 B/op          1 allocs/op
+PASS
