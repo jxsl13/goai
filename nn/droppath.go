@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -75,12 +76,11 @@ func (d *DropPath) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 		}
 	}
 	mask := tensor.New(x.Dtype(), x.Shape())
-	n := x.Numel()
 	// The mask is freshly allocated by tensor.New, hence contiguous row-major: sample s
 	// occupies the flat block [s*rest, (s+1)*rest), so a sample-major slice walk replaces
 	// the per-element Unravel+SetF64 dispatch (§T910 fast path) and needs no per-element
 	// division. rest is the product of the trailing dims (0-safe: batch==0 ⇒ n==0 ⇒ no
-	// iteration). Bit-identical to the generic fallback (F16/BF16/strided) below.
+	// iteration). Half formats round the scale once per sample.
 	rest := 1
 	for _, s := range x.Shape()[1:] {
 		rest *= s
@@ -100,9 +100,17 @@ func (d *DropPath) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 			}
 		}
 	} else {
-		for i := range n {
-			idx := tensor.Unravel(i, x.Shape())
-			mask.SetF64(perSample[idx[0]], idx...) // broadcast the per-sample value over the rest
+		words := mask.Storage().U16()
+		for s, value := range perSample {
+			var word uint16
+			if x.Dtype() == tensor.F16 {
+				word = half.NarrowF16(float32(value))
+			} else {
+				word = half.NarrowBF16(float32(value))
+			}
+			for j := s * rest; j < (s+1)*rest; j++ {
+				words[j] = word
+			}
 		}
 	}
 	//perfscan:ignore PS3038 resource-only, time flat (alloc-only)

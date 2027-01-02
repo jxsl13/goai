@@ -52,6 +52,8 @@ func broadcastContig(t *tensor.Tensor, outShape tensor.Shape) *tensor.Tensor {
 		broadcastRuns(out.Storage().F32(), tc.Storage().F32(), bstride, outShape, idx, n)
 	case tensor.F64:
 		broadcastRuns(out.Storage().F64(), tc.Storage().F64(), bstride, outShape, idx, n)
+	case tensor.F16, tensor.BF16:
+		broadcastRuns(out.Storage().U16(), tc.Storage().U16(), bstride, outShape, idx, n)
 	default: // int and other dtypes: the generic coord path
 		ic := make([]int, tc.Ndim())
 		for pos := range n {
@@ -124,7 +126,7 @@ const bcastTile = 4096
 // when smallIsA) where small repeats every period elements. Identical
 // element-pair operations to the materialized path — bit-identical results
 // (§V3) — but without writing an n-sized broadcast copy first.
-func bcastSuffixApply[T normFloat](f func(dst, a, b []T), out, full, small []T, period int, smallIsA bool) {
+func bcastSuffixApply[T normFloat | uint16](f func(dst, a, b []T), out, full, small []T, period int, smallIsA bool) {
 	n := len(out)
 	if n == 0 {
 		return
@@ -160,7 +162,7 @@ func bcastSuffixApply[T normFloat](f func(dst, a, b []T), out, full, small []T, 
 // simd primitive — identical element pairs to the materialized path
 // (bit-identical results, §V3) without allocating or streaming an n-sized
 // broadcast copy.
-func bcastBlockApply[T normFloat](f func(dst, a, b []T), out, full, small []T, block int, smallIsA bool) {
+func bcastBlockApply[T normFloat | uint16](f func(dst, a, b []T), out, full, small []T, block int, smallIsA bool) {
 	n := len(out)
 	if n == 0 {
 		return
@@ -1027,6 +1029,10 @@ func init() {
 	reg(backend.OpAdd, addKernelCPU)
 	reg(backend.OpSub, binOp(simd.SubF64, simd.SubF32))
 	reg(backend.OpMul, binOp(simd.MulF64, simd.MulF32))
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpMul, dt, halfBinary{dt, true}.run)
+		std.add(backend.OpAdd, dt, halfBinary{dt, false}.run)
+	}
 	reg(backend.OpDiv, binOp(simd.DivF64, simd.DivF32))
 	// Elementwise Max/Min of two tensors and unary Abs/Sqrt: previously CPU-unregistered, so they
 	// fell to the single-threaded reference kernels (a per-element func-VALUE indirect call). These
@@ -1075,7 +1081,7 @@ func init() {
 // offset the per-element odometer computed. Over a full innermost run the odometer's
 // net contribution to off is inner*sInner - sInner*inner = 0, so the outer tick is
 // unchanged.
-func broadcastRuns[T float32 | float64](dst, src []T, bstride []int, outShape tensor.Shape, idx []int, n int) {
+func broadcastRuns[T float32 | float64 | uint16](dst, src []T, bstride []int, outShape tensor.Shape, idx []int, n int) {
 	ndo := len(outShape)
 	if ndo == 0 { // scalar output: the odometer never ticked
 		dst[0] = src[0]

@@ -91,8 +91,7 @@ func TestDropoutFastPathParity(t *testing.T) {
 	const rate = 0.3
 	const seed = 0x9e37
 	shapes := []tensor.Shape{{1}, {7}, {129}, {3, 5}, {2, 3, 4}, {5, 7, 3}}
-	// The CPU multiply kernel accepts FP32 and FP64 inputs.
-	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32} {
+	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32, tensor.F16, tensor.BF16} {
 		for _, shape := range shapes {
 			x := ramp(dt, shape)
 			d := nn.NewDropout(rate, seed)
@@ -114,8 +113,7 @@ func TestDropPathFastPathParity(t *testing.T) {
 	const rate = 0.4
 	const seed = 0x5c1d
 	shapes := []tensor.Shape{{1}, {8}, {4, 5}, {3, 2, 4}, {2, 3, 5, 2}}
-	// F64/F32 only — see TestDropoutFastPathParity (mul/f16 has no cpu kernel).
-	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32} {
+	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32, tensor.F16, tensor.BF16} {
 		for _, shape := range shapes {
 			x := ramp(dt, shape)
 			d := nn.NewDropPath(rate, seed)
@@ -160,7 +158,7 @@ func BenchmarkDropPathForward(b *testing.B) {
 }
 
 func TestDropoutParallelGradient(t *testing.T) {
-	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64, tensor.F16, tensor.BF16} {
 		shape := tensor.Shape{257, 513}
 		x := ramp(dt, shape)
 		d := nn.NewDropout(.37, 789)
@@ -174,5 +172,31 @@ func TestDropoutParallelGradient(t *testing.T) {
 		}
 		ref := refDropoutMask(dt, shape, .37, 789)
 		assertBitEqual(t, tape.Grad(x), ref, dt, shape)
+	}
+}
+
+func TestHalfDropPathResidualGradient(t *testing.T) {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		shape := tensor.Shape{67, 513}
+		x := ramp(dt, shape)
+		tape := autograd.NewTape()
+		d := nn.NewDropPath(.37, 33)
+		y, err := d.Forward(tape.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z, err := backend.Execute(tape.Context(), backend.OpAdd, []*tensor.Tensor{x, y}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tape.Backward(z[0]); err != nil {
+			t.Fatal(err)
+		}
+		mask := refDropPathMask(dt, shape, .37, 33)
+		want := tensor.New(dt, shape)
+		for i := range x.Numel() {
+			want.SetF64(1+mask.AtF64(i/513, i%513), i/513, i%513)
+		}
+		assertBitEqual(t, tape.Grad(x), want, dt, shape)
 	}
 }
