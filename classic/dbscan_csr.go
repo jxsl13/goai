@@ -39,6 +39,8 @@ type csrRadius struct {
 	ranges        []csrRange
 	lower, upper  float64
 	norms, posted []float64
+	common        int
+	signSplit     []int
 }
 
 type csrRange struct {
@@ -73,6 +75,7 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 			}
 		}
 	}
+	p.common = common
 	for i, end := range x.RowPtr[1:] {
 		start := x.RowPtr[i]
 		r := csrRange{lo: start, hi: end, small: true}
@@ -155,22 +158,37 @@ func (p *csrRadius) near(i, j int) bool {
 	// Disjoint masks prove that only the anchor can be shared.
 	// A collision or uncertain rounding takes the ordered merge below.
 	u, w := &p.ranges[i], &p.ranges[j]
-	if u.anchor != 0 && u.anchor == w.anchor && (u.mask[0]&w.mask[0]|u.mask[1]&w.mask[1]) == 0 {
-		delta := u.value - w.value
-		cost := u.rest + w.rest
-		if p.l1 {
-			cost += math.Abs(delta)
-		} else {
-			cost += delta * delta
+	if u.anchor == w.anchor {
+		if u.anchor != 0 && (u.mask[0]&w.mask[0]|u.mask[1]&w.mask[1]) == 0 {
+			delta := u.value - w.value
+			cost := u.rest + w.rest
+			if p.l1 {
+				cost += math.Abs(delta)
+			} else {
+				cost += delta * delta
+			}
+			if cost < p.lower {
+				return true
+			}
+			if cost > p.upper {
+				return false
+			}
 		}
-		if cost < p.lower {
-			return true
+	} else if u.anchor != 0 && w.anchor != 0 {
+		// A mandatory coordinate must be present in both rows. A zero
+		// mask bit proves absence unless the coordinate was factored out.
+		if col := w.anchor - 1; col >= 0 && col != p.common && u.mask[(col>>6)&1]&(1<<uint(col&63)) == 0 {
+			return false
 		}
-		if cost > p.upper {
+		if col := u.anchor - 1; col >= 0 && col != p.common && w.mask[(col>>6)&1]&(1<<uint(col&63)) == 0 {
 			return false
 		}
 	}
-	return csrDistance(p.x.row(i), p.x.row(j), p.l1, p.limit) <= p.limit
+	a, b := p.x.row(i), p.x.row(j)
+	if len(a.cols) > 0 && len(b.cols) > 0 && len(a.cols) <= 8 && len(b.cols) <= 8 && a.cols[0] == b.cols[0] {
+		return knnShortCost(a, b, p.l1) <= p.limit
+	}
+	return csrDistance(a, b, p.l1, p.limit) <= p.limit
 }
 
 type csrCandidates struct {
@@ -182,6 +200,12 @@ func (p *csrRadius) candidates(i int, s *csrCandidates) []int {
 	r := &p.ranges[i]
 	if r.lo == r.hi || len(p.small) == len(p.ranges) {
 		return p.small
+	}
+	if r.anchor > 0 && p.posted != nil {
+		// A mandatory coordinate with opposite sign would alone
+		// exceed the radius. The list is collision-free here.
+		lo, hi := p.signRange(r.anchor-1, r.value)
+		return p.ids[lo:hi]
 	}
 	if p.posted != nil {
 		if ids, ok := p.boundedRadius(i, s); ok {
@@ -248,7 +272,7 @@ func (m *DBSCAN) fitCSR(x CSR, labels []int) {
 			}
 			// A small group near the origin can establish a core
 			// before materializing the union of its posting lists.
-			if p.ranges[i].small && minimum <= 32 && len(p.small) >= minimum && len(p.small) < n && p.posted == nil &&
+			if p.ranges[i].small && minimum <= 32 && len(p.small) >= minimum && len(p.small) < n &&
 				p.enough(i, p.small[:min(len(p.small), 32)], minimum) {
 				m.core[i] = true
 				continue
@@ -272,6 +296,14 @@ func (m *DBSCAN) fitCSR(x CSR, labels []int) {
 			}
 			cur := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
+			// Only the serial expansion mutates this list. Already
+			// assigned rows cannot join another cluster. Advancing
+			// the sorted prefix once avoids scanning it at every core.
+			if p.posted != nil && p.ranges[cur].small {
+				for len(p.small) > 0 && labels[p.small[0]] >= 0 {
+					p.small = p.small[1:]
+				}
+			}
 			for _, j := range p.candidates(cur, &s) {
 				if labels[j] < 0 && p.near(cur, j) {
 					labels[j] = id
