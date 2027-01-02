@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated FP32 and FP64 grouped attention training on M2. At 512 tokens with eight query heads and two KV heads, eight-worker FP32 forward and backward fell from 7.31 to 3.45 ms and FP64 from 29.60 to 7.86 ms. [Grouped attention measurements](docs/benchmarking.md#grouped-attention-training-on-apple-m2-pro-2027-01-02)
+
 - Enabled FP16 and BF16 CPU multi-head, grouped-query and multi-query attention training. At 512 tokens with eight query heads and two KV heads, FP16 forward and backward took 8.10 ms on eight M2 Pro workers versus 31.39 ms with FP64 casts and 7.51 ms with FP32 casts. [Attention measurements](docs/benchmarking.md#half-attention-training-on-apple-m2-pro-2027-01-02)
 
 - Enabled FP16 and BF16 CPU RoPE training and in-place forward rotation. At 512 tokens and 32 heads of width 128, FP16 forward and backward fell from 2.25 ms with FP32 casts to 0.78 ms on eight M2 Pro workers. [RoPE measurements](docs/benchmarking.md#half-rope-training-on-apple-m2-pro-2027-01-02)

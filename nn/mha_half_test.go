@@ -12,7 +12,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func halfAttentionPass(t testing.TB, be backend.Backend, in []*tensor.Tensor, a backend.AttnAttrs) [4]*tensor.Tensor {
+func attentionTapePass(t testing.TB, be backend.Backend, in []*tensor.Tensor, a backend.AttnAttrs) [4]*tensor.Tensor {
 	tape := autograd.NewTapeOn(be)
 	y, err := backend.Execute(tape.Context(), backend.OpMHA, in[:3], a)
 	if err != nil {
@@ -48,9 +48,9 @@ func TestHalfMHATape(t *testing.T) {
 					}
 					in = append(in, x)
 				}
-				want := halfAttentionPass(t, backend.Reference(), in, a)
+				want := attentionTapePass(t, backend.Reference(), in, a)
 				for range 2 {
-					got := halfAttentionPass(t, cpu, in, a)
+					got := attentionTapePass(t, cpu, in, a)
 					for i, v := range got {
 						if v == nil || v.Dtype() != dt || !v.Shape().Equal(want[i].Shape()) || !slices.Equal(v.Storage().U16()[:v.Numel()], want[i].Storage().U16()[:v.Numel()]) {
 							t.Fatalf("output %d differs from FP64 oracle", i)
@@ -71,20 +71,25 @@ func TestHalfMHATape(t *testing.T) {
 	}
 }
 
+func attentionFixture(dt tensor.Dtype, rows, heads, kv, d int) [4]*tensor.Tensor {
+	var in [4]*tensor.Tensor
+	for i, n := range []int{heads, kv, kv, heads} {
+		x := tensor.New(tensor.F32, tensor.Shape{rows, n * d})
+		for j := range x.Numel() {
+			x.Storage().F32()[j] = float32((73*j+11*i)%251-125) / 128
+		}
+		in[i] = x.Cast(dt)
+	}
+	return in
+}
+
 func BenchmarkHalfMHA(b *testing.B) {
 	cpu, _ := backend.Get(backend.CPU)
 	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
 		for _, size := range [][4]int{{32, 4, 2, 32}, {128, 8, 2, 64}, {256, 8, 8, 64}, {256, 8, 2, 64}, {512, 8, 2, 64}} {
 			rows, heads, kv, d := size[0], size[1], size[2], size[3]
 			a := backend.AttnAttrs{Heads: heads, KVHeads: kv, Causal: true}
-			var in [4]*tensor.Tensor
-			for i, n := range []int{heads, kv, kv, heads} {
-				x := tensor.New(tensor.F32, tensor.Shape{rows, n * d})
-				for j := range x.Numel() {
-					x.Storage().F32()[j] = float32((73*j+11*i)%251-125) / 128
-				}
-				in[i] = x.Cast(dt)
-			}
+			in := attentionFixture(dt, rows, heads, kv, d)
 			for _, mode := range []string{"Cast", "Cast32", "Direct"} {
 				b.Run(fmt.Sprintf("%s-%s-%dx%dx%dx%d", mode, dt, rows, heads, kv, d), func(b *testing.B) {
 					run := func() {
@@ -98,7 +103,7 @@ func BenchmarkHalfMHA(b *testing.B) {
 								args[i] = v.Cast(wide)
 							}
 						}
-						out := halfAttentionPass(b, cpu, args[:], a)
+						out := attentionTapePass(b, cpu, args[:], a)
 						if mode != "Direct" {
 							for _, v := range out {
 								v.Cast(dt)
@@ -112,6 +117,24 @@ func BenchmarkHalfMHA(b *testing.B) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func BenchmarkGroupedAttention(b *testing.B) {
+	cpu, _ := backend.Get(backend.CPU)
+	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		for _, size := range [][4]int{{128, 8, 2, 64}, {256, 8, 8, 64}, {256, 8, 1, 64}, {256, 8, 2, 64}, {256, 8, 4, 64}, {512, 8, 2, 64}, {512, 8, 4, 64}} {
+			rows, heads, kv, d := size[0], size[1], size[2], size[3]
+			a := backend.AttnAttrs{Heads: heads, KVHeads: kv, Causal: true}
+			in := attentionFixture(dt, rows, heads, kv, d)
+			b.Run(fmt.Sprintf("Direct-%s-%dx%dx%dx%d", dt, rows, heads, kv, d), func(b *testing.B) {
+				attentionTapePass(b, cpu, in[:], a)
+				b.ReportAllocs()
+				for b.Loop() {
+					attentionTapePass(b, cpu, in[:], a)
+				}
+			})
 		}
 	}
 }

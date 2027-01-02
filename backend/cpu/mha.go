@@ -1484,6 +1484,12 @@ func mhaBwd[T float32 | float64](q, k, v, g, dQ, dK, dV []T, geo mhaGeo) {
 			mhaBwdHead(q, k, v, g, dQ, pk[h*seq*dk:(h+1)*seq*dk], pv[h*seq*dk:(h+1)*seq*dk], sc, geo, h, isF32, kernels)
 		}
 	})
+	mhaReduceHeadPartials(dK, dV, pk, pv, geo)
+}
+
+func mhaReduceHeadPartials[T float32 | float64](dK, dV []T, pk, pv []float64, geo mhaGeo) {
+	seq, dk, kvDM, rep := geo.sq, geo.dk, geo.kvDM, geo.rep
+	kvHeads := geo.heads / rep
 	// Reduce each KV group's rep head-partials (ascending head — the old
 	// accumulation's head order) into dK/dV. Row-parallel; disjoint outputs.
 	parallelWork(kvHeads*seq, rep*dk, func(lo, hi int) {

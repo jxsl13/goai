@@ -27,7 +27,11 @@ func mhaForwardF32AMXCompute(q, k, v, out []float32, geo mhaGeo) bool {
 }
 
 func mhaForwardF64AMXCompute(q, k, v, out []float64, geo mhaGeo) bool {
-	return mhaForwardAMX(q, k, v, out, geo, 256, 1, mhaBoundedF64Inputs, simd.ExpSumF64Exact)
+	minimum := 256
+	if geo.rep > 1 && geo.sq == geo.sk {
+		minimum = 128
+	}
+	return mhaForwardAMX(q, k, v, out, geo, minimum, 1, mhaBoundedF64Inputs, simd.ExpSumF64Exact)
 }
 
 func mhaForwardAMX[T float32 | float64](q, k, v, out []T, geo mhaGeo, minSeq, lanes int,

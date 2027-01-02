@@ -25,26 +25,35 @@ func mhaBackwardF64AMXCompute(q, k, v, g, dq, dk, dv []float64, geo mhaGeo) bool
 	}
 	// Keep the score keys packed across query blocks.
 	size := mhaAMXBackwardSize(seq, width) + seq*width
-	parallelWork(geo.heads, seq*seq*width, func(lo, hi int) {
+	parallelWork(geo.heads/geo.rep, geo.rep*seq*seq*width, func(lo, hi int) {
 		work := getMHAAMXBackwardScratch(size)
 		defer mhaAMXBackwardScratch.Put(work)
 		scratch := alignF64GemmPanel(*work, size)
-		for h := lo; h < hi; h++ {
-			off := h * width
-			mhaAMXBackwardHead(q[off:], k[off:], v[off:], g[off:], dq[off:], dk[off:], dv[off:], scratch, geo, h, nil)
+		// Each task owns disjoint KV columns. Continue their FP64 sums
+		// in ascending query head order, including across saved rows.
+		for kv := lo; kv < hi; kv++ {
+			ko := kv * width
+			for r := range geo.rep {
+				h := kv*geo.rep + r
+				off := h * width
+				mhaAMXBackwardHeadAccum(q[off:], k[ko:], v[ko:], g[off:], dq[off:], dk[ko:], dv[ko:], scratch, geo, h, nil, r != 0)
+			}
 		}
 	})
 	return true
 }
 
 func mhaAMXBackwardGeometry(geo mhaGeo) bool {
+	if geo.rep > 1 {
+		return geo.sq <= 512 && mhaAMXBackwardMin(geo, 128)
+	}
 	return mhaAMXBackwardMin(geo, 256)
 }
 
 func mhaAMXBackwardMin(geo mhaGeo, minimum int) bool {
 	seq, width := geo.sq, geo.dk
 	return seq >= minimum && seq <= 1024 && seq == geo.sk && seq%mhaAMXCols == 0 &&
-		width >= mhaAMXCols && width%mhaAMXCols == 0 && geo.rep == 1 &&
+		width >= mhaAMXCols && width%mhaAMXCols == 0 && geo.rep > 0 && geo.heads%geo.rep == 0 &&
 		geo.slopes == nil && geo.window == 0 && geo.scale > 0 && geo.scale <= 1
 }
 

@@ -99,6 +99,7 @@ func TestFloat64AMXAttentionMatchesScalar(t *testing.T) {
 		saved     bool
 		exception float64
 	}{
+		{name: "short causal grouped", sk: 128, rep: 2, causal: true, saved: true},
 		{name: "causal grouped", sk: sq, rep: 2, causal: true, saved: true},
 		{name: "causal offset", sk: 288, rep: 1, causal: true},
 		{name: "noncausal grouped", sk: 288, rep: 2},
@@ -108,6 +109,7 @@ func TestFloat64AMXAttentionMatchesScalar(t *testing.T) {
 		{name: "large finite fallback", sk: sq, rep: 1, causal: true, exception: math.MaxFloat64},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			sq := min(sq, scenario.sk)
 			geo := mhaGeo{
 				sq: sq, sk: scenario.sk, dm: heads * dk, kvDM: heads / scenario.rep * dk,
 				dk: dk, heads: heads, rep: scenario.rep, scale: 0.125,
