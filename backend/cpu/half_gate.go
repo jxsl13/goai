@@ -219,7 +219,7 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 					// When both factors are NaNs, operand placement can select
 					// a different sign or payload. Replay the scalar expression.
 					if math.IsNaN(f.sigmoid) && math.IsNaN(upstream) {
-						v[j] = float32(k.scalar(gateValue(dt, w), upstream))
+						v[j] = float32(k.scalar(gateValue(dt, w), gateValue(dt, grad[i+j])))
 					} else {
 						v[j] = float32(upstream * f.sigmoid * f.correction)
 					}
@@ -230,7 +230,7 @@ func (k halfGate) write(out, x, g *tensor.Tensor) {
 					// When both factors are NaNs, operand placement can select
 					// a different sign or payload. Replay the scalar expression.
 					if math.IsNaN(factor) && math.IsNaN(upstream) {
-						v[j] = float32(geluGradF64(gateValue(dt, w), upstream))
+						v[j] = float32(geluGradF64(gateValue(dt, w), gateValue(dt, grad[i+j])))
 					} else {
 						v[j] = float32(upstream * factor)
 					}
