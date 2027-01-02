@@ -46,6 +46,7 @@ func halfEmbedBackward(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attr
 }
 
 type halfCEGradient struct {
+	losses          []float64
 	rows            []float64
 	scalar, divisor float64
 }
@@ -94,6 +95,9 @@ func halfCrossEntropyRows(out *tensor.Tensor, logits []uint16, targets []int, cl
 				}
 				losses[i] = loss{base, lse}
 				continue
+			}
+			if grad.losses != nil {
+				grad.losses[i] = m + math.Log(sum) - float64(row[target])
 			}
 			g := grad.scalar
 			if grad.rows != nil {

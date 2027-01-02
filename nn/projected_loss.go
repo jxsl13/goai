@@ -108,6 +108,10 @@ func supervisedRows(ctx *backend.Context, h, t *tensor.Tensor, ignore int) (*ten
 	}
 	// Only the host kernels used here guarantee zero-sized projections
 	// in both the forward pass and the gradient products.
+	if kept == 0 && h.Dtype().IsFloat16() {
+		// Half backends do not provide the empty projection's Concat.
+		return h, t, nil, nil
+	}
 	if kept == 0 {
 		switch ctx.Backend.Name() {
 		case backend.CPU, backend.BLAS, backend.Ref:

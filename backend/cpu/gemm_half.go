@@ -2,6 +2,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
@@ -19,7 +20,14 @@ func halfMatMul(a, b, out *tensor.Tensor, m, k, n int) {
 var halfAMX func(a, b, out *tensor.Tensor, m, k, n int) bool
 
 func halfMatMulPanels(a, b, out *tensor.Tensor, m, k, n int) {
-	const height, width, depth = 64, 128, 256
+	const height, depth = 64, 256
+	width := 128
+	// A single supervised token contracts a long vocabulary gradient
+	// with the transposed head. Split the output across workers without
+	// changing the order of the vocabulary reduction.
+	if m == 1 && k >= 1024 && n >= 32 && n <= 512 && b.Strides()[0] == 1 && runtime.GOMAXPROCS(0) > 1 {
+		width = 16
+	}
 	cols := 1 + (n-1)/width
 	rows := 1 + (m-1)/height
 	dst := out.Storage().U16()[:m*n]
