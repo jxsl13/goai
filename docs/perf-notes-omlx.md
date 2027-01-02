@@ -8515,3 +8515,121 @@ residual suffix for Q4_K, Q5_K, Q6_K and Q8_0. For the projection
 split, compare each 64-row block and the last partial block with
 the CPU reference, requiring NRMSE at most 0.001. Check the output
 guard, dispatch counts and cache fills with retention on and off.
+
+## Shared K-quant packs
+
+On M2 Pro, the 129th token used to push a mapped projection off
+the 128-row direct path. Some shapes expanded every quantized
+weight into scratch for a single matrix product. Others split the
+activation into several separately packed matrices.
+
+For 129–256 rows, pack once for aligned Q4_K and Q6_K projections
+using temporary storage with half operands enabled. The grid
+requires at least 512 outputs in multiples of eight and 2048–16384
+inputs in multiples of 256. Leave retained expansions and unaligned
+output counts on their previous dispatch paths.
+
+### Count physical and live tiles separately
+
+At 129 tokens, store three 64-row slices in a buffer with a stride
+of 24 eight-row tiles. Only 17 tiles contain live tokens. Give each
+of three groups six tiles, computing 18 tiles instead of all 24.
+At 193 tokens, four groups process seven tiles each with a stride
+of 32. The packer zeroes missing inputs and only live rows store
+results. A prototype that advanced by the group width changed the
+9B top token at 193 rows and failed the distribution check.
+
+Require one activation pack and bitwise agreement with independent
+eight-row products. Guard the output and alternate narrow and wide
+grids in the same process. Include both sides of the transitions
+at 144, 168, 192 and 224 rows. A separate prototype that doubled
+the output channels per group took 163 ms on 2B at 256 tokens
+versus 156 ms for the selected grid and was discarded.
+
+### Cold prompt comparison
+
+Use the [cold prefill measurement](#cold-prefill-measurement)
+protocol with parent `d3b2049ac`. Run the following on each
+Qwen3.5 Q4_K_M model, in baseline, candidate, candidate,
+baseline order with the same benchmark source in both builds.
+
+```sh
+GOEXPERIMENT=simd go test ./backend/metal -run '^TestMappedPrefillSharedPack$'
+GOEXPERIMENT=simd go test ./nlp/gpu -run '^$' \
+  -bench '^BenchmarkQwen35ColdPrefillTiles$/^[12][0-9][0-9]$' -benchtime=2x
+```
+
+Each time averages four synchronized calls after one warm-up per
+length per process. The 128-row control keeps its previous dispatch.
+Across 18 measured lengths from 129 through 256, 2B improved
+1.11–1.22×. On 9B the range was 0.985–1.075×. At 193 tokens
+the fourth slice requires seven tiles per group for 25 live tiles.
+This extra work coincided with the largest 9B regression.
+
+The table covers all lengths also timed with llama.cpp b13895 on
+the same files, with three repetitions of prompt processing and
+no generation. Use the command above for GoAI and the following
+for llama.cpp. Input IDs and output handling differ between
+harnesses, so the cross-engine numbers are directional.
+
+```sh
+llama-bench -m "$GOAI_BENCH_QWEN35_GGUF" -n 0 -r 3 -o json \
+  -p 128,129,144,145,168,169,192,193,224,225,256
+```
+
+| Model | Rows | Baseline ms | Shared ms | Speedup | llama.cpp ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2B | 128 | 86.24 | 83.48 | 1.033× | 101.71 |
+| 2B | 129 | 107.39 | 91.66 | 1.172× | 120.26 |
+| 2B | 144 | 110.54 | 93.02 | 1.188× | 122.07 |
+| 2B | 145 | 113.09 | 101.67 | 1.112× | 120.27 |
+| 2B | 168 | 129.18 | 105.94 | 1.219× | 141.59 |
+| 2B | 169 | 131.05 | 115.03 | 1.139× | 141.78 |
+| 2B | 192 | 144.14 | 118.3 | 1.218× | 144.55 |
+| 2B | 193 | 154.6 | 134.88 | 1.146× | 164.28 |
+| 2B | 224 | 162.45 | 138.91 | 1.169× | 167.28 |
+| 2B | 225 | 173.08 | 153.0 | 1.131× | 187.77 |
+| 2B | 256 | 181.19 | 156.16 | 1.16× | 189.41 |
+| 9B | 128 | 349.32 | 344.78 | 1.013× | 442.50 |
+| 9B | 129 | 398.05 | 389.31 | 1.022× | 530.89 |
+| 9B | 144 | 417.16 | 393.8 | 1.059× | 534.75 |
+| 9B | 145 | 437.57 | 440.1 | 0.994× | 534.82 |
+| 9B | 168 | 477.7 | 450.54 | 1.06× | 628.29 |
+| 9B | 169 | 496.48 | 497.26 | 0.998× | 628.31 |
+| 9B | 192 | 547.21 | 508.85 | 1.075× | 633.61 |
+| 9B | 193 | 574.58 | 583.28 | 0.985× | 727.64 |
+| 9B | 224 | 635.08 | 599.29 | 1.06× | 730.79 |
+| 9B | 225 | 653.64 | 662.05 | 0.987× | 834.64 |
+| 9B | 256 | 720.92 | 675.96 | 1.067× | 836.65 |
+
+### Check other architectures and follow-up tokens
+
+Use `NewMetalFromGGUF` with 512 context positions and Q4_K_M
+weights. At zero-based position `i` use the token ID
+`32 + (101*i + 71*(i/13)) % 4096` with integer division.
+Measure `StepNLastInto` at position zero on 128, 129, 145, 168,
+176, 192, 193, 201, 224, 225 and 256 tokens. Warm each length
+once and time two calls, then use `Step` with each of the next
+two input IDs. Save the prompt and both continuation score vectors.
+Compare their full vocabulary with the parent at the same history.
+Reverse process order and repeat. The median below is over ten
+ratios of mean times, excluding the 128-row control.
+
+| Checkpoint | Median speedup | 192 rows before (ms) | 192 rows after (ms) |
+| --- | ---: | ---: | ---: |
+| Phi-4 Mini Instruct | 1.144× | 322.71 | 269.07 |
+| Qwen2.5 Coder 7B | 1.042× | 560.55 | 520.35 |
+| Qwen3 4B Instruct 2507 | 1.203× | 348.99 | 277.24 |
+| Qwen3 8B | 1.045× | 558.63 | 503.49 |
+| Granite 4.2 3B | 1.189× | 317.06 | 255.68 |
+| LFM2.5 1.2B Instruct | 1.229× | 105.03 | 78.70 |
+| LFM3 1.7B | 1.222× | 152.71 | 115.91 |
+| Gemma 3 1B IT | 1.001× | 115.89 | 115.80 |
+| Qwen3.5 2B | 1.163× | 143.44 | 118.50 |
+| Qwen3.5 9B | 1.017× | 547.31 | 509.69 |
+
+All 330 parent versus candidate vectors had the same top token.
+Minimum cosine was 0.9999985 and maximum softmax total variation
+was 0.001754. Within each build every replay matched bit for bit.
+This checks for regressions against the parent. Shared model or
+tokenizer errors require a separate external reference.

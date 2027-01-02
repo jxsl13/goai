@@ -431,7 +431,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				t.Fatal(err)
 			}
 			defer weight.Close()
-			referenceRows := 128
+			referenceRows := 256
 			if !aligned && tc.qt != gguf.Q5_K {
 				referenceRows = 512
 			}
@@ -477,9 +477,9 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 					}
 				}
 				wantPacks := 1
-				// Above 64 rows, only an even number of tiles can share
-				// one pack across equal slices, up to 128 rows.
-				if m > 128 || m > 64 && (m+7)/8%2 != 0 {
+				// Aligned products above 128 share a padded pack.
+				// Ragged products still split into separate packs.
+				if !aligned && m > 128 || m > 64 && m <= 128 && (m+7)/8%2 != 0 {
 					limit := 32
 					if n >= 4096 || m <= 128 {
 						limit = 64
@@ -542,7 +542,7 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			if aligned {
 				// These widths also qualify for row-major expansion.
 				// Check both output grids at the direct crossover.
-				for _, rows := range []int{25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 128} {
+				for _, rows := range []int{25, 26, 27, 33, 34, 41, 42, 49, 57, 58, 128, 129, 144, 145, 168, 169, 192, 193, 224, 225, 255, 256} {
 					check(rows)
 				}
 				return

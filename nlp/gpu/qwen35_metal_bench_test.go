@@ -22,7 +22,7 @@ import (
 )
 
 // BenchmarkQwen35ColdPrefillTiles measures a fresh prompt through the last
-// score download, including partial projection tiles on either side of 544.
+// score download, including partial projection and feed-forward tiles.
 func BenchmarkQwen35ColdPrefillTiles(b *testing.B) {
 	raw, tokens := openQwen35MetalBenchmark(b)
 	if len(tokens) < 1024 {
@@ -34,7 +34,10 @@ func BenchmarkQwen35ColdPrefillTiles(b *testing.B) {
 	}
 	defer d.Release()
 	out := make([]float32, d.Vocab())
-	for _, rows := range []int{512, 513, 543, 544, 641, 777, 897, 1023, 1024} {
+	for _, rows := range []int{
+		127, 128, 129, 137, 144, 145, 160, 161, 168, 169, 176, 192, 193, 201, 208, 224, 225, 240, 255, 256, 257,
+		512, 513, 543, 544, 641, 777, 897, 1023, 1024,
+	} {
 		b.Run(fmt.Sprint(rows), func(b *testing.B) {
 			prompt := tokens[:rows]
 			if err := d.StepNLastInto(prompt, 0, out); err != nil {
