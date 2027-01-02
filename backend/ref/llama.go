@@ -433,7 +433,35 @@ func rmsNormBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs back
 	return []*tensor.Tensor{dx, dgamma}, nil
 }
 
+// The half oracle uses the full FP64 operation, rounding each result once.
+func rmsHalfKernel(kernel backend.Kernel, count int) backend.Kernel {
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		if len(in) != count || in[0].Ndim() == 0 || in[0].Shape()[in[0].Ndim()-1] == 0 {
+			return nil, fmt.Errorf("ref: invalid half RMSNorm inputs")
+		}
+		wide := make([]*tensor.Tensor, count)
+		for i, t := range in {
+			if t.Dtype() != in[0].Dtype() {
+				return nil, fmt.Errorf("ref: half RMSNorm requires matching dtypes")
+			}
+			wide[i] = t.Cast(tensor.F64)
+		}
+		out, err := kernel(ctx, wide, attrs)
+		if err != nil {
+			return nil, err
+		}
+		for i, t := range out {
+			out[i] = t.Cast(in[0].Dtype())
+		}
+		return out, nil
+	}
+}
+
 func init() {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		std.add(backend.OpRMSNorm, dt, rmsHalfKernel(rmsNormKernel, 2))
+		std.add(backend.OpRMSNormBackward, dt, rmsHalfKernel(rmsNormBackwardKernel, 3))
+	}
 	reg := func(op backend.Op, k backend.Kernel) {
 		//perfscan:ignore PS3052 reference oracle: intentionally simple, correctness baseline not an optimization target
 		std.add(op, tensor.F32, k)
