@@ -3,6 +3,7 @@ package classic
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"runtime"
 
 	"github.com/jxsl13/goai/internal/parallel"
@@ -32,6 +33,13 @@ func (m *GaussianNB) FitCSR(x CSR, y []int) error {
 	if d > math.MaxInt/32/k {
 		return fmt.Errorf("classic: GaussianNB parameter matrix too large")
 	}
+	// For sparse inputs with fewer than two entries per parameter,
+	// track the classes observed in each column during the mean pass.
+	// Reuse the mask storage for the exclusive-feature index.
+	var owners []int
+	if k >= 4 && k <= bits.UintSize && d >= 96 && d <= 1<<20 && len(x.Values)/k < d*2 {
+		owners = make([]int, d)
+	}
 	counts := make([]int, k)
 	params := nbMatrix(4*k, d)
 	theta, sigma := params[:k:k], params[k:2*k:2*k]
@@ -52,6 +60,9 @@ func (m *GaussianNB) FitCSR(x CSR, y []int) error {
 			theta[c][col] += v
 			totals[col]++
 			occurrences[c][col]++
+			if owners != nil {
+				owners[col] |= 1 << c
+			}
 		}
 	}
 	nbScaleMeans(mean, theta, counts, n, 0, d)
@@ -74,7 +85,7 @@ func (m *GaussianNB) FitCSR(x CSR, y []int) error {
 			sigma[c][col] += local * local
 		}
 	}
-	return m.finishNB(classes, counts, theta, sigma, occurrences, params[3*k:], variance, n)
+	return m.finishNB(classes, counts, theta, sigma, occurrences, params[3*k:], variance, n, owners)
 }
 
 // PredictCSR returns the most probable class for each compressed sparse
@@ -157,11 +168,19 @@ func (m *GaussianNB) scoreCSR(x CSR, labelsOnly, normalize bool) ([]int, [][]flo
 		var buf *nbBuffer
 		for i := lo; i < hi; i++ {
 			q := x.row(i)
+			partial := false
 			if (labelsOnly || normalize) && m.zero != nil && len(q.cols) <= m.nFeat/4 {
-				if c := nbSparseWinner(m, q.cols, q.vals, normalize); c >= 0 {
+				var scratch []float64
+				if normalize && m.nFeat > nbWideFeatures {
+					scratch = rows[i]
+				}
+				var c int
+				c, partial = nbSparseDecision(m, q.cols, q.vals, normalize, scratch)
+				if c >= 0 {
 					if labelsOnly {
 						labels[i] = m.classes[c]
 					} else {
+						clear(scratch)
 						rows[i][c] = 1
 					}
 					continue
@@ -188,7 +207,11 @@ func (m *GaussianNB) scoreCSR(x CSR, labelsOnly, normalize bool) ([]int, [][]flo
 			if labelsOnly {
 				labels[i] = m.jointArgmax(dense)
 			} else {
-				m.jointInto(dense, rows[i])
+				if partial {
+					m.replayContributors(dense, rows[i])
+				} else {
+					m.jointInto(dense, rows[i])
+				}
 				if normalize {
 					nbNormalize(rows[i])
 				}
@@ -252,5 +275,22 @@ func (m *GaussianNB) csrTiles(x CSR, out []float64, normalize bool) {
 		parallel.Rows((n+15)/16, func(lo, hi int) { work(lo*16, min(hi*16, n)) })
 	} else {
 		work(0, n)
+	}
+}
+
+// Recompute every possible contributor in feature order. Classes
+// marked -Inf already have an exactly zero normalized probability.
+func (m *GaussianNB) replayContributors(row, out []float64) {
+	for c, v := range out {
+		if math.IsInf(v, -1) {
+			continue
+		}
+		score := m.logPrior[c]
+		theta, logs, weights := m.theta[c], m.logNorm[c], m.invSigma[c]
+		for j, x := range row {
+			delta := x - theta[j]
+			score += logs[j] - .5*delta*delta*weights[j]
+		}
+		out[c] = score
 	}
 }

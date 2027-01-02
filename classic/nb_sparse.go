@@ -2,6 +2,7 @@ package classic
 
 import (
 	"math"
+	"math/bits"
 	"runtime"
 
 	"github.com/jxsl13/goai/internal/parallel"
@@ -11,7 +12,7 @@ import (
 // before cancellation. Rebuild on every successful fit.
 type nbZero struct{ score, magnitude float64 }
 
-func (m *GaussianNB) prepareZeros() {
+func (m *GaussianNB) prepareZeros(owners []int) {
 	m.zero = nil
 	m.exclusive = nil
 	m.zeroBound = 0
@@ -21,8 +22,9 @@ func (m *GaussianNB) prepareZeros() {
 	z := make([]nbZero, len(m.classes))
 	for c, prior := range m.logPrior {
 		score, mag := prior, math.Abs(prior)
+		weights, logs := m.invSigma[c], m.logNorm[c]
 		for j, mu := range m.theta[c] {
-			inv, logN := m.invSigma[c][j], m.logNorm[c][j]
+			inv, logN := weights[j], logs[j]
 			if !(inv >= 0 && inv <= 1e140) {
 				return
 			}
@@ -43,6 +45,16 @@ func (m *GaussianNB) prepareZeros() {
 	// class has zero mean and variance equal to smoothing alone.
 	for _, base := range z {
 		m.zeroBound = max(m.zeroBound, base.magnitude)
+	}
+	if owners != nil {
+		for j, mask := range owners {
+			owners[j] = 0
+			if mask != 0 && mask&(mask-1) == 0 {
+				owners[j] = bits.TrailingZeros(uint(mask)) + 1
+				m.exclusive = owners
+			}
+		}
+		return
 	}
 	for j := range m.nFeat {
 		owner := 0
@@ -100,9 +112,15 @@ func nbExclusiveWinner[I int | uint16](m *GaussianNB, cols []I, values []float64
 // and sparse sums have different rounding, so accept only when the
 // largest two scores remain separated under either evaluation order.
 func nbSparseWinner[I int | uint16](m *GaussianNB, cols []I, values []float64, proba bool) int {
+	winner, _ := nbSparseDecision(m, cols, values, proba, nil)
+	return winner
+}
+
+// scores is optional workspace for identifying zero posterior entries.
+func nbSparseDecision[I int | uint16](m *GaussianNB, cols []I, values []float64, proba bool, scores []float64) (int, bool) {
 	if m.exclusive != nil {
 		if c := nbExclusiveWinner(m, cols, values); c >= 0 {
-			return c
+			return c, false
 		}
 	}
 	best, second := math.Inf(-1), math.Inf(-1)
@@ -120,7 +138,10 @@ func nbSparseWinner[I int | uint16](m *GaussianNB, cols []I, values []float64, p
 			mag += old + loss
 		}
 		if !(mag < 1e280) {
-			return -1
+			return -1, false
+		}
+		if scores != nil {
+			scores[c] = score
 		}
 		bound = max(bound, mag)
 		if score > best {
@@ -139,9 +160,23 @@ func nbSparseWinner[I int | uint16](m *GaussianNB, cols []I, values []float64, p
 		margin += 750
 	}
 	if best-second > margin {
-		return winner
+		return winner, false
 	}
-	return -1
+	if scores != nil {
+		// Even when the top two scores are close, the same error
+		// allowance can certify that other classes round to zero.
+		count := 0
+		for i, v := range scores {
+			if best-v > margin {
+				scores[i] = math.Inf(-1)
+				count++
+			}
+		}
+		if count > len(scores)/2 {
+			return -1, true
+		}
+	}
+	return -1, false
 }
 
 func (m *GaussianNB) probeSparse(row []float64, proba bool) int {

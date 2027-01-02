@@ -148,10 +148,10 @@ func (m *GaussianNB) Fit(x [][]float64, y []int) error {
 			nbFitBand(x, yi, counts, theta, sigma, mean, variance, 0, d)
 		}
 	}
-	return m.finishNB(classes, counts, theta, sigma, logNorm, invSigma, variance, n)
+	return m.finishNB(classes, counts, theta, sigma, logNorm, invSigma, variance, n, nil)
 }
 
-func (m *GaussianNB) finishNB(classes, counts []int, theta, sigma, logNorm, invSigma [][]float64, variance []float64, n int) error {
+func (m *GaussianNB) finishNB(classes, counts []int, theta, sigma, logNorm, invSigma [][]float64, variance []float64, n int, owners []int) error {
 	d, nc := len(variance), len(classes)
 	maxVar := 0.0
 	for _, sum := range variance {
@@ -173,11 +173,12 @@ func (m *GaussianNB) finishNB(classes, counts []int, theta, sigma, logNorm, invS
 	for c := range nc {
 		count := float64(counts[c])
 		logPrior[c] = math.Log(count / float64(n))
-		for j, v := range sigma[c] {
+		row, logs, weights := sigma[c], logNorm[c], invSigma[c]
+		for j, v := range row {
 			smoothed := v/count + epsilon
-			sigma[c][j] = smoothed
-			logNorm[c][j] = -0.5 * math.Log(2*math.Pi*smoothed)
-			invSigma[c][j] = 1 / smoothed
+			row[j] = smoothed
+			logs[j] = -0.5 * math.Log(2*math.Pi*smoothed)
+			weights[j] = 1 / smoothed
 		}
 	}
 
@@ -199,7 +200,7 @@ func (m *GaussianNB) finishNB(classes, counts []int, theta, sigma, logNorm, invS
 	m.logPrior = logPrior
 	m.epsilon = epsilon
 	m.nFeat = d
-	m.prepareZeros()
+	m.prepareZeros(owners)
 	m.fitted = true
 	return nil
 }

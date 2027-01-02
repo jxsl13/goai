@@ -1,0 +1,120 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1276            368458 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3363            141256 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2647            179599 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1446            334787 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7144             67815 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2032            233528 ns/op          289774 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1141            401484 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3468            138848 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2060            231087 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1417            334663 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7177             68229 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2044            229873 ns/op          289774 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1102            406500 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3488            141710 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             1977            242026 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1398            374095 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7035             67967 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2142            224093 ns/op          289767 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1318            357693 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3471            139929 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2666            178916 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1418            330874 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7096             69221 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2090            227426 ns/op          289770 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1315            356202 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3433            139961 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2666            182438 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1444            328162 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7053             67620 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2134            225567 ns/op          289768 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1174            398581 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3434            138221 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2082            228192 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1394            332112 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7308             66555 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2130            225960 ns/op          289768 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1150            398592 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3466            137483 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2060            231136 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1362            338158 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7194             67031 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2125            225489 ns/op          289768 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1294            360818 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3472            143968 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2576            179301 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1422            330419 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7110             68171 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2070            226876 ns/op          289772 B/op          4 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit               1298            360525 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3436            139234 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             2269            202423 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1364            357154 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7046             70285 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2047            280990 ns/op          289774 B/op          4 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/wideSparse/fit                730           1063349 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels            3310            144443 ns/op            8368 B/op          3 allocs/op
+BenchmarkCSRNB/wideSparse/proba             1970            280483 ns/op          109360 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/fit               1316            363993 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels            7083             68944 ns/op           10416 B/op          4 allocs/op
+BenchmarkCSRNB/manySparse/proba             2082            233061 ns/op          289771 B/op          4 allocs/op
+PASS
