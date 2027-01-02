@@ -316,6 +316,22 @@ func TestQuantQwen2MoEMetalMappedGGUF(t *testing.T) {
 	t.Run("Q8_0Down", func(t *testing.T) { testQuantMoEMetalMappedGGUF(t, "qwen2moe", 16, 4, gguf.Q8_0) })
 }
 
+func checkMoELogits(t *testing.T, name string, got, want []float32, limit float64) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: got %d logits, want %d", name, len(got), len(want))
+	}
+	var error2, magnitude2 float64
+	for i, v := range want {
+		delta := float64(got[i]) - float64(v)
+		error2 += delta * delta
+		magnitude2 += float64(v) * float64(v)
+	}
+	if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > limit {
+		t.Fatalf("%s NRMSE: %g, limit %g", name, nrmse, limit)
+	}
+}
+
 func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, downType gguf.QuantType) {
 	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
@@ -535,31 +551,35 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 			t.Fatal(err)
 		}
 		want := ref.Storage().F32()
-		var error2, magnitude2 float64
-		for i, value := range append(got, next...) {
-			delta := float64(value - want[i])
-			error2 += delta * delta
-			magnitude2 += float64(want[i] * want[i])
-		}
-		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > 0.003 {
-			t.Fatalf("%s Metal prefill and decode NRMSE: %g", arch, nrmse)
-		}
-		// The decode row runs different kernels from prefill, such as the
-		// packed shared expert, so check it on its own.
-		error2, magnitude2 = 0, 0
-		for i, value := range next {
-			delta := float64(value - want[len(got)+i])
-			error2 += delta * delta
-			magnitude2 += float64(want[len(got)+i] * want[len(got)+i])
-		}
+		checkMoELogits(t, arch+" Metal prefill and decode", append(got, next...), want, 0.003)
 		// The shared expert is a small part of each logit. Qwen2-MoE decodes
 		// near 4e-4, and a shared expert that reads half its width gives 2e-3.
 		limit := 0.003
 		if arch == "qwen2moe" {
 			limit = 0.001
 		}
-		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > limit {
-			t.Fatalf("%s Metal decode NRMSE: %g", arch, nrmse)
+		checkMoELogits(t, arch+" Metal decode", next, want[len(got):], limit)
+
+		// SIMD prefill can round both K-quant operands to half. Decode
+		// uses float inputs, so anchor it to the reference forward pass.
+		oracle, err := model.Forward(backend.NewContext().WithBackend(backend.Reference()), withNext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full := oracle.Storage().F32()
+		if len(full) != len(withNext)*model.Config.Vocab {
+			t.Fatalf("reference has %d logits, want %d", len(full), len(withNext)*model.Config.Vocab)
+		}
+		checkMoELogits(t, arch+" CPU prefill vs reference", want, full, 0.001)
+		// Bound isolated errors that a global average could hide.
+		maxError := 1e-4
+		if _, accelerated := cpu.(backend.QuantMatMuler); accelerated && arch == "qwen2moe" {
+			maxError = 0.005
+		}
+		for i, v := range full {
+			if diff := math.Abs(float64(v - want[i])); diff > maxError {
+				t.Fatalf("%s CPU prefill logit %d differs from reference by %g", arch, i, diff)
+			}
 		}
 		cache := model.NewCache()
 		ctx := backend.NewContext().WithBackend(cpu)
@@ -568,9 +588,13 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 			if err != nil {
 				t.Fatal(err)
 			}
-			for j, v := range row.Storage().F32() {
-				if math.Abs(float64(v-want[i*model.Config.Vocab+j])) > 1e-4 {
-					t.Fatalf("mapped CPU decode row %d logit %d differs from forward", i, j)
+			logits := row.Storage().F32()
+			if len(logits) != model.Config.Vocab {
+				t.Fatalf("CPU decode row %d has %d logits, want %d", i, len(logits), model.Config.Vocab)
+			}
+			for j, v := range logits {
+				if diff := math.Abs(float64(v - full[i*model.Config.Vocab+j])); math.IsNaN(diff) || diff > 1e-4 {
+					t.Fatalf("mapped CPU decode row %d logit %d differs from reference by %g", i, j, diff)
 				}
 			}
 		}
