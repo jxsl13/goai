@@ -85,3 +85,40 @@ func TestLloydRepeatedRealSums(t *testing.T) {
 		t.Fatal("addition order changed", err)
 	}
 }
+
+func TestLloydRepeatedPrefix(t *testing.T) {
+	// Empty rows, a repeated interior row, and an incomplete final copy.
+	rows := [][]float64{{0, 0, 0}, {.5, 0, 0}, {0, 1.25, 2}, {.5, 0, 0}, {0, 0, -.75}}
+	x := make([][]float64, 513)
+	for i := range x {
+		x[i] = rows[i%len(rows)]
+	}
+	a := olsCSR(x)
+	p := indexedLloyd{csr: &a}
+	p.groupCSR()
+	if p.period != len(rows) || p.owner != nil {
+		t.Fatalf("period %d, owners %d", p.period, len(p.owner))
+	}
+	check := func() {
+		t.Helper()
+		for _, steps := range []int{2, 10} {
+			init := rows[:3]
+			want, labels := exhaustiveLloyd(x, init, steps)
+			got, ids, err := KMeansCSR(a, init, steps)
+			if err != nil || !slices.Equal(ids, labels) || !slices.EqualFunc(got, want, slices.Equal[[]float64]) {
+				t.Fatalf("steps=%d CSR differs: %v", steps, err)
+			}
+		}
+	}
+	check()
+	// Change just the last value, column, or row boundary. A match on
+	// the sampled rows must never suppress the final observation.
+	for _, last := range [][]float64{{0, 1.25, 3}, {1.25, 0, 2}, {0, 1.25, 0}} {
+		x[len(x)-1] = last
+		a = olsCSR(x)
+		if a.repeatedPrefix() != 0 {
+			t.Fatal("accepted a nonperiodic tail")
+		}
+		check()
+	}
+}
