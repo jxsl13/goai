@@ -15,6 +15,49 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## ARM64 adapter updates on Apple M2 Pro, 2027-01-02
+
+A single-worker profile of prepared FP32 LoRA updates put 14% of
+samples directly in the forward adapter method and 14% in the first
+adapter weight gradient kernel. An experiment reversing that matrix
+product slowed rank 8 and gave no consistent rank-16 gain, so the
+original matrix dispatch remains. The workspace now vectorizes the
+addition of the adapter contribution and scaling of the cotangent.
+Forward uses FP64 fused multiply-add with a final FP32 store. At
+scales 1 and 2, the product has at most 24 significant bits and one
+FP32 fused multiply-add gives the same rounded sum. The backward pass
+keeps FP32 multiplication. Short tails retain scalar execution.
+
+Median microseconds per prepared update on eight workers follow.
+The [prepared adapter procedure](#prepared-lora-and-qlora-updates-on-apple-m2-pro-2027-01-02)
+defines the fixtures, NF4 export, cached projection and AdamW step.
+All implementations use effective scale 2, including PyTorch 2.12.1
+eager CPU with fused AdamW. Accelerate controls its own worker count.
+
+| Base | Rows × width × rank | CPU before | CPU after | BLAS before | BLAS after | PyTorch |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Dense | 16 × 1024 × 8 | 105.91 | 83.94 | 41.38 | 29.32 | 168.95 |
+| NF4 | 16 × 1024 × 8 | 105.77 | 84.44 | 41.54 | 29.33 | 163.99 |
+| Dense | 64 × 512 × 16 | 142.24 | 119.01 | 51.93 | 32.34 | 161.69 |
+| NF4 | 64 × 512 × 16 | 142.38 | 119.67 | 52.30 | 32.52 | 164.49 |
+
+Across one and eight workers the [final control](../internal/benchcompare/leadership/evidence/m2-adapter-vector-20270102/control.csv)
+improved every median by 1.17–1.26× on pure Go and 1.41–1.61× with
+BLAS. The general vector path accounted for most of the gain. The
+scale shortcut added up to 4% over that pilot. PyTorch still led the
+single-worker pure Go rank-16 cases by about 1.34×. At rank 8 the
+single-worker results were close and the lead reversed between the
+[first sweep](../internal/benchcompare/leadership/evidence/m2-adapter-vector-20270102/timings.csv)
+and the control. BLAS led cached PyTorch by 2.75–5.76×. Tests compare
+against the tape and scalar arithmetic, including in-place addition,
+subnormals, cancellation, exceptional inputs and odd lengths.
+
+Use Go 1.27.5 to build the CPU and BLAS nn test binaries from
+`021d134e8` and the new revision. Using the same exported NF4 files,
+run `python internal/benchcompare/adapter_batch_compare.py --vector /tmp/adapter-nf4 /tmp/old-cpu /tmp/old-blas /tmp/new-cpu /tmp/new-blas`.
+Optionally append CPU and BLAS pilot binaries with the scale shortcut
+disabled. Each of eight alternating rounds measures 128 warm updates.
+
 ## Prepared LoRA and QLoRA updates on Apple M2 Pro, 2027-01-02
 
 For repeated updates on fixed activations, call `Prepare(x)` on a
