@@ -15,6 +15,80 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## TIES checkpoint merging on Apple M2 Pro, 2027-01-02
+
+TIES merges fine-tunes by keeping each task's largest changes, electing
+a sign for each weight and averaging the changes that agree. The new
+implementation selects a magnitude threshold by counting leading bits
+and refining only the bucket containing the cutoff. Equal magnitudes
+retain their original index order. Small tensors and NaNs still use the
+index comparator. At full density, bounded tiles replace all full-size
+task vectors. Both densities accumulate the election and the two
+possible means in model order.
+
+Merging four FP16 fine-tunes of a 1,024 × 512 projection with eight
+workers at 20% density fell from 59.59 to 4.34 ms. Allocation fell from
+55.58 to 19.94 MB per merge. At full density it fell from 38.80 to
+1.05 MB including the result. These are heap bytes allocated per call.
+Trimmed merges still store one full vector per model, and the temporary
+bucket size depends on the distribution of magnitudes.
+
+Relative to `fea324208`, trimmed merges improved 2.33–13.72× and
+untrimmed merges improved 3.41–31.97×. GoAI beat the faster tested
+PyTorch 2.12.1 CPU implementation in all 28 cases by 1.46–5.62×.
+The measurements exclude training and checkpoint I/O.
+
+Median milliseconds per merge over eight rounds of two calls, reversing
+implementation order each round. Shapes list parameter count, rows
+and columns. The cutoff pilot trims in place with the original merge
+loops. PyTorch starts with pre-batched weights. Stable uses FP64 deltas
+and cumulative counts to preserve index priority at the cutoff. Native
+uses the original dtype and unsorted top-k indices, which can select
+different tied entries. Both use a scale of 0.9.
+
+| Workers | Type | Shape | Layout | Kept | Before | Cutoff | After | Torch stable | Native |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | F16 | 1 × 1024 × 512 | dense | 20% | 60.089 | 38.206 | 16.744 | 40.776 | 29.426 |
+| 1 | F16 | 1 × 1024 × 512 | dense | 100% | 30.047 | 29.456 | 4.748 | 9.577 | 7.115 |
+| 1 | BF16 | 1 × 1024 × 512 | dense | 20% | 61.172 | 38.725 | 18.095 | 38.998 | 32.545 |
+| 1 | BF16 | 1 × 1024 × 512 | dense | 100% | 29.463 | 28.227 | 4.599 | 9.914 | 10.252 |
+| 1 | F32 | 1 × 1024 × 512 | dense | 20% | 45.833 | 22.180 | 16.024 | 38.815 | 28.914 |
+| 1 | F32 | 1 × 1024 × 512 | dense | 100% | 14.531 | 13.943 | 4.267 | 9.446 | 7.551 |
+| 1 | F64 | 1 × 1024 × 512 | dense | 20% | 47.378 | 22.905 | 15.469 | 38.254 | 32.131 |
+| 1 | F64 | 1 × 1024 × 512 | dense | 100% | 14.796 | 13.851 | 3.637 | 8.963 | 8.996 |
+| 1 | F32 | 1 × 4096 × 16 | adapter | 20% | 5.829 | 2.883 | 2.065 | 4.812 | 3.701 |
+| 1 | F32 | 1 × 4096 × 16 | adapter | 100% | 2.017 | 1.797 | 0.541 | 1.128 | 0.916 |
+| 1 | BF16 | 1 × 512 × 512 | transpose | 20% | 30.238 | 19.433 | 10.731 | 18.764 | 15.651 |
+| 1 | BF16 | 1 × 512 × 512 | transpose | 100% | 14.679 | 14.397 | 3.003 | 5.062 | 5.236 |
+| 1 | F64 | 32 × 128 × 128 | dense | 20% | 42.069 | 23.059 | 15.701 | 37.539 | 31.358 |
+| 1 | F64 | 32 × 128 × 128 | dense | 100% | 14.384 | 13.527 | 3.638 | 8.994 | 9.045 |
+| 8 | F16 | 1 × 1024 × 512 | dense | 20% | 59.589 | 37.901 | 4.344 | 13.129 | 9.371 |
+| 8 | F16 | 1 × 1024 × 512 | dense | 100% | 29.793 | 29.482 | 0.933 | 3.835 | 2.514 |
+| 8 | BF16 | 1 × 1024 × 512 | dense | 20% | 60.831 | 38.156 | 4.704 | 12.669 | 10.375 |
+| 8 | BF16 | 1 × 1024 × 512 | dense | 100% | 29.299 | 28.830 | 0.916 | 4.013 | 3.261 |
+| 8 | F32 | 1 × 1024 × 512 | dense | 20% | 45.814 | 22.542 | 4.245 | 12.807 | 9.595 |
+| 8 | F32 | 1 × 1024 × 512 | dense | 100% | 15.068 | 14.554 | 0.912 | 3.847 | 2.676 |
+| 8 | F64 | 1 × 1024 × 512 | dense | 20% | 47.542 | 22.499 | 4.026 | 12.475 | 10.740 |
+| 8 | F64 | 1 × 1024 × 512 | dense | 100% | 15.260 | 14.648 | 0.939 | 3.310 | 3.490 |
+| 8 | F32 | 1 × 4096 × 16 | adapter | 20% | 5.825 | 2.919 | 0.908 | 2.918 | 2.062 |
+| 8 | F32 | 1 × 4096 × 16 | adapter | 100% | 1.954 | 1.797 | 0.181 | 1.163 | 1.019 |
+| 8 | BF16 | 1 × 512 × 512 | transpose | 20% | 30.238 | 19.269 | 3.045 | 6.951 | 5.895 |
+| 8 | BF16 | 1 × 512 × 512 | transpose | 100% | 14.763 | 14.279 | 0.759 | 2.490 | 2.094 |
+| 8 | F64 | 32 × 128 × 128 | dense | 20% | 7.278 | 4.183 | 3.119 | 9.287 | 7.437 |
+| 8 | F64 | 32 × 128 × 128 | dense | 100% | 3.252 | 2.780 | 0.845 | 3.525 | 3.482 |
+
+With Go 1.27.5, build the test binary below and repeat at the baseline
+with only `nn/ties_training_bench_test.go` copied in, writing to
+`/tmp/before`. The two binaries reproduce the main comparison. The
+optional third argument accepts an intermediate cutoff pilot.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/ties_compare.py /tmp/before /tmp/after
+```
+
+[Merge timings and allocations](../internal/benchcompare/leadership/evidence/m2-ties-20270102/timings.csv)
+
 ## Weight averaging on Apple M2 Pro, 2027-01-02
 
 Exponential moving averages (EMA) and stochastic weight averaging

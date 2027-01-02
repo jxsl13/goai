@@ -51,92 +51,13 @@ func TIESMerge(base []*tensor.Tensor, models [][]*tensor.Tensor, density, lambda
 	}
 
 	out := make([]*tensor.Tensor, len(base))
-	// Each parameter's merged tensor is independent (out[i] depends only on base[i] and
-	// models[·][i]; trimTopK is pure), so the per-tensor work — dominated by the top-k
-	// magnitude sort — fans out across cores. The math is unchanged, so the result is
-	// identical regardless of scheduling.
+	// Parallelize across parameters when possible, otherwise across
+	// independent task vectors and disjoint output ranges.
 	do := func(i int) {
 		b := base[i]
 		n := b.Numel()
-		shape := b.Shape()
-
-		// base + trimmed task vectors, flattened. Typed contiguous fast path
-		// (§base-perf; model-merge sibling of SLERP/DARE): read the dense backing slice
-		// directly. F32 widens through float64 exactly as AtF64 does, so bflat is
-		// bit-identical to the generic walk.
-		bflat := make([]float64, n)
-		if bf := flatF64(b); bf != nil {
-			copy(bflat, bf)
-		} else if bf := flatF32(b); bf != nil {
-			for p := range bflat {
-				bflat[p] = float64(bf[p])
-			}
-		} else {
-			for p := range n {
-				bflat[p] = b.AtF64(tensor.Unravel(p, shape)...)
-			}
-		}
-		keep := int(math.Ceil(density * float64(n)))
-		keep = max(1, min(keep, n))
-		trimmed := make([][]float64, len(models)) // [t][p] trimmed τ̂
-		for t := range models {
-			tau := make([]float64, n)
-			//perfscan:ignore PS3016 offline one-time TIES model-merge; trip=few models
-			mt := models[t][i]
-			if mf := flatF64(mt); mf != nil {
-				for p := range tau {
-					tau[p] = mf[p] - bflat[p]
-				}
-			} else if mf := flatF32(mt); mf != nil {
-				for p := range tau {
-					tau[p] = float64(mf[p]) - bflat[p]
-				}
-			} else {
-				for p := range n {
-					tau[p] = mt.AtF64(tensor.Unravel(p, shape)...) - bflat[p]
-				}
-			}
-			trimmed[t] = trimTopK(tau, keep)
-		}
-
-		// elect sign + disjoint mean per coordinate
-		res := tensor.New(b.Dtype(), shape)
-		rf64, rf32 := flatF64(res), flatF32(res) // res is fresh + contiguous
-		for p := range n {
-			var sum float64
-			//perfscan:ignore PS3010 offline model-merge sum over handful of models; not hot
-			for t := range models {
-				//perfscan:ignore PS1010,PS3016 offline one-time model-merge over small model list | offline one-time model-merge bounds-check
-				sum += trimmed[t][p]
-			}
-			var merged float64
-			if sum != 0 { // γ = sign(sum); sum==0 → no elected sign → 0
-				want := math.Signbit(sum) // true = negative
-				var agg float64
-				var cnt int
-				for t := range models {
-					//perfscan:ignore PS1010 offline one-time model-merge over small model list
-					v := trimmed[t][p]
-					if v != 0 && math.Signbit(v) == want {
-						agg += v
-						cnt++
-					}
-				}
-				if cnt > 0 {
-					merged = agg / float64(cnt)
-				}
-			}
-			val := bflat[p] + lambda*merged
-			switch {
-			case rf64 != nil:
-				rf64[p] = val
-			case rf32 != nil:
-				rf32[p] = float32(val)
-			default:
-				res.SetF64(val, tensor.Unravel(p, shape)...)
-			}
-		}
-		out[i] = res
+		keep := max(1, min(int(math.Ceil(density*float64(n))), n))
+		out[i] = mergeTIES(b, models, i, keep, lambda, len(base) == 1)
 	}
 	workers := min(runtime.GOMAXPROCS(0), len(base))
 	if workers > 1 {
@@ -145,7 +66,7 @@ func TIESMerge(base []*tensor.Tensor, models [][]*tensor.Tensor, density, lambda
 		for range workers {
 			wg.Go(func() {
 				for {
-					i := int(next.Add(1)) - 1 // work-steal (the top-k sorts dominate)
+					i := int(next.Add(1)) - 1
 					if i >= len(base) {
 						return
 					}
@@ -166,20 +87,19 @@ func TIESMerge(base []*tensor.Tensor, models [][]*tensor.Tensor, density, lambda
 // reset to 0 (ties broken by index order, keeping exactly `keep` nonzeros where
 // the originals were nonzero).
 func trimTopK(v []float64, keep int) []float64 {
+	out := append([]float64(nil), v...)
+	trimTIES(out, keep)
+	return out
+}
+
+// Keep the original comparator for small tensors and unordered NaNs.
+func trimIndexed(v []float64, keep int) {
 	n := len(v)
-	if keep >= n {
-		return append([]float64(nil), v...)
-	}
+
 	idx := make([]int, n)
 	for i := range idx {
 		idx[i] = i
 	}
-	// Dominant cost of TIESMerge. `res` below sets only the top-`keep` positions and is
-	// ORDER-INDEPENDENT (each idx[k] is a distinct destination), so only the top-keep SET
-	// is needed, not its sorted order — a quickselect partitions idx[:keep] to that set in
-	// average O(n) instead of the O(n log n) full sort. Rank by descending |v| with a strict
-	// TOTAL order (on |v| ties break by ascending index): the top-keep set is then uniquely
-	// determined, so the result is bit-identical to the previous full sort's idx[:keep].
 	less := func(a, b int) bool {
 		xa, xb := math.Abs(v[a]), math.Abs(v[b])
 		if xa != xb {
@@ -188,11 +108,9 @@ func trimTopK(v []float64, keep int) []float64 {
 		return a < b
 	}
 	selectTopK(idx, keep, less)
-	res := make([]float64, n)
-	for k := range keep {
-		res[idx[k]] = v[idx[k]]
+	for _, i := range idx[keep:] {
+		v[i] = 0
 	}
-	return res
 }
 
 // selectTopK partitions a in place so that a[:k] holds the k elements that rank BEFORE the

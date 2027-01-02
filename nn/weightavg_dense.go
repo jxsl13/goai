@@ -58,9 +58,10 @@ func foldTyped[T float32 | float64](p *tensor.Tensor, avg []float64, op weightFo
 		foldRange[T](p, avg, 0, len(avg), op, rate)
 		return
 	}
-	parStep(len(avg), func(lo, hi int) { foldRange[T](p, avg, lo, hi, op, rate) })
+	parStep(len(avg), func(lo, hi int) { foldRange[T](p, avg[lo:hi], lo, hi, op, rate) })
 }
 
+// The destination holds only the requested logical range of p.
 func foldRange[T float32 | float64](p *tensor.Tensor, avg []float64, lo, hi int, op weightFold, rate float64) {
 	var buf [stepTile]T
 	dense := p.IsContiguous()
@@ -76,7 +77,7 @@ func foldRange[T float32 | float64](p *tensor.Tensor, avg []float64, lo, hi int,
 			x = buf[:end-i]
 			loadStepRow(x, p, i/cols, col)
 		}
-		foldTile(avg[i:end], x, op, rate)
+		foldTile(avg[i-lo:end-lo], x, op, rate)
 		i = end
 	}
 }
