@@ -2,6 +2,7 @@ package cpu
 
 import (
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -9,7 +10,7 @@ import (
 // devirtualized to typed slices but single-threaded; on a DRAM-resident tensor a single core cannot
 // saturate memory bandwidth, so fanning the flat range across cores lifts the aggregate bandwidth (the
 // same reason the elementwise Add/Mul and Where kernels parallelize). Bit-exact with the reference:
-// alpha·x+y is formed in float64 on both dtypes and the F32 path rounds only the stored result, exactly
+// alpha·x+y is formed in float64 and rounded only on storage, exactly
 // as the ref; Alpha is normalized through AXPYAttrs.WithDefaults() (0→1) identically. Shape/dtype
 // mismatches and exotic dtypes delegate to the reference kernel.
 func axpyKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
@@ -19,6 +20,11 @@ func axpyKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 			pa, _ := attrs.(backend.AXPYAttrs)
 			alpha := pa.WithDefaults().Alpha
 			switch x.Dtype() {
+			case tensor.F16, tensor.BF16:
+				out := tensor.NewOn(ctx.Device(), x.Dtype(), x.Shape())
+				xs, ys, dst := halfInput(x), halfInput(y), halfInput(out)
+				parallel(len(dst), func(lo, hi int) { half.ScaleAdd(dst[lo:hi], xs[lo:hi], ys[lo:hi], alpha, x.Dtype() == tensor.BF16) })
+				return []*tensor.Tensor{out}, nil
 			case tensor.F64:
 				xs, ys := x.Contiguous().Storage().F64(), y.Contiguous().Storage().F64()
 				out := tensor.NewOn(ctx.Device(), tensor.F64, x.Shape())
@@ -46,7 +52,13 @@ func axpyKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 }
 
 func init() {
+	std.add(backend.OpAXPY, tensor.F16, axpyKernelCPU)
+	std.add(backend.OpAXPY, tensor.BF16, axpyKernelCPU)
 	//perfscan:ignore PS3052 false-positive: kernel registration init, one-time
 	std.add(backend.OpAXPY, tensor.F64, axpyKernelCPU)
 	std.add(backend.OpAXPY, tensor.F32, axpyKernelCPU)
 }
+
+// ExactF32ProjectionRows reports whether pruning ignored rows preserves
+// the ordered FP64 reductions in FP32 linear projection gradients.
+func (*Backend) ExactF32ProjectionRows() bool { return !f32NativeKernels }

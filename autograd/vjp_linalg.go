@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -19,6 +20,11 @@ func scaleInto(dst, src *tensor.Tensor, scale float64) {
 	n := src.Numel()
 	sc := src.Contiguous()
 	switch dst.Dtype() {
+	case tensor.F16, tensor.BF16:
+		if sc.Dtype() == dst.Dtype() {
+			half.ScaleAdd(dst.Storage().U16()[:n], sc.Storage().U16()[:n], nil, scale, dst.Dtype() == tensor.BF16)
+			return
+		}
 	case tensor.F64:
 		if sc.Dtype() == tensor.F64 {
 			ss, ds := sc.Storage().F64(), dst.Storage().F64()

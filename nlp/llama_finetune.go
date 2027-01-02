@@ -13,7 +13,8 @@ import (
 
 // LlamaFineTuneBatch holds the residual after a frozen embedding and
 // leading blocks for one token sequence. Reuse it across optimizer steps
-// on the same sequence. It retains one [tokens, dim] activation matrix.
+// on the same sequence. PrepareFineTune retains one [tokens, dim] matrix.
+// PrepareLoRA also retains the first adapted block’s frozen inputs and projections.
 // Prepare it again after changing frozen weights, configuration or routing.
 // Only update the tensors returned by Params, in place between calls.
 type LlamaFineTuneBatch struct {
@@ -24,7 +25,8 @@ type LlamaFineTuneBatch struct {
 	residual       *tensor.Tensor
 	frozen, blocks int
 	params         []*tensor.Tensor
-	start          int
+	trainable      []*tensor.Tensor
+	qkv            *llamaFrozenQKV
 }
 
 // Params traverses these nested modules. Check them before inspecting
@@ -47,6 +49,10 @@ func (m *Llama) fineTuneReady() bool {
 // The caller may reuse the token slice after this call. Each trainable
 // parameter must have separate storage from every other parameter.
 func (m *Llama) PrepareFineTune(ctx *backend.Context, tokens []int, frozenBlocks int) (*LlamaFineTuneBatch, error) {
+	return m.prepareFineTune(ctx, tokens, frozenBlocks, nil)
+}
+
+func (m *Llama) prepareFineTune(ctx *backend.Context, tokens []int, frozenBlocks int, adapters []*tensor.Tensor) (*LlamaFineTuneBatch, error) {
 	if !m.fineTuneReady() || frozenBlocks < 0 || frozenBlocks > len(m.Blocks) {
 		return nil, fmt.Errorf("nlp: invalid Llama or frozen block count %d", frozenBlocks)
 	}
@@ -63,26 +69,29 @@ func (m *Llama) PrepareFineTune(ctx *backend.Context, tokens []int, frozenBlocks
 	start := len(params)
 	params = appendLlamaBlockParams(params, m.Blocks[frozenBlocks:])
 	params = append(params, m.Norm.Gamma, m.Out)
-	// A tied output could change the cached input on the next step.
-	// Also reject duplicate trainable storage to avoid two optimizer writes.
-	seen := make(map[*tensor.Storage]bool, len(params))
+	trainable := params[start:]
+	if adapters != nil {
+		trainable = adapters
+	}
+	// Tied base storage is safe only when every use remains frozen.
+	counts := make(map[*tensor.Storage]int, len(params))
 	for i, p := range params {
 		if p == nil {
 			return nil, fmt.Errorf("nlp: nil Llama parameter %d", i)
 		}
-		if i >= start {
-			if seen[p.Storage()] {
-				return nil, fmt.Errorf("nlp: shared Llama fine-tuning parameter %d", i)
-			}
-			if p.Dtype() == tensor.F32 {
-				for _, q := range params[:i] {
-					if q.Dtype() == tensor.F32 && strided.OverlapF32(p.Storage().F32(), q.Storage().F32()) {
-						return nil, fmt.Errorf("nlp: overlapping Llama fine-tuning parameter %d", i)
-					}
+		counts[p.Storage()]++
+	}
+	for i, p := range trainable {
+		if counts[p.Storage()] != 1 {
+			return nil, fmt.Errorf("nlp: shared Llama fine-tuning parameter %d", i)
+		}
+		if p.Dtype() == tensor.F32 {
+			for _, q := range params {
+				if p != q && q.Dtype() == tensor.F32 && strided.OverlapF32(p.Storage().F32(), q.Storage().F32()) {
+					return nil, fmt.Errorf("nlp: overlapping Llama fine-tuning parameter %d", i)
 				}
 			}
 		}
-		seen[p.Storage()] = true
 	}
 	ctx = ctx.WithRecorder(nil)
 	x, err := m.Embed(ctx, tokens)
@@ -102,14 +111,14 @@ func (m *Llama) PrepareFineTune(ctx *backend.Context, tokens []int, frozenBlocks
 	return &LlamaFineTuneBatch{
 		model: m, config: m.Config, routing: slices.Clone(m.LayerBackends),
 		ctx: ctx, residual: x, frozen: frozenBlocks, blocks: len(m.Blocks),
-		params: params, start: start,
+		params: params, trainable: trainable,
 	}, nil
 }
 
-// Params returns the trainable blocks, final normalization and output
-// parameters in [Llama.Params] order. Frozen parameters are excluded.
+// Params returns the trainable tensors in [Llama.Params] order.
+// For [Llama.PrepareLoRA] only adapter matrices are included.
 func (b *LlamaFineTuneBatch) Params() []*tensor.Tensor {
-	return slices.Clone(b.params[b.start:])
+	return slices.Clone(b.trainable)
 }
 
 // LossAndGrad evaluates the trainable layers on the prepared sequence.
@@ -131,8 +140,20 @@ func (b *LlamaFineTuneBatch) LossAndGrad(targets *tensor.Tensor, opts ...nn.CEOp
 	rec := b.ctx.WithRecorder(tape)
 	x := b.residual
 	var err error
+	saved := b.qkv
 	for layer := b.frozen; layer < b.blocks; layer++ {
-		x, err = m.forwardBlock(rec, x, layer, nil)
+		var selected *tensor.Tensor
+		if b.qkv != nil && layer == b.blocks-1 && a.HasIgnoreIndex && a.Reduction != backend.ReductionNone &&
+			len(b.routing) == 0 && !b.ctx.HasOpBackendOverrides() && b.ctx.Backend.Name() == backend.CPU {
+			// Native FP32 may regroup a weight gradient when the number
+			// of rows changes. Keep its original contraction shape.
+			exact, ok := b.ctx.Backend.(interface{ ExactF32ProjectionRows() bool })
+			if x.Dtype() != tensor.F32 || ok && exact.ExactF32ProjectionRows() {
+				targets, selected = llamaResponseRows(targets, a.IgnoreIndex)
+			}
+		}
+		x, err = m.forwardBlockPrepared(rec, x, layer, nil, saved, selected)
+		saved = nil
 		if err != nil {
 			return nil, nil, err
 		}
@@ -178,5 +199,5 @@ func (b *LlamaFineTuneBatch) LossAndGrad(targets *tensor.Tensor, opts ...nn.CEOp
 	if err != nil {
 		return nil, nil, err
 	}
-	return m.finishLlamaLoss(b.ctx, tape, h, targets, b.params[b.start:], a)
+	return m.finishLlamaLoss(b.ctx, tape, h, targets, b.trainable, a)
 }

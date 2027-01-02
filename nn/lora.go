@@ -54,6 +54,13 @@ func (l *LoRALinear) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Te
 	if err != nil {
 		return nil, err
 	}
+	return l.ForwardWithBase(ctx, x, base)
+}
+
+// ForwardWithBase adds the current adapter contribution to an existing
+// x·W projection. The base is a separate graph input. A detached base
+// contributes no gradient to x or W, so use it only for frozen inputs.
+func (l *LoRALinear) ForwardWithBase(ctx *backend.Context, x, base *tensor.Tensor) (*tensor.Tensor, error) {
 	//perfscan:ignore PS3024 x·A matmul dispatch, matmul-dominated forward
 	xa, err := l.exec(ctx, backend.OpMatMul, nil, x, l.A)
 	if err != nil {

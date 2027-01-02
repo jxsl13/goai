@@ -71,12 +71,13 @@ type LlamaConfig struct {
 
 // LlamaBlock is one pre-norm Llama transformer block.
 type LlamaBlock struct {
-	AttnNorm       *nn.RMSNorm    // RMSNorm before attention
-	Wq, Wk, Wv, Wo *tensor.Tensor // attention projections (no bias); Wk/Wv are [dim, KVHeads·headDim]
-	Bq, Bk, Bv     *tensor.Tensor // optional q/k/v projection biases (Qwen2/Qwen2.5 family); nil for Llama/Mistral
-	QNorm, KNorm   *nn.RMSNorm    // optional per-head query/key RMSNorm applied before RoPE (Qwen3); nil otherwise
-	FFNNorm        *nn.RMSNorm    // RMSNorm before the FFN
-	FFN            *nn.SwiGLU     // SwiGLU feed-forward
+	LoRA           map[string]*nn.LoRALinear // optional attention adapters keyed by q, k, v and o
+	AttnNorm       *nn.RMSNorm               // RMSNorm before attention
+	Wq, Wk, Wv, Wo *tensor.Tensor            // attention projections (no bias); Wk/Wv are [dim, KVHeads·headDim]
+	Bq, Bk, Bv     *tensor.Tensor            // optional q/k/v projection biases (Qwen2/Qwen2.5 family); nil for Llama/Mistral
+	QNorm, KNorm   *nn.RMSNorm               // optional per-head query/key RMSNorm applied before RoPE (Qwen3); nil otherwise
+	FFNNorm        *nn.RMSNorm               // RMSNorm before the FFN
+	FFN            *nn.SwiGLU                // SwiGLU feed-forward
 }
 
 func (c LlamaConfig) kvHeads() int {
@@ -355,6 +356,10 @@ func (m *Llama) hiddenFromEmbedTaps(ctx *backend.Context, x *tensor.Tensor, capt
 // The optional capture observes the post-RoPE key and value rows used by Prefill.
 // Forward, ForwardExit, residual observation and prefill all share this exact path.
 func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, capture func(layer int, k, v *tensor.Tensor)) (*tensor.Tensor, error) {
+	return m.forwardBlockPrepared(ctx, x, layer, capture, nil, nil)
+}
+
+func (m *Llama) forwardBlockPrepared(ctx *backend.Context, x *tensor.Tensor, layer int, capture func(layer int, k, v *tensor.Tensor), saved *llamaFrozenQKV, selected *tensor.Tensor) (*tensor.Tensor, error) {
 	cfg := m.Config
 	kv := cfg.kvHeads()
 	b := m.Blocks[layer]
@@ -362,11 +367,17 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true, Scale: cfg.attnScale()}
 
 	// attention sublayer: x += Wo·Attn(RoPE(Wq·x̄), RoPE(Wk·x̄), Wv·x̄), x̄=RMSNorm(x)
-	xb, err := b.AttnNorm.Forward(layerCtx, x)
-	if err != nil {
-		return nil, err
+	var q, k, v *tensor.Tensor
+	var err error
+	if saved != nil {
+		q, k, v, err = saved.apply(layerCtx, b)
+	} else {
+		xb, e := b.AttnNorm.Forward(layerCtx, x)
+		if e != nil {
+			return nil, e
+		}
+		q, k, v, err = b.projectQKV(layerCtx, xb)
 	}
-	q, k, v, err := b.projectQKV(layerCtx, xb)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +411,19 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	if err != nil {
 		return nil, err
 	}
-	o, err := project(layerCtx, a, b.Wo)
+	// Attention needs the entire prompt. After the last attention
+	// operation all remaining transformations are independent by row.
+	if selected != nil {
+		a, err = exec1(layerCtx, backend.OpEmbed, nil, a, selected)
+		if err != nil {
+			return nil, err
+		}
+		x, err = exec1(layerCtx, backend.OpEmbed, nil, x, selected)
+		if err != nil {
+			return nil, err
+		}
+	}
+	o, err := b.projection(layerCtx, a, b.Wo, "o")
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +452,22 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 }
 
 func (b *LlamaBlock) projectQKV(ctx *backend.Context, x *tensor.Tensor) (q, k, v *tensor.Tensor, err error) {
+	if len(b.LoRA) == 0 {
+		return b.baseQKV(ctx, x)
+	}
+	q, err = b.projection(ctx, x, b.Wq, "q")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	k, err = b.projection(ctx, x, b.Wk, "k")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	v, err = b.projection(ctx, x, b.Wv, "v")
+	return q, k, v, err
+}
+
+func (b *LlamaBlock) baseQKV(ctx *backend.Context, x *tensor.Tensor) (q, k, v *tensor.Tensor, err error) {
 	if projected, handled, err := backend.TryParallelMatMul(ctx, x, b.Wq, b.Wk, b.Wv); handled {
 		return projected[0], projected[1], projected[2], err
 	}
@@ -499,6 +538,7 @@ func appendLlamaBlockParams(ps []*tensor.Tensor, blocks []*LlamaBlock) []*tensor
 			}
 		}
 		ps = append(ps, b.FFN.Params()...)
+		ps = b.adapterParams(ps)
 	}
 	return ps
 }

@@ -121,3 +121,27 @@ func TestProdVJPF32Parity(t *testing.T) {
 	}
 	moeAssertClose(t, "prod.gin", o32[0], o64[0])
 }
+
+func TestScaleIntoHalfParity(t *testing.T) {
+	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
+		src, err := tensor.Randn(dt, 23, tensor.Shape{513, 7}).Transpose(0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := tensor.New(dt, src.Shape())
+		want := tensor.New(dt, src.Shape())
+		for _, scale := range []float64{0, -1.23, 1.0 / 3, 1e-8, 1e6} {
+			scaleInto(dst, src, scale)
+			for i := range src.Shape()[0] {
+				for j := range src.Shape()[1] {
+					want.SetF64(src.AtF64(i, j)*scale, i, j)
+				}
+			}
+			for i, v := range dst.Storage().U16()[:dst.Numel()] {
+				if v != want.Storage().U16()[i] {
+					t.Fatalf("%v scale %g element %d mismatch", dt, scale, i)
+				}
+			}
+		}
+	}
+}

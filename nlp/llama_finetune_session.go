@@ -96,7 +96,7 @@ func (b *LlamaFineTuneBatch) NewAdamWSession(config GPTAdamWConfig) (*LlamaFineT
 // update. The returned loss is independent of subsequent steps. Supply
 // a prepared batch from the same model and freeze depth on each call.
 func (s *LlamaFineTuneSession) Step(b *LlamaFineTuneBatch, targets *tensor.Tensor, opts ...nn.CEOption) (*tensor.Tensor, error) {
-	if s == nil || b == nil || s.model == nil || b.model != s.model || b.frozen != s.frozen || !slices.Equal(b.params[b.start:], s.params) {
+	if s == nil || b == nil || s.model == nil || b.model != s.model || b.frozen != s.frozen || !slices.Equal(b.trainable, s.params) {
 		return nil, fmt.Errorf("nlp: incompatible Llama fine-tuning batch")
 	}
 	s.mu.Lock()
