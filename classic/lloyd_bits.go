@@ -18,6 +18,8 @@ type indexedLloyd struct {
 	owner, weight []int
 	reps          []int
 	unit          bool
+	period        int
+	cycle         []lloydTerm
 }
 
 func newBinaryLloyd(x, centers [][]float64) *indexedLloyd {

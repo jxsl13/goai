@@ -1,0 +1,132 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydRepeated/flags/dense                   327            432843 ns/op          370600 B/op         41 allocs/op
+BenchmarkLloydRepeated/flags/csr                     835            169955 ns/op          235041 B/op         37 allocs/op
+BenchmarkLloydRepeated/wideBits/dense                100           1372044 ns/op         1124408 B/op         57 allocs/op
+BenchmarkLloydRepeated/wideBits/csr                  294            488506 ns/op          584113 B/op         53 allocs/op
+BenchmarkLloydRepeated/sparseBits/dense              228            618524 ns/op          656728 B/op         89 allocs/op
+BenchmarkLloydRepeated/sparseBits/csr                402            353789 ns/op          503889 B/op         85 allocs/op
+BenchmarkLloydRepeated/real/dense                    110           1294395 ns/op          297681 B/op         36 allocs/op
+BenchmarkLloydRepeated/real/csr                      267            541223 ns/op          283169 B/op         36 allocs/op
+BenchmarkLloydRepeated/many/dense                    128           1116734 ns/op          747590 B/op        122 allocs/op
+BenchmarkLloydRepeated/many/csr                      218            655097 ns/op          741889 B/op        122 allocs/op
+BenchmarkLloydRepeated/wide/dense                     84           1559081 ns/op          894819 B/op         52 allocs/op
+BenchmarkLloydRepeated/wide/csr                      222            662981 ns/op          885169 B/op         52 allocs/op
+BenchmarkLloydRepeated/partial/dense                 202            698558 ns/op          228692 B/op         33 allocs/op
+BenchmarkLloydRepeated/partial/csr                   572            245485 ns/op          224688 B/op         33 allocs/op
+BenchmarkLloydRepeated/skew/dense                    265            532434 ns/op          204396 B/op         36 allocs/op
+BenchmarkLloydRepeated/skew/csr                      567            236363 ns/op          202273 B/op         36 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydRepeated/flags/dense                   313            450291 ns/op          370632 B/op         41 allocs/op
+BenchmarkLloydRepeated/flags/csr                     819            178730 ns/op          235073 B/op         37 allocs/op
+BenchmarkLloydRepeated/wideBits/dense                 99           1451657 ns/op         1124440 B/op         57 allocs/op
+BenchmarkLloydRepeated/wideBits/csr                  265            518999 ns/op          584145 B/op         53 allocs/op
+BenchmarkLloydRepeated/sparseBits/dense              200            687555 ns/op          656760 B/op         89 allocs/op
+BenchmarkLloydRepeated/sparseBits/csr                390            390055 ns/op          503921 B/op         85 allocs/op
+BenchmarkLloydRepeated/real/dense                    124           1153321 ns/op          197769 B/op         34 allocs/op
+BenchmarkLloydRepeated/real/csr                      592            239652 ns/op          184897 B/op         34 allocs/op
+BenchmarkLloydRepeated/many/dense                    139           1048062 ns/op          730785 B/op        120 allocs/op
+BenchmarkLloydRepeated/many/csr                      231            697176 ns/op          725537 B/op        120 allocs/op
+BenchmarkLloydRepeated/wide/dense                     85           1855985 ns/op          870161 B/op         50 allocs/op
+BenchmarkLloydRepeated/wide/csr                      213            585148 ns/op          860625 B/op         50 allocs/op
+BenchmarkLloydRepeated/partial/dense                 231            583102 ns/op          187258 B/op         31 allocs/op
+BenchmarkLloydRepeated/partial/csr                  1224            118613 ns/op          183760 B/op         31 allocs/op
+BenchmarkLloydRepeated/skew/dense                    260            532945 ns/op          204468 B/op         36 allocs/op
+BenchmarkLloydRepeated/skew/csr                      601            239003 ns/op          202305 B/op         36 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydRepeated/flags/dense                   314            460184 ns/op          370632 B/op         41 allocs/op
+BenchmarkLloydRepeated/flags/csr                     810            179638 ns/op          235073 B/op         37 allocs/op
+BenchmarkLloydRepeated/wideBits/dense                 98           1434878 ns/op         1124440 B/op         57 allocs/op
+BenchmarkLloydRepeated/wideBits/csr                  285            530019 ns/op          584145 B/op         53 allocs/op
+BenchmarkLloydRepeated/sparseBits/dense              223            663670 ns/op          656760 B/op         89 allocs/op
+BenchmarkLloydRepeated/sparseBits/csr                403            519955 ns/op          503921 B/op         85 allocs/op
+BenchmarkLloydRepeated/real/dense                    100           1416790 ns/op          200862 B/op         34 allocs/op
+BenchmarkLloydRepeated/real/csr                      460            282279 ns/op          184897 B/op         34 allocs/op
+BenchmarkLloydRepeated/many/dense                    144            991964 ns/op          730603 B/op        120 allocs/op
+BenchmarkLloydRepeated/many/csr                      267            536405 ns/op          725537 B/op        120 allocs/op
+BenchmarkLloydRepeated/wide/dense                     90           1433538 ns/op          869630 B/op         50 allocs/op
+BenchmarkLloydRepeated/wide/csr                      301            486739 ns/op          860625 B/op         50 allocs/op
+BenchmarkLloydRepeated/partial/dense                 238            583998 ns/op          187156 B/op         31 allocs/op
+BenchmarkLloydRepeated/partial/csr                  1230            115430 ns/op          183760 B/op         31 allocs/op
+BenchmarkLloydRepeated/skew/dense                    277            512803 ns/op          204336 B/op         36 allocs/op
+BenchmarkLloydRepeated/skew/csr                      612            233784 ns/op          202305 B/op         36 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydRepeated/flags/dense                   309            442643 ns/op          370600 B/op         41 allocs/op
+BenchmarkLloydRepeated/flags/csr                     838            185219 ns/op          235041 B/op         37 allocs/op
+BenchmarkLloydRepeated/wideBits/dense                 97           1634539 ns/op         1124408 B/op         57 allocs/op
+BenchmarkLloydRepeated/wideBits/csr                  292            488102 ns/op          584113 B/op         53 allocs/op
+BenchmarkLloydRepeated/sparseBits/dense              228            653463 ns/op          656728 B/op         89 allocs/op
+BenchmarkLloydRepeated/sparseBits/csr                357            390810 ns/op          503889 B/op         85 allocs/op
+BenchmarkLloydRepeated/real/dense                     88           1392546 ns/op          301313 B/op         36 allocs/op
+BenchmarkLloydRepeated/real/csr                      249            591068 ns/op          283169 B/op         36 allocs/op
+BenchmarkLloydRepeated/many/dense                     97           1361956 ns/op          749411 B/op        122 allocs/op
+BenchmarkLloydRepeated/many/csr                      178            783518 ns/op          741889 B/op        122 allocs/op
+BenchmarkLloydRepeated/wide/dense                     76           1944902 ns/op          895837 B/op         52 allocs/op
+BenchmarkLloydRepeated/wide/csr                      198            718837 ns/op          885169 B/op         52 allocs/op
+BenchmarkLloydRepeated/partial/dense                 186            762166 ns/op          229038 B/op         33 allocs/op
+BenchmarkLloydRepeated/partial/csr                   548            261827 ns/op          224688 B/op         33 allocs/op
+BenchmarkLloydRepeated/skew/dense                    244            594464 ns/op          204581 B/op         36 allocs/op
+BenchmarkLloydRepeated/skew/csr                      512            257138 ns/op          202273 B/op         36 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydRepeated/flags/dense                   265            491150 ns/op          370600 B/op         41 allocs/op
+BenchmarkLloydRepeated/flags/csr                     801            189777 ns/op          235041 B/op         37 allocs/op
+BenchmarkLloydRepeated/wideBits/dense                 94           1686078 ns/op         1124408 B/op         57 allocs/op
+BenchmarkLloydRepeated/wideBits/csr                  259            543394 ns/op          584113 B/op         53 allocs/op
+BenchmarkLloydRepeated/sparseBits/dense              201            735630 ns/op          656728 B/op         89 allocs/op
+BenchmarkLloydRepeated/sparseBits/csr                357            398900 ns/op          503889 B/op         85 allocs/op
+BenchmarkLloydRepeated/real/dense                     92           1530462 ns/op          300523 B/op         36 allocs/op
+BenchmarkLloydRepeated/real/csr                      246            588621 ns/op          283169 B/op         36 allocs/op
+BenchmarkLloydRepeated/many/dense                    100           1241623 ns/op          749185 B/op        122 allocs/op
+BenchmarkLloydRepeated/many/csr                      180            743825 ns/op          741889 B/op        122 allocs/op
+BenchmarkLloydRepeated/wide/dense                     82           1513582 ns/op          895055 B/op         52 allocs/op
+BenchmarkLloydRepeated/wide/csr                      230            629349 ns/op          885169 B/op         52 allocs/op
+BenchmarkLloydRepeated/partial/dense                 211            654354 ns/op          228521 B/op         33 allocs/op
+BenchmarkLloydRepeated/partial/csr                   618            233844 ns/op          224688 B/op         33 allocs/op
+BenchmarkLloydRepeated/skew/dense                    285            496289 ns/op          204246 B/op         36 allocs/op
+BenchmarkLloydRepeated/skew/csr                      644            223528 ns/op          202273 B/op         36 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydRepeated/flags/dense                   324            437728 ns/op          370632 B/op         41 allocs/op
+BenchmarkLloydRepeated/flags/csr                     842            169845 ns/op          235073 B/op         37 allocs/op
+BenchmarkLloydRepeated/wideBits/dense                100           1390918 ns/op         1124440 B/op         57 allocs/op
+BenchmarkLloydRepeated/wideBits/csr                  296            485758 ns/op          584145 B/op         53 allocs/op
+BenchmarkLloydRepeated/sparseBits/dense              220            631037 ns/op          656760 B/op         89 allocs/op
+BenchmarkLloydRepeated/sparseBits/csr                408            353919 ns/op          503921 B/op         85 allocs/op
+BenchmarkLloydRepeated/real/dense                    129           1113780 ns/op          197269 B/op         34 allocs/op
+BenchmarkLloydRepeated/real/csr                      619            231484 ns/op          184897 B/op         34 allocs/op
+BenchmarkLloydRepeated/many/dense                    148            956349 ns/op          730467 B/op        120 allocs/op
+BenchmarkLloydRepeated/many/csr                      283            506351 ns/op          725537 B/op        120 allocs/op
+BenchmarkLloydRepeated/wide/dense                     92           1340702 ns/op          869434 B/op         50 allocs/op
+BenchmarkLloydRepeated/wide/csr                      315            457962 ns/op          860625 B/op         50 allocs/op
+BenchmarkLloydRepeated/partial/dense                 252            535559 ns/op          186967 B/op         31 allocs/op
+BenchmarkLloydRepeated/partial/csr                  1293            112463 ns/op          183760 B/op         31 allocs/op
+BenchmarkLloydRepeated/skew/dense                    284            501673 ns/op          204285 B/op         36 allocs/op
+BenchmarkLloydRepeated/skew/csr                      640            224483 ns/op          202305 B/op         36 allocs/op
+PASS

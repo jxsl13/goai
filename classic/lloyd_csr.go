@@ -71,7 +71,9 @@ func (x *CSR) lloyd(centers [][]float64, labels []int, steps int) {
 	if steps > 1 {
 		p.groupCSR()
 	}
-	if p.reps != nil {
+	if p.period > 0 {
+		n = p.period
+	} else if p.reps != nil {
 		n = len(p.reps)
 	}
 	p.prior = make([]int, n)
@@ -79,6 +81,12 @@ func (x *CSR) lloyd(centers [][]float64, labels []int, steps int) {
 		p.prior[i] = -1
 	}
 	lloydRun(nil, centers, labels[:n], x.Cols, steps, p)
+	if p.period > 0 {
+		for i := n; i < len(labels); i += n {
+			copy(labels[i:], labels[:n])
+		}
+		return
+	}
 	// First occurrences are numbered in input order. Expand backwards
 	// so the compact label survives until its last use.
 	for i := len(p.owner) - 1; i >= 0; i-- {
@@ -137,6 +145,10 @@ func (p *indexedLloyd) updateSparse(labels, counts []int, sums []float64) {
 			counts[c] = 0
 			clear(sums[c*d:][:d])
 		}
+	}
+	if p.period > 0 {
+		p.addCycles(labels, counts, sums)
+		return
 	}
 	for i := range len(x.RowPtr) - 1 {
 		id := i

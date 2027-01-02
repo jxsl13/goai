@@ -1,0 +1,96 @@
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydCSR/narrow                     141           1887749 ns/op          144040 B/op         24 allocs/op
+BenchmarkLloydCSR/medium                     204           1404569 ns/op          181825 B/op         33 allocs/op
+BenchmarkLloydCSR/odd                        181           1583211 ns/op          213136 B/op         26 allocs/op
+BenchmarkLloydCSR/wide                       212           1345988 ns/op          329281 B/op         33 allocs/op
+BenchmarkLloydCSR/vocabulary                 157           1826118 ns/op         1640913 B/op         49 allocs/op
+BenchmarkLloydCSR/many                        28          10088967 ns/op          708130 B/op        119 allocs/op
+BenchmarkLloydCSR/partial                    502            580912 ns/op          262608 B/op         30 allocs/op
+BenchmarkLloydCSR/separated                 1078            255517 ns/op          230977 B/op         33 allocs/op
+BenchmarkLloydCSR/flags                      268           1069253 ns/op          181825 B/op         33 allocs/op
+BenchmarkLloydCSR/control                    231           1246612 ns/op          123649 B/op         22 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydCSR/narrow                     172           1666337 ns/op          144008 B/op         24 allocs/op
+BenchmarkLloydCSR/medium                     208           1376868 ns/op          181793 B/op         33 allocs/op
+BenchmarkLloydCSR/odd                        184           1549752 ns/op          213104 B/op         26 allocs/op
+BenchmarkLloydCSR/wide                       219           1307218 ns/op          329249 B/op         33 allocs/op
+BenchmarkLloydCSR/vocabulary                 162           1771503 ns/op         1640881 B/op         49 allocs/op
+BenchmarkLloydCSR/many                        28           9885707 ns/op          708098 B/op        119 allocs/op
+BenchmarkLloydCSR/partial                    520            546832 ns/op          262576 B/op         30 allocs/op
+BenchmarkLloydCSR/separated                 1144            244139 ns/op          230945 B/op         33 allocs/op
+BenchmarkLloydCSR/flags                      272           1046765 ns/op          181793 B/op         33 allocs/op
+BenchmarkLloydCSR/control                    235           1221848 ns/op          123649 B/op         22 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydCSR/narrow                     174           1650898 ns/op          144008 B/op         24 allocs/op
+BenchmarkLloydCSR/medium                     210           1368694 ns/op          181793 B/op         33 allocs/op
+BenchmarkLloydCSR/odd                        187           1536853 ns/op          213104 B/op         26 allocs/op
+BenchmarkLloydCSR/wide                       218           1314489 ns/op          329249 B/op         33 allocs/op
+BenchmarkLloydCSR/vocabulary                 162           1776654 ns/op         1640881 B/op         49 allocs/op
+BenchmarkLloydCSR/many                        28           9830705 ns/op          708098 B/op        119 allocs/op
+BenchmarkLloydCSR/partial                    522            551071 ns/op          262576 B/op         30 allocs/op
+BenchmarkLloydCSR/separated                 1173            243969 ns/op          230945 B/op         33 allocs/op
+BenchmarkLloydCSR/flags                      273           1044845 ns/op          181793 B/op         33 allocs/op
+BenchmarkLloydCSR/control                    235           1224090 ns/op          123649 B/op         22 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydCSR/narrow                     174           1650970 ns/op          144040 B/op         24 allocs/op
+BenchmarkLloydCSR/medium                     200           1409515 ns/op          181825 B/op         33 allocs/op
+BenchmarkLloydCSR/odd                        187           1533382 ns/op          213136 B/op         26 allocs/op
+BenchmarkLloydCSR/wide                       219           1303986 ns/op          329281 B/op         33 allocs/op
+BenchmarkLloydCSR/vocabulary                 163           1760726 ns/op         1640913 B/op         49 allocs/op
+BenchmarkLloydCSR/many                        28           9793432 ns/op          708130 B/op        119 allocs/op
+BenchmarkLloydCSR/partial                    522            553543 ns/op          262608 B/op         30 allocs/op
+BenchmarkLloydCSR/separated                 1113            252510 ns/op          230977 B/op         33 allocs/op
+BenchmarkLloydCSR/flags                      270           1086638 ns/op          181825 B/op         33 allocs/op
+BenchmarkLloydCSR/control                    228           1259288 ns/op          123649 B/op         22 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydCSR/narrow                     174           1645108 ns/op          144040 B/op         24 allocs/op
+BenchmarkLloydCSR/medium                     210           1367838 ns/op          181825 B/op         33 allocs/op
+BenchmarkLloydCSR/odd                        187           1530963 ns/op          213136 B/op         26 allocs/op
+BenchmarkLloydCSR/wide                       219           1306988 ns/op          329281 B/op         33 allocs/op
+BenchmarkLloydCSR/vocabulary                 162           1764245 ns/op         1640913 B/op         49 allocs/op
+BenchmarkLloydCSR/many                        28           9834293 ns/op          708130 B/op        119 allocs/op
+BenchmarkLloydCSR/partial                    517            549204 ns/op          262608 B/op         30 allocs/op
+BenchmarkLloydCSR/separated                 1183            242915 ns/op          230977 B/op         33 allocs/op
+BenchmarkLloydCSR/flags                      270           1061594 ns/op          181825 B/op         33 allocs/op
+BenchmarkLloydCSR/control                    235           1219330 ns/op          123649 B/op         22 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkLloydCSR/narrow                     174           1654920 ns/op          144008 B/op         24 allocs/op
+BenchmarkLloydCSR/medium                     208           1373018 ns/op          181793 B/op         33 allocs/op
+BenchmarkLloydCSR/odd                        187           1532294 ns/op          213104 B/op         26 allocs/op
+BenchmarkLloydCSR/wide                       216           1324581 ns/op          329249 B/op         33 allocs/op
+BenchmarkLloydCSR/vocabulary                 160           1822838 ns/op         1640881 B/op         49 allocs/op
+BenchmarkLloydCSR/many                        26          10739577 ns/op          708098 B/op        119 allocs/op
+BenchmarkLloydCSR/partial                    484            585649 ns/op          262576 B/op         30 allocs/op
+BenchmarkLloydCSR/separated                 1086            260821 ns/op          230945 B/op         33 allocs/op
+BenchmarkLloydCSR/flags                      249           1155500 ns/op          181793 B/op         33 allocs/op
+BenchmarkLloydCSR/control                    214           1324710 ns/op          123649 B/op         22 allocs/op
+PASS
