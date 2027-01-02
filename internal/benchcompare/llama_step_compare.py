@@ -16,6 +16,11 @@ def main():
     arms = [("dense", binary), ("private", binary), ("native", None), ("fp32", None)]
     if pilot:
         arms.insert(1, ("pilot", pilot[0]))
+    run_trials(arms, "BenchmarkLlamaAdamWStep", {"dense": "Dense"}, "Private", 9,
+               lambda dtype, value, mode: fixture(dtype + "-128x128x8192x2", mode, value))
+
+
+def run_trials(arms, benchmark, methods, default, count, make_fixture):
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(("threads", "round", "implementation", "case", "ns_per_op",
                   "bytes_per_op", "allocs_per_op"))
@@ -30,15 +35,15 @@ def main():
                         dtype, kept = case.split("-")
                         if dtype == "f32" and label == "fp32":
                             continue
-                        fn = fixture(dtype + "-128x128x8192x2", label, int(kept))
+                        fn = make_fixture(dtype, int(kept), label)
                         assert fn().isfinite()
                         ns = round(timeit.timeit(fn, number=steps) * 1e9 / steps)
                         assert fn().isfinite()
                         out.writerow((threads, trial, label, case, ns, "", ""))
                     continue
-                method = "Dense" if label == "dense" else "Private"
+                method = methods.get(label, default)
                 lines = subprocess.check_output(
-                    [path, "-test.run=^$", f"-test.bench=^BenchmarkLlamaAdamWStep$/^{method}-",
+                    [path, "-test.run=^$", f"-test.bench=^{benchmark}$/^{method}-",
                      f"-test.benchtime={steps}x", "-test.benchmem"], cwd="nlp",
                     text=True, env=dict(os.environ, GOMAXPROCS=str(threads)))
                 seen = []
@@ -50,7 +55,7 @@ def main():
                             case = case.removesuffix(f"-{threads}")
                         seen.append(case)
                         out.writerow((threads, trial, label, case, ns, size, allocs))
-                assert len(seen) == 9 and (not cases or cases == seen)
+                assert len(seen) == count and (not cases or cases == seen)
                 cases = seen
                 sys.stdout.flush()
 

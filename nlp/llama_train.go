@@ -34,6 +34,12 @@ func (m *Llama) LossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.
 	if err != nil {
 		return nil, nil, err
 	}
+	return m.finishLlamaLoss(ctx, tape, h, targets, m.Params(), a)
+}
+
+func (m *Llama) finishLlamaLoss(ctx *backend.Context, tape *autograd.Tape, h, targets *tensor.Tensor, params []*tensor.Tensor, a backend.CrossEntropyAttrs) (*tensor.Tensor, []*tensor.Tensor, error) {
+	recording := ctx.WithRecorder(tape)
+	var err error
 	private := ctx.Recorder == nil && len(m.LayerBackends) == 0 && !ctx.HasOpBackendOverrides()
 	plain := m.Config.LogitsScale == 0 || m.Config.LogitsScale == 1
 	var loss, seed *tensor.Tensor
@@ -69,7 +75,6 @@ func (m *Llama) LossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.
 	if err != nil {
 		return nil, nil, err
 	}
-	params := m.Params()
 	if seed != nil {
 		err = tape.BackwardOnceGrad(seed, seed, params)
 	} else {
