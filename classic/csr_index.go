@@ -78,3 +78,26 @@ func csrDistance(x, y csrRow, l1 bool, limit float64) float64 {
 	}
 	return sum
 }
+
+// Copy values in posting order for a collision-free column index.
+// Posting IDs are in training order. Use the offsets as cursors during
+// construction and restore them before publishing the index.
+func (p csrPostings) fillValues(x CSR, posted []float64) {
+	for j, col := range x.ColInd {
+		posted[p.offsets[col]] = x.Values[j]
+		p.offsets[col]++
+	}
+	copy(p.offsets[1:], p.offsets)
+	p.offsets[0] = 0
+}
+
+// Twice this term is subtracted from the sum of the two norms.
+func sharedCost(u, v float64, l1 bool) float64 {
+	if !l1 {
+		return u * v
+	}
+	if math.Signbit(u) != math.Signbit(v) {
+		return 0
+	}
+	return min(math.Abs(u), math.Abs(v))
+}

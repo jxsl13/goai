@@ -1,0 +1,180 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2-12                390            367832 ns/op          253272 B/op         12 allocs/op
+BenchmarkDBSCANCSR/localL1-12                442            382895 ns/op          329019 B/op         49 allocs/op
+BenchmarkDBSCANCSR/wideL2-12                 378            389213 ns/op          266826 B/op         12 allocs/op
+BenchmarkDBSCANCSR/wideL1-12                1750             88942 ns/op          160121 B/op         24 allocs/op
+BenchmarkDBSCANCSR/overlap-12                440            318824 ns/op          336443 B/op         54 allocs/op
+BenchmarkDBSCANCSR/many-12                    94           1463879 ns/op          499277 B/op         14 allocs/op
+BenchmarkDBSCANCSR/smallNorm-12              100           1264190 ns/op          288836 B/op         39 allocs/op
+BenchmarkDBSCANCSR/scattered-12               50           2932891 ns/op          365364 B/op         56 allocs/op
+BenchmarkDBSCANCSR/popular-12                182            748128 ns/op          274251 B/op         12 allocs/op
+BenchmarkDBSCANCSR/scatteredL1-12             43           3444515 ns/op          364591 B/op         61 allocs/op
+BenchmarkDBSCANCSR/popularL1-12              135           1045353 ns/op          274251 B/op         12 allocs/op
+BenchmarkDBSCANCSR/spread-12                  13          10807385 ns/op         1021489 B/op        109 allocs/op
+BenchmarkSparseDensity/localL2-12            302            474978 ns/op          311644 B/op         16 allocs/op
+BenchmarkSparseDensity/localL1-12            320            436093 ns/op          405374 B/op         55 allocs/op
+BenchmarkSparseDensity/wideL2-12             265            527578 ns/op          302414 B/op         15 allocs/op
+BenchmarkSparseDensity/wideL1-12             740            194784 ns/op          186404 B/op         28 allocs/op
+BenchmarkSparseDensity/overlap-12            354            401868 ns/op          378857 B/op         57 allocs/op
+BenchmarkSparseDensity/many-12                93           1527444 ns/op          722331 B/op         19 allocs/op
+BenchmarkSparseDensity/smallNorm-12          100           1355174 ns/op          366320 B/op         43 allocs/op
+BenchmarkSparseDensity/scattered-12           46           2985483 ns/op          442163 B/op         60 allocs/op
+BenchmarkSparseDensity/popular-12            168            849888 ns/op          319837 B/op         15 allocs/op
+BenchmarkSparseDensity/scatteredL1-12         39           3477209 ns/op          455774 B/op         67 allocs/op
+BenchmarkSparseDensity/popularL1-12          124           1148683 ns/op          322540 B/op         17 allocs/op
+BenchmarkSparseDensity/spread-12              13          10471103 ns/op         1334289 B/op        115 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2-12                386            368688 ns/op          253352 B/op         12 allocs/op
+BenchmarkDBSCANCSR/localL1-12                436            326160 ns/op          329083 B/op         49 allocs/op
+BenchmarkDBSCANCSR/wideL2-12                 381            376765 ns/op          266890 B/op         12 allocs/op
+BenchmarkDBSCANCSR/wideL1-12                1489             93408 ns/op          160185 B/op         24 allocs/op
+BenchmarkDBSCANCSR/overlap-12                426            340778 ns/op          336500 B/op         54 allocs/op
+BenchmarkDBSCANCSR/many-12                    97           1382938 ns/op          499341 B/op         14 allocs/op
+BenchmarkDBSCANCSR/smallNorm-12              122           1171838 ns/op          288898 B/op         39 allocs/op
+BenchmarkDBSCANCSR/scattered-12              193            740632 ns/op          532063 B/op         81 allocs/op
+BenchmarkDBSCANCSR/popular-12                382            374702 ns/op          274312 B/op         12 allocs/op
+BenchmarkDBSCANCSR/scatteredL1-12            145            983685 ns/op          528482 B/op         78 allocs/op
+BenchmarkDBSCANCSR/popularL1-12              207            691662 ns/op          274314 B/op         12 allocs/op
+BenchmarkDBSCANCSR/spread-12                  33           4526698 ns/op         1484387 B/op        152 allocs/op
+BenchmarkSparseDensity/localL2-12            284            498341 ns/op          312680 B/op         16 allocs/op
+BenchmarkSparseDensity/localL1-12            310            458633 ns/op          421719 B/op         55 allocs/op
+BenchmarkSparseDensity/wideL2-12             260            546439 ns/op          293588 B/op         15 allocs/op
+BenchmarkSparseDensity/wideL1-12             704            200647 ns/op          188242 B/op         29 allocs/op
+BenchmarkSparseDensity/overlap-12            345            407236 ns/op          372534 B/op         57 allocs/op
+BenchmarkSparseDensity/many-12                84           1528364 ns/op          768990 B/op         19 allocs/op
+BenchmarkSparseDensity/smallNorm-12          100           1299300 ns/op          368439 B/op         43 allocs/op
+BenchmarkSparseDensity/scattered-12          162            878171 ns/op          605376 B/op         85 allocs/op
+BenchmarkSparseDensity/popular-12            278            514150 ns/op          320783 B/op         15 allocs/op
+BenchmarkSparseDensity/scatteredL1-12        129           1104453 ns/op          612892 B/op         84 allocs/op
+BenchmarkSparseDensity/popularL1-12          176            811068 ns/op          331017 B/op         17 allocs/op
+BenchmarkSparseDensity/spread-12              33           4372173 ns/op         1701088 B/op        157 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2-12                386            371026 ns/op          253351 B/op         12 allocs/op
+BenchmarkDBSCANCSR/localL1-12                441            322266 ns/op          329082 B/op         49 allocs/op
+BenchmarkDBSCANCSR/wideL2-12                 380            375538 ns/op          266891 B/op         12 allocs/op
+BenchmarkDBSCANCSR/wideL1-12                1491             92546 ns/op          160186 B/op         24 allocs/op
+BenchmarkDBSCANCSR/overlap-12                417            339787 ns/op          336495 B/op         54 allocs/op
+BenchmarkDBSCANCSR/many-12                   100           1369218 ns/op          499390 B/op         14 allocs/op
+BenchmarkDBSCANCSR/smallNorm-12              122           1169857 ns/op          288903 B/op         39 allocs/op
+BenchmarkDBSCANCSR/scattered-12              193            741419 ns/op          532065 B/op         81 allocs/op
+BenchmarkDBSCANCSR/popular-12                381            382171 ns/op          274314 B/op         12 allocs/op
+BenchmarkDBSCANCSR/scatteredL1-12            144            993117 ns/op          528477 B/op         78 allocs/op
+BenchmarkDBSCANCSR/popularL1-12              206            692807 ns/op          274312 B/op         12 allocs/op
+BenchmarkDBSCANCSR/spread-12                  36           4469951 ns/op         1484207 B/op        152 allocs/op
+BenchmarkSparseDensity/localL2-12            285            497131 ns/op          314671 B/op         16 allocs/op
+BenchmarkSparseDensity/localL1-12            312            456459 ns/op          411411 B/op         55 allocs/op
+BenchmarkSparseDensity/wideL2-12             265            526514 ns/op          300596 B/op         15 allocs/op
+BenchmarkSparseDensity/wideL1-12             728            198829 ns/op          187501 B/op         29 allocs/op
+BenchmarkSparseDensity/overlap-12            348            408921 ns/op          370699 B/op         57 allocs/op
+BenchmarkSparseDensity/many-12                92           1527016 ns/op          760077 B/op         19 allocs/op
+BenchmarkSparseDensity/smallNorm-12          100           1298903 ns/op          372389 B/op         44 allocs/op
+BenchmarkSparseDensity/scattered-12          166            857803 ns/op          604810 B/op         85 allocs/op
+BenchmarkSparseDensity/popular-12            285            506323 ns/op          320027 B/op         15 allocs/op
+BenchmarkSparseDensity/scatteredL1-12        128           1114685 ns/op          603769 B/op         84 allocs/op
+BenchmarkSparseDensity/popularL1-12          175            815690 ns/op          328527 B/op         17 allocs/op
+BenchmarkSparseDensity/spread-12              30           4387972 ns/op         1695728 B/op        156 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2-12                387            367667 ns/op          253274 B/op         12 allocs/op
+BenchmarkDBSCANCSR/localL1-12                444            321036 ns/op          329016 B/op         49 allocs/op
+BenchmarkDBSCANCSR/wideL2-12                 381            372963 ns/op          266826 B/op         12 allocs/op
+BenchmarkDBSCANCSR/wideL1-12                1514             93569 ns/op          160121 B/op         24 allocs/op
+BenchmarkDBSCANCSR/overlap-12                436            331749 ns/op          336438 B/op         54 allocs/op
+BenchmarkDBSCANCSR/many-12                    97           1446158 ns/op          499331 B/op         14 allocs/op
+BenchmarkDBSCANCSR/smallNorm-12              100           1232771 ns/op          288835 B/op         39 allocs/op
+BenchmarkDBSCANCSR/scattered-12               50           2825547 ns/op          365364 B/op         56 allocs/op
+BenchmarkDBSCANCSR/popular-12                210            686025 ns/op          274248 B/op         12 allocs/op
+BenchmarkDBSCANCSR/scatteredL1-12             42           3372237 ns/op          364591 B/op         61 allocs/op
+BenchmarkDBSCANCSR/popularL1-12              142           1008820 ns/op          274248 B/op         12 allocs/op
+BenchmarkDBSCANCSR/spread-12                  13          10772811 ns/op         1021470 B/op        109 allocs/op
+BenchmarkSparseDensity/localL2-12            290            481576 ns/op          306962 B/op         15 allocs/op
+BenchmarkSparseDensity/localL1-12            314            444085 ns/op          401573 B/op         54 allocs/op
+BenchmarkSparseDensity/wideL2-12             259            550833 ns/op          290607 B/op         15 allocs/op
+BenchmarkSparseDensity/wideL1-12             748            186688 ns/op          187565 B/op         29 allocs/op
+BenchmarkSparseDensity/overlap-12            372            382815 ns/op          372888 B/op         57 allocs/op
+BenchmarkSparseDensity/many-12                76           1682634 ns/op          769658 B/op         19 allocs/op
+BenchmarkSparseDensity/smallNorm-12          100           1336909 ns/op          364923 B/op         43 allocs/op
+BenchmarkSparseDensity/scattered-12           46           3005567 ns/op          439887 B/op         60 allocs/op
+BenchmarkSparseDensity/popular-12            166            854169 ns/op          325397 B/op         15 allocs/op
+BenchmarkSparseDensity/scatteredL1-12         40           3497741 ns/op          455827 B/op         67 allocs/op
+BenchmarkSparseDensity/popularL1-12          124           1152597 ns/op          343207 B/op         17 allocs/op
+BenchmarkSparseDensity/spread-12              13          10415885 ns/op         1356563 B/op        115 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2-12                393            365360 ns/op          253261 B/op         12 allocs/op
+BenchmarkDBSCANCSR/localL1-12                447            321726 ns/op          329018 B/op         49 allocs/op
+BenchmarkDBSCANCSR/wideL2-12                 379            378246 ns/op          266827 B/op         12 allocs/op
+BenchmarkDBSCANCSR/wideL1-12                1560             90657 ns/op          160121 B/op         24 allocs/op
+BenchmarkDBSCANCSR/overlap-12                417            343245 ns/op          336430 B/op         54 allocs/op
+BenchmarkDBSCANCSR/many-12                    96           1373091 ns/op          499329 B/op         14 allocs/op
+BenchmarkDBSCANCSR/smallNorm-12              100           1230496 ns/op          288836 B/op         39 allocs/op
+BenchmarkDBSCANCSR/scattered-12               50           2812907 ns/op          365364 B/op         56 allocs/op
+BenchmarkDBSCANCSR/popular-12                206            696936 ns/op          274249 B/op         12 allocs/op
+BenchmarkDBSCANCSR/scatteredL1-12             42           3375524 ns/op          364587 B/op         61 allocs/op
+BenchmarkDBSCANCSR/popularL1-12              141           1017517 ns/op          274248 B/op         12 allocs/op
+BenchmarkDBSCANCSR/spread-12                  14           9960193 ns/op         1021492 B/op        109 allocs/op
+BenchmarkSparseDensity/localL2-12            295            483081 ns/op          318837 B/op         16 allocs/op
+BenchmarkSparseDensity/localL1-12            321            448148 ns/op          418607 B/op         55 allocs/op
+BenchmarkSparseDensity/wideL2-12             264            540308 ns/op          299123 B/op         15 allocs/op
+BenchmarkSparseDensity/wideL1-12             703            200209 ns/op          187683 B/op         29 allocs/op
+BenchmarkSparseDensity/overlap-12            352            393401 ns/op          375496 B/op         57 allocs/op
+BenchmarkSparseDensity/many-12                96           1508532 ns/op          724736 B/op         19 allocs/op
+BenchmarkSparseDensity/smallNorm-12          100           1356490 ns/op          358031 B/op         43 allocs/op
+BenchmarkSparseDensity/scattered-12           46           2971632 ns/op          445532 B/op         60 allocs/op
+BenchmarkSparseDensity/popular-12            171            840755 ns/op          327382 B/op         15 allocs/op
+BenchmarkSparseDensity/scatteredL1-12         39           3460623 ns/op          433191 B/op         66 allocs/op
+BenchmarkSparseDensity/popularL1-12          123           1157609 ns/op          341797 B/op         17 allocs/op
+BenchmarkSparseDensity/spread-12              13          10603013 ns/op         1379662 B/op        115 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkDBSCANCSR/localL2-12                384            370498 ns/op          253352 B/op         12 allocs/op
+BenchmarkDBSCANCSR/localL1-12                440            325249 ns/op          329071 B/op         49 allocs/op
+BenchmarkDBSCANCSR/wideL2-12                 379            378099 ns/op          266892 B/op         12 allocs/op
+BenchmarkDBSCANCSR/wideL1-12                1483             94865 ns/op          160185 B/op         24 allocs/op
+BenchmarkDBSCANCSR/overlap-12                420            343376 ns/op          336498 B/op         54 allocs/op
+BenchmarkDBSCANCSR/many-12                   100           1389268 ns/op          499394 B/op         14 allocs/op
+BenchmarkDBSCANCSR/smallNorm-12              122           1174367 ns/op          288900 B/op         39 allocs/op
+BenchmarkDBSCANCSR/scattered-12              193            742763 ns/op          532063 B/op         81 allocs/op
+BenchmarkDBSCANCSR/popular-12                376            378676 ns/op          274314 B/op         12 allocs/op
+BenchmarkDBSCANCSR/scatteredL1-12            146            981621 ns/op          528479 B/op         78 allocs/op
+BenchmarkDBSCANCSR/popularL1-12              207            686920 ns/op          274313 B/op         12 allocs/op
+BenchmarkDBSCANCSR/spread-12                  33           4512835 ns/op         1484370 B/op        152 allocs/op
+BenchmarkSparseDensity/localL2-12            284            499296 ns/op          315953 B/op         16 allocs/op
+BenchmarkSparseDensity/localL1-12            315            456655 ns/op          426851 B/op         55 allocs/op
+BenchmarkSparseDensity/wideL2-12             261            545127 ns/op          293177 B/op         15 allocs/op
+BenchmarkSparseDensity/wideL1-12             708            201402 ns/op          188414 B/op         29 allocs/op
+BenchmarkSparseDensity/overlap-12            350            409015 ns/op          377234 B/op         57 allocs/op
+BenchmarkSparseDensity/many-12                84           1535773 ns/op          732747 B/op         19 allocs/op
+BenchmarkSparseDensity/smallNorm-12          100           1299042 ns/op          357809 B/op         43 allocs/op
+BenchmarkSparseDensity/scattered-12          163            875123 ns/op          613606 B/op         85 allocs/op
+BenchmarkSparseDensity/popular-12            278            511542 ns/op          320667 B/op         15 allocs/op
+BenchmarkSparseDensity/scatteredL1-12        130           1100703 ns/op          609831 B/op         84 allocs/op
+BenchmarkSparseDensity/popularL1-12          175            823630 ns/op          326785 B/op         17 allocs/op
+BenchmarkSparseDensity/spread-12              32           4343253 ns/op         1742436 B/op        157 allocs/op
+PASS

@@ -35,9 +35,10 @@ type csrRadius struct {
 	limit float64
 	l1    bool
 	csrPostings
-	small        []int
-	ranges       []csrRange
-	lower, upper float64
+	small         []int
+	ranges        []csrRange
+	lower, upper  float64
+	norms, posted []float64
 }
 
 type csrRange struct {
@@ -59,6 +60,19 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 	// Exclude extreme radii so this also dominates subnormal errors.
 	fast := p.limit >= 1e-280 && p.limit <= 1e280
 	p.lower, p.upper = p.limit*(1-0x1p-42), p.limit*(1+0x1p-42)
+	// A dense feature such as a bias bit otherwise defeats every
+	// disjoint-support check. Only rows with this exact value can
+	// use the shortcut. Other rows retain the full ordered merge.
+	common := -1
+	var value float64
+	if fast && n >= 256 && p.mask >= x.Cols-1 && x.RowPtr[1] <= 32 {
+		for j, col := range x.row(0).cols {
+			if len(p.list(col)) >= n-n/8 && p.repeatedValue(col, x.Values[j]) {
+				common, value = col, x.Values[j]
+				break
+			}
+		}
+	}
 	for i, end := range x.RowPtr[1:] {
 		start := x.RowPtr[i]
 		r := csrRange{lo: start, hi: end, small: true}
@@ -102,7 +116,12 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 				r.anchor = x.ColInd[r.lo] + 1
 				r.value = x.Values[r.lo]
 			}
+			matched := common < 0
 			for j := start; j < end; j++ {
+				if x.ColInd[j] == common {
+					matched = x.Values[j] == value
+					continue
+				}
 				if r.anchor > 0 && j == r.lo {
 					continue
 				}
@@ -114,8 +133,14 @@ func newCSRRadius(x CSR, eps float64, l1 bool) *csrRadius {
 					r.rest += v * v
 				}
 			}
+			if !matched {
+				r.anchor = 0
+			}
 		}
 		p.ranges[i] = r
+	}
+	if common < 0 && fast && n >= 256 && p.mask >= x.Cols-1 && len(p.small) < n/2 && p.useRadiusBounds() {
+		p.prepareRadiusBounds()
 	}
 	return p
 }
@@ -148,12 +173,20 @@ func (p *csrRadius) near(i, j int) bool {
 	return csrDistance(p.x.row(i), p.x.row(j), p.l1, p.limit) <= p.limit
 }
 
-type csrCandidates struct{ seen, buf, all []int }
+type csrCandidates struct {
+	seen, buf, all []int
+	correction     []float64
+}
 
 func (p *csrRadius) candidates(i int, s *csrCandidates) []int {
 	r := &p.ranges[i]
 	if r.lo == r.hi || len(p.small) == len(p.ranges) {
 		return p.small
+	}
+	if p.posted != nil {
+		if ids, ok := p.boundedRadius(i, s); ok {
+			return ids
+		}
 	}
 	if !r.small && r.hi-r.lo == 1 && p.x.Cols <= p.mask+1 {
 		return p.posting(r.lo)
@@ -205,24 +238,19 @@ func (m *DBSCAN) fitCSR(x CSR, labels []int) {
 	parallel.Rows(workers, func(lo, hi int) {
 		var s csrCandidates
 		for i := lo * n / workers; i < hi*n/workers; i++ {
-			left := m.cfg.minSamples
-			if left == 1 {
+			minimum := m.cfg.minSamples
+			if minimum == 1 {
 				m.core[i] = true
 				continue
 			}
-			ids := p.candidates(i, &s)
-			for a, j := range ids {
-				if len(ids)-a < left {
-					break
-				}
-				if i == j || p.near(i, j) {
-					left--
-					if left == 0 {
-						m.core[i] = true
-						break
-					}
-				}
+			// A small group near the origin can establish a core
+			// before materializing the union of its posting lists.
+			if p.ranges[i].small && minimum <= 32 && len(p.small) >= minimum && len(p.small) < n && p.posted == nil &&
+				p.enough(i, p.small[:min(len(p.small), 32)], minimum) {
+				m.core[i] = true
+				continue
 			}
+			m.core[i] = p.enough(i, p.candidates(i, &s), minimum)
 		}
 	})
 	var s csrCandidates
@@ -253,4 +281,19 @@ func (m *DBSCAN) fitCSR(x CSR, labels []int) {
 		}
 		id++
 	}
+}
+
+func (p *csrRadius) enough(i int, ids []int, left int) bool {
+	for a, j := range ids {
+		if len(ids)-a < left {
+			return false
+		}
+		if i == j || p.near(i, j) {
+			left--
+			if left == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }

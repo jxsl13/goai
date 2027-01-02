@@ -66,6 +66,9 @@ var sparseDensityCases = []densityWorkload{
 	{"smallNorm", 1536, 256, .4, DBSCANEuclidean},
 	{"scattered", 2048, 512, .45, DBSCANEuclidean},
 	{"popular", 2048, 512, .45, DBSCANEuclidean},
+	{"scatteredL1", 2048, 512, .83, DBSCANManhattan},
+	{"popularL1", 2048, 512, .83, DBSCANManhattan},
+	{"spread", 4096, 1024, .55, DBSCANEuclidean},
 }
 
 func (w densityWorkload) sparseData() [][]float64 {
@@ -83,16 +86,16 @@ func (w densityWorkload) sparseData() [][]float64 {
 		if w.name == "smallNorm" && i%5 == 0 {
 			r[g] = 0
 		}
-		if w.name == "popular" {
+		if w.name == "popular" || w.name == "popularL1" {
 			r[w.d-1] = 1
 		}
-		if w.name == "scattered" {
+		if w.name == "scattered" || w.name == "scatteredL1" || w.name == "spread" {
 			r[g] = 0
 		}
 		for range 5 {
 			j := w.d/2 + rng.IntN(w.d/2)
 			scale := .12
-			if w.name == "scattered" {
+			if w.name == "scattered" || w.name == "scatteredL1" || w.name == "spread" {
 				scale = .35
 			}
 			r[j] = scale * rng.NormFloat64()
