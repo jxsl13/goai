@@ -1,0 +1,324 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/binarySparse/fit-12                  1342             86703 ns/op           37124 B/op          7 allocs/op
+BenchmarkCSRNB/binarySparse/labels-12               3555             32131 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/binarySparse/proba-12                3314             35257 ns/op           43841 B/op          5 allocs/op
+BenchmarkCSRNB/topics/fit-12                         529            232616 ns/op          177344 B/op          9 allocs/op
+BenchmarkCSRNB/topics/labels-12                     4296             30135 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/topics/proba-12                      2562             45064 ns/op          120220 B/op          5 allocs/op
+BenchmarkCSRNB/wideSparse/fit-12                     295            393595 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels-12                 1674             69049 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/wideSparse/proba-12                  1021            115588 ns/op          174920 B/op         10 allocs/op
+BenchmarkCSRNB/manySparse/fit-12                     361            318605 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels-12                 2665             44615 ns/op           10432 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/proba-12                   787            145123 ns/op          401966 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/fit-12                      826            134740 ns/op           94400 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/labels-12                  7430             15757 ns/op            5056 B/op          4 allocs/op
+BenchmarkCSRNB/oddSparse/proba-12                   6240             19391 ns/op           35520 B/op          5 allocs/op
+BenchmarkCSRNB/overlap/fit-12                        757            160613 ns/op           70144 B/op          7 allocs/op
+BenchmarkCSRNB/overlap/labels-12                    2614             38998 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/overlap/proba-12                      873            148589 ns/op           92381 B/op          7 allocs/op
+BenchmarkCSRNB/soft/fit-12                            67           1661276 ns/op          206224 B/op         11 allocs/op
+BenchmarkCSRNB/soft/labels-12                       2686             49679 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/soft/proba-12                         271            458566 ns/op          162907 B/op          8 allocs/op
+BenchmarkCSRNB/control/fit-12                        127            939447 ns/op          136592 B/op         11 allocs/op
+BenchmarkCSRNB/control/labels-12                     225            537000 ns/op           35689 B/op          6 allocs/op
+BenchmarkCSRNB/control/proba-12                      208            542359 ns/op          120297 B/op          7 allocs/op
+BenchmarkSparseNB/binarySparse/fit-12                295            406407 ns/op           37344 B/op         10 allocs/op
+BenchmarkSparseNB/binarySparse/labels-12            1419            101250 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/binarySparse/proba-12             1360             90097 ns/op           43800 B/op          5 allocs/op
+BenchmarkSparseNB/topics/fit-12                       66           3678181 ns/op          177552 B/op         11 allocs/op
+BenchmarkSparseNB/topics/labels-12                   289            433304 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/topics/proba-12                    100           1420178 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/wideSparse/fit-12                    6          20173826 ns/op          591248 B/op         11 allocs/op
+BenchmarkSparseNB/wideSparse/labels-12                69           1760993 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/wideSparse/proba-12                 78           1319671 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/manySparse/fit-12                   80           1259144 ns/op          305744 B/op         11 allocs/op
+BenchmarkSparseNB/manySparse/labels-12              1102            105954 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/manySparse/proba-12                627            212258 ns/op          292286 B/op          4 allocs/op
+BenchmarkSparseNB/oddSparse/fit-12                   147            794967 ns/op           94608 B/op         11 allocs/op
+BenchmarkSparseNB/oddSparse/labels-12               2118            151871 ns/op            4992 B/op          3 allocs/op
+BenchmarkSparseNB/oddSparse/proba-12                2160             64654 ns/op           35456 B/op          4 allocs/op
+BenchmarkSparseNB/overlap/fit-12                     162            789512 ns/op           70384 B/op         10 allocs/op
+BenchmarkSparseNB/overlap/labels-12                 1173             99671 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/overlap/proba-12                   768            167652 ns/op           60184 B/op          5 allocs/op
+BenchmarkSparseNB/soft/fit-12                        166            708231 ns/op          157072 B/op         10 allocs/op
+BenchmarkSparseNB/soft/labels-12                     874            139971 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/soft/proba-12                      304            403614 ns/op           92952 B/op          5 allocs/op
+BenchmarkSparseNB/control/fit-12                     283            367303 ns/op           87440 B/op         10 allocs/op
+BenchmarkSparseNB/control/labels-12                  564            228891 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/control/proba-12                   523            230479 ns/op           92952 B/op          5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/binarySparse/fit-12                  1185             97991 ns/op           37129 B/op          7 allocs/op
+BenchmarkCSRNB/binarySparse/labels-12               4070             31878 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/binarySparse/proba-12                3518             36017 ns/op           43842 B/op          5 allocs/op
+BenchmarkCSRNB/topics/fit-12                         508            247611 ns/op          177344 B/op          9 allocs/op
+BenchmarkCSRNB/topics/labels-12                     3900             29545 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/topics/proba-12                      2754             40754 ns/op          119189 B/op          5 allocs/op
+BenchmarkCSRNB/wideSparse/fit-12                     318            374861 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels-12                 2179             58341 ns/op            8386 B/op          4 allocs/op
+BenchmarkCSRNB/wideSparse/proba-12                  1233             97247 ns/op          174913 B/op         10 allocs/op
+BenchmarkCSRNB/manySparse/fit-12                     355            339680 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels-12                 2619             47767 ns/op           10432 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/proba-12                   801            151497 ns/op          401143 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/fit-12                     1040            114323 ns/op           94400 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/labels-12                  6745             16276 ns/op            5056 B/op          4 allocs/op
+BenchmarkCSRNB/oddSparse/proba-12                   6423             19005 ns/op           35520 B/op          5 allocs/op
+BenchmarkCSRNB/overlap/fit-12                        739            160183 ns/op           70144 B/op          7 allocs/op
+BenchmarkCSRNB/overlap/labels-12                    2943             47819 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/overlap/proba-12                      801            151808 ns/op          103616 B/op          7 allocs/op
+BenchmarkCSRNB/soft/fit-12                            76           1508651 ns/op          206224 B/op         11 allocs/op
+BenchmarkCSRNB/soft/labels-12                       1954             61236 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/soft/proba-12                         292            416817 ns/op          154263 B/op          8 allocs/op
+BenchmarkCSRNB/control/fit-12                        142            833092 ns/op          136592 B/op         11 allocs/op
+BenchmarkCSRNB/control/labels-12                     262            454872 ns/op           35689 B/op          6 allocs/op
+BenchmarkCSRNB/control/proba-12                      262            454538 ns/op          120297 B/op          7 allocs/op
+BenchmarkSparseNB/binarySparse/fit-12                429            284648 ns/op           37344 B/op         10 allocs/op
+BenchmarkSparseNB/binarySparse/labels-12            1825             60723 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/binarySparse/proba-12             1942             64687 ns/op           43800 B/op          5 allocs/op
+BenchmarkSparseNB/topics/fit-12                      148            807509 ns/op          177552 B/op         11 allocs/op
+BenchmarkSparseNB/topics/labels-12                  1306             87957 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/topics/proba-12                   1286             93868 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/wideSparse/fit-12                   37           3098160 ns/op          591251 B/op         11 allocs/op
+BenchmarkSparseNB/wideSparse/labels-12               619            188248 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/wideSparse/proba-12                565            220399 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/manySparse/fit-12                  160            724439 ns/op          305744 B/op         11 allocs/op
+BenchmarkSparseNB/manySparse/labels-12              1405             81965 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/manySparse/proba-12                757            162474 ns/op          291607 B/op          4 allocs/op
+BenchmarkSparseNB/oddSparse/fit-12                   186            632056 ns/op           94608 B/op         11 allocs/op
+BenchmarkSparseNB/oddSparse/labels-12               2278             87288 ns/op            4992 B/op          3 allocs/op
+BenchmarkSparseNB/oddSparse/proba-12                1081             93240 ns/op           35456 B/op          4 allocs/op
+BenchmarkSparseNB/overlap/fit-12                     211            622206 ns/op           70384 B/op         10 allocs/op
+BenchmarkSparseNB/overlap/labels-12                 1185             93186 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/overlap/proba-12                   913            241166 ns/op           60184 B/op          5 allocs/op
+BenchmarkSparseNB/soft/fit-12                        148            719294 ns/op          157072 B/op         10 allocs/op
+BenchmarkSparseNB/soft/labels-12                    1024            129281 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/soft/proba-12                      326            403403 ns/op           92953 B/op          5 allocs/op
+BenchmarkSparseNB/control/fit-12                     330            346021 ns/op           87440 B/op         10 allocs/op
+BenchmarkSparseNB/control/labels-12                  439            232291 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/control/proba-12                   462            254129 ns/op           92955 B/op          5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/binarySparse/fit-12                  1070             99084 ns/op           37125 B/op          7 allocs/op
+BenchmarkCSRNB/binarySparse/labels-12               3925             35256 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/binarySparse/proba-12                1748             66927 ns/op           43840 B/op          5 allocs/op
+BenchmarkCSRNB/topics/fit-12                         270            459815 ns/op          177344 B/op          9 allocs/op
+BenchmarkCSRNB/topics/labels-12                     2288             52477 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/topics/proba-12                      1597             67987 ns/op          113041 B/op          5 allocs/op
+BenchmarkCSRNB/wideSparse/fit-12                     308            378119 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels-12                 1972             58687 ns/op            8387 B/op          4 allocs/op
+BenchmarkCSRNB/wideSparse/proba-12                  1186            104302 ns/op          174919 B/op         10 allocs/op
+BenchmarkCSRNB/manySparse/fit-12                     350            349226 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels-12                 2486             48467 ns/op           10432 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/proba-12                   723            171026 ns/op          409373 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/fit-12                     1008            112292 ns/op           94400 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/labels-12                  7472             17044 ns/op            5056 B/op          4 allocs/op
+BenchmarkCSRNB/oddSparse/proba-12                   5978             20028 ns/op           35520 B/op          5 allocs/op
+BenchmarkCSRNB/overlap/fit-12                        687            172390 ns/op           70144 B/op          7 allocs/op
+BenchmarkCSRNB/overlap/labels-12                    2605             59822 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/overlap/proba-12                      300            418310 ns/op           92297 B/op          7 allocs/op
+BenchmarkCSRNB/soft/fit-12                            26           4723905 ns/op          206224 B/op         11 allocs/op
+BenchmarkCSRNB/soft/labels-12                        987            112238 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/soft/proba-12                         234            516044 ns/op          139701 B/op          8 allocs/op
+BenchmarkCSRNB/control/fit-12                        123            898705 ns/op          136592 B/op         11 allocs/op
+BenchmarkCSRNB/control/labels-12                     267            446122 ns/op           35688 B/op          6 allocs/op
+BenchmarkCSRNB/control/proba-12                      278            429591 ns/op          120299 B/op          7 allocs/op
+BenchmarkSparseNB/binarySparse/fit-12                450            274244 ns/op           37344 B/op         10 allocs/op
+BenchmarkSparseNB/binarySparse/labels-12            1942             66530 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/binarySparse/proba-12             1806             77231 ns/op           43800 B/op          5 allocs/op
+BenchmarkSparseNB/topics/fit-12                      100           1157248 ns/op          177552 B/op         11 allocs/op
+BenchmarkSparseNB/topics/labels-12                  1075            100312 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/topics/proba-12                   1254            104268 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/wideSparse/fit-12                   42           3735025 ns/op          591248 B/op         11 allocs/op
+BenchmarkSparseNB/wideSparse/labels-12               598            212762 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/wideSparse/proba-12                547            231627 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/manySparse/fit-12                  174            686751 ns/op          305744 B/op         11 allocs/op
+BenchmarkSparseNB/manySparse/labels-12              1284             90590 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/manySparse/proba-12                768            178391 ns/op          292066 B/op          4 allocs/op
+BenchmarkSparseNB/oddSparse/fit-12                   194            612593 ns/op           94609 B/op         11 allocs/op
+BenchmarkSparseNB/oddSparse/labels-12               1974             54422 ns/op            4992 B/op          3 allocs/op
+BenchmarkSparseNB/oddSparse/proba-12                2152             56889 ns/op           35456 B/op          4 allocs/op
+BenchmarkSparseNB/overlap/fit-12                     199            595705 ns/op           70384 B/op         10 allocs/op
+BenchmarkSparseNB/overlap/labels-12                 1242             92500 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/overlap/proba-12                   795            157703 ns/op           60184 B/op          5 allocs/op
+BenchmarkSparseNB/soft/fit-12                        181            666147 ns/op          157072 B/op         10 allocs/op
+BenchmarkSparseNB/soft/labels-12                     874            125959 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/soft/proba-12                      286            439802 ns/op           92952 B/op          5 allocs/op
+BenchmarkSparseNB/control/fit-12                     321            378574 ns/op           87440 B/op         10 allocs/op
+BenchmarkSparseNB/control/labels-12                  538            238764 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/control/proba-12                   434            260494 ns/op           92954 B/op          5 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/binarySparse/fit-12                  1047            103314 ns/op           37130 B/op          7 allocs/op
+BenchmarkCSRNB/binarySparse/labels-12               4066             34725 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/binarySparse/proba-12                3523             35428 ns/op           43840 B/op          5 allocs/op
+BenchmarkCSRNB/topics/fit-12                         474            252986 ns/op          177344 B/op          9 allocs/op
+BenchmarkCSRNB/topics/labels-12                     4399             29143 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/topics/proba-12                      2910             45274 ns/op          114492 B/op          5 allocs/op
+BenchmarkCSRNB/wideSparse/fit-12                     262            450410 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels-12                 1810             70040 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/wideSparse/proba-12                   764            131861 ns/op          174936 B/op         10 allocs/op
+BenchmarkCSRNB/manySparse/fit-12                     303            381986 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels-12                 2566             49259 ns/op           10432 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/proba-12                   664            191704 ns/op          404029 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/fit-12                      970            115515 ns/op           94400 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/labels-12                  8350             25145 ns/op            5056 B/op          4 allocs/op
+BenchmarkCSRNB/oddSparse/proba-12                   2052             52652 ns/op           35520 B/op          5 allocs/op
+BenchmarkCSRNB/overlap/fit-12                        439            291646 ns/op           70144 B/op          7 allocs/op
+BenchmarkCSRNB/overlap/labels-12                    1138             96697 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/overlap/proba-12                      427            248540 ns/op           96630 B/op          7 allocs/op
+BenchmarkCSRNB/soft/fit-12                            62           1768319 ns/op          206224 B/op         11 allocs/op
+BenchmarkCSRNB/soft/labels-12                       2541             48610 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/soft/proba-12                         255            475338 ns/op          163678 B/op          8 allocs/op
+BenchmarkCSRNB/control/fit-12                        100           1025344 ns/op          136593 B/op         11 allocs/op
+BenchmarkCSRNB/control/labels-12                     234            589746 ns/op           35689 B/op          6 allocs/op
+BenchmarkCSRNB/control/proba-12                      224            525272 ns/op          120297 B/op          7 allocs/op
+BenchmarkSparseNB/binarySparse/fit-12                356            364792 ns/op           37344 B/op         10 allocs/op
+BenchmarkSparseNB/binarySparse/labels-12            1753             71663 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/binarySparse/proba-12             1545             83464 ns/op           43800 B/op          5 allocs/op
+BenchmarkSparseNB/topics/fit-12                       79           1555280 ns/op          177552 B/op         11 allocs/op
+BenchmarkSparseNB/topics/labels-12                  1051            125569 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/topics/proba-12                    362            285316 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/wideSparse/fit-12                   13           7820756 ns/op          591248 B/op         11 allocs/op
+BenchmarkSparseNB/wideSparse/labels-12               159            730597 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/wideSparse/proba-12                295            370934 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/manySparse/fit-12                  145            824582 ns/op          305744 B/op         11 allocs/op
+BenchmarkSparseNB/manySparse/labels-12              1437             87298 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/manySparse/proba-12                753            171399 ns/op          292728 B/op          4 allocs/op
+BenchmarkSparseNB/oddSparse/fit-12                   100           1016949 ns/op           94608 B/op         11 allocs/op
+BenchmarkSparseNB/oddSparse/labels-12               2500             54164 ns/op            4992 B/op          3 allocs/op
+BenchmarkSparseNB/oddSparse/proba-12                1981             71610 ns/op           35456 B/op          4 allocs/op
+BenchmarkSparseNB/overlap/fit-12                     156            763737 ns/op           70384 B/op         10 allocs/op
+BenchmarkSparseNB/overlap/labels-12                 1266             93560 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/overlap/proba-12                   878            135882 ns/op           60184 B/op          5 allocs/op
+BenchmarkSparseNB/soft/fit-12                        175            621711 ns/op          157072 B/op         10 allocs/op
+BenchmarkSparseNB/soft/labels-12                    1004            110292 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/soft/proba-12                      352            332674 ns/op           92952 B/op          5 allocs/op
+BenchmarkSparseNB/control/fit-12                     332            370169 ns/op           87440 B/op         10 allocs/op
+BenchmarkSparseNB/control/labels-12                  664            422245 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/control/proba-12                   518            226391 ns/op           92953 B/op          5 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/binarySparse/fit-12                  1171             95411 ns/op           37129 B/op          7 allocs/op
+BenchmarkCSRNB/binarySparse/labels-12               4759             30541 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/binarySparse/proba-12                3332             35791 ns/op           43840 B/op          5 allocs/op
+BenchmarkCSRNB/topics/fit-12                         514            236945 ns/op          177344 B/op          9 allocs/op
+BenchmarkCSRNB/topics/labels-12                     3886             30179 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/topics/proba-12                      2814             59999 ns/op          119232 B/op          5 allocs/op
+BenchmarkCSRNB/wideSparse/fit-12                     145            767333 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels-12                  990            107366 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/wideSparse/proba-12                  1002            103947 ns/op          174930 B/op         10 allocs/op
+BenchmarkCSRNB/manySparse/fit-12                     343            343850 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels-12                 3111             38729 ns/op           10432 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/proba-12                   913            154751 ns/op          409305 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/fit-12                     1000            116677 ns/op           94400 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/labels-12                  7495             14943 ns/op            5056 B/op          4 allocs/op
+BenchmarkCSRNB/oddSparse/proba-12                   6003             20675 ns/op           35520 B/op          5 allocs/op
+BenchmarkCSRNB/overlap/fit-12                        722            163390 ns/op           70144 B/op          7 allocs/op
+BenchmarkCSRNB/overlap/labels-12                    2377             46384 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/overlap/proba-12                      752            166006 ns/op           98929 B/op          7 allocs/op
+BenchmarkCSRNB/soft/fit-12                            69           1739937 ns/op          206224 B/op         11 allocs/op
+BenchmarkCSRNB/soft/labels-12                       2140             60166 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/soft/proba-12                         249            429191 ns/op          152714 B/op          8 allocs/op
+BenchmarkCSRNB/control/fit-12                        122            963438 ns/op          136592 B/op         11 allocs/op
+BenchmarkCSRNB/control/labels-12                     266            488580 ns/op           35688 B/op          6 allocs/op
+BenchmarkCSRNB/control/proba-12                      261            459253 ns/op          120297 B/op          7 allocs/op
+BenchmarkSparseNB/binarySparse/fit-12                348            354072 ns/op           37344 B/op         10 allocs/op
+BenchmarkSparseNB/binarySparse/labels-12            1785             63635 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/binarySparse/proba-12             1771            178699 ns/op           43800 B/op          5 allocs/op
+BenchmarkSparseNB/topics/fit-12                       25           6315478 ns/op          177552 B/op         11 allocs/op
+BenchmarkSparseNB/topics/labels-12                   477            221789 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/topics/proba-12                    454            241983 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/wideSparse/fit-12                   31           3420403 ns/op          591248 B/op         11 allocs/op
+BenchmarkSparseNB/wideSparse/labels-12               624            184873 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/wideSparse/proba-12                586            212147 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/manySparse/fit-12                  141            825830 ns/op          305744 B/op         11 allocs/op
+BenchmarkSparseNB/manySparse/labels-12              1393             78245 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/manySparse/proba-12                872            178174 ns/op          292129 B/op          4 allocs/op
+BenchmarkSparseNB/oddSparse/fit-12                   180            672457 ns/op           94609 B/op         11 allocs/op
+BenchmarkSparseNB/oddSparse/labels-12               2121             56953 ns/op            4992 B/op          3 allocs/op
+BenchmarkSparseNB/oddSparse/proba-12                1942             63143 ns/op           35456 B/op          4 allocs/op
+BenchmarkSparseNB/overlap/fit-12                     147            762837 ns/op           70384 B/op         10 allocs/op
+BenchmarkSparseNB/overlap/labels-12                 1366             86176 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/overlap/proba-12                   916            129538 ns/op           60184 B/op          5 allocs/op
+BenchmarkSparseNB/soft/fit-12                        194            618764 ns/op          157072 B/op         10 allocs/op
+BenchmarkSparseNB/soft/labels-12                     957            109043 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/soft/proba-12                      397            328176 ns/op           92965 B/op          5 allocs/op
+BenchmarkSparseNB/control/fit-12                     292            367954 ns/op           87440 B/op         10 allocs/op
+BenchmarkSparseNB/control/labels-12                  646            192556 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/control/proba-12                   622            330533 ns/op           92952 B/op          5 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/classic
+cpu: Apple M2 Pro
+BenchmarkCSRNB/binarySparse/fit-12                   939            133089 ns/op           37125 B/op          7 allocs/op
+BenchmarkCSRNB/binarySparse/labels-12               2083             58048 ns/op            8386 B/op          4 allocs/op
+BenchmarkCSRNB/binarySparse/proba-12                1826             64129 ns/op           43840 B/op          5 allocs/op
+BenchmarkCSRNB/topics/fit-12                         338            346791 ns/op          177359 B/op          9 allocs/op
+BenchmarkCSRNB/topics/labels-12                     4894             22856 ns/op            8385 B/op          4 allocs/op
+BenchmarkCSRNB/topics/proba-12                      3363             37809 ns/op          122653 B/op          5 allocs/op
+BenchmarkCSRNB/wideSparse/fit-12                     319            369521 ns/op          591040 B/op          9 allocs/op
+BenchmarkCSRNB/wideSparse/labels-12                 1683             72360 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/wideSparse/proba-12                   940            110962 ns/op          174921 B/op         10 allocs/op
+BenchmarkCSRNB/manySparse/fit-12                     306            350285 ns/op          305536 B/op          9 allocs/op
+BenchmarkCSRNB/manySparse/labels-12                 2619             49316 ns/op           10432 B/op          5 allocs/op
+BenchmarkCSRNB/manySparse/proba-12                   842            281764 ns/op          401009 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/fit-12                      804            159358 ns/op           94400 B/op          9 allocs/op
+BenchmarkCSRNB/oddSparse/labels-12                  6877             50163 ns/op            5056 B/op          4 allocs/op
+BenchmarkCSRNB/oddSparse/proba-12                    895            145025 ns/op           35520 B/op          5 allocs/op
+BenchmarkCSRNB/overlap/fit-12                        235            455653 ns/op           70145 B/op          7 allocs/op
+BenchmarkCSRNB/overlap/labels-12                     795            174589 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/overlap/proba-12                      247            449013 ns/op          107130 B/op          8 allocs/op
+BenchmarkCSRNB/soft/fit-12                            55           2057129 ns/op          206224 B/op         11 allocs/op
+BenchmarkCSRNB/soft/labels-12                       1994             71631 ns/op            8384 B/op          4 allocs/op
+BenchmarkCSRNB/soft/proba-12                         232            501472 ns/op          154250 B/op          8 allocs/op
+BenchmarkCSRNB/control/fit-12                        100           2791206 ns/op          136592 B/op         11 allocs/op
+BenchmarkCSRNB/control/labels-12                     183            609815 ns/op           35689 B/op          6 allocs/op
+BenchmarkCSRNB/control/proba-12                      206            566329 ns/op          120298 B/op          7 allocs/op
+BenchmarkSparseNB/binarySparse/fit-12                422            305480 ns/op           37344 B/op         10 allocs/op
+BenchmarkSparseNB/binarySparse/labels-12            1366            190584 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/binarySparse/proba-12              962            115862 ns/op           43800 B/op          5 allocs/op
+BenchmarkSparseNB/topics/fit-12                       60           1692630 ns/op          177552 B/op         11 allocs/op
+BenchmarkSparseNB/topics/labels-12                  1036            104974 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/topics/proba-12                   1120            104707 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/wideSparse/fit-12                   30           4019935 ns/op          591248 B/op         11 allocs/op
+BenchmarkSparseNB/wideSparse/labels-12               508            423127 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/wideSparse/proba-12                452            282450 ns/op           92928 B/op          4 allocs/op
+BenchmarkSparseNB/manySparse/fit-12                  138            846535 ns/op          305744 B/op         11 allocs/op
+BenchmarkSparseNB/manySparse/labels-12              1125            112940 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/manySparse/proba-12                614            286110 ns/op          292286 B/op          4 allocs/op
+BenchmarkSparseNB/oddSparse/fit-12                   164            741092 ns/op           94608 B/op         11 allocs/op
+BenchmarkSparseNB/oddSparse/labels-12               2146             56393 ns/op            4992 B/op          3 allocs/op
+BenchmarkSparseNB/oddSparse/proba-12                2230             52417 ns/op           35456 B/op          4 allocs/op
+BenchmarkSparseNB/overlap/fit-12                     224            541282 ns/op           70384 B/op         10 allocs/op
+BenchmarkSparseNB/overlap/labels-12                 1380             83453 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/overlap/proba-12                   936            138056 ns/op           60184 B/op          5 allocs/op
+BenchmarkSparseNB/soft/fit-12                        207            564025 ns/op          157072 B/op         10 allocs/op
+BenchmarkSparseNB/soft/labels-12                     969            112934 ns/op            8320 B/op          3 allocs/op
+BenchmarkSparseNB/soft/proba-12                      312            363901 ns/op           92952 B/op          5 allocs/op
+BenchmarkSparseNB/control/fit-12                     366            317959 ns/op           87440 B/op         10 allocs/op
+BenchmarkSparseNB/control/labels-12                  564            210665 ns/op            8344 B/op          4 allocs/op
+BenchmarkSparseNB/control/proba-12                   486            229599 ns/op           92952 B/op          5 allocs/op
+PASS
