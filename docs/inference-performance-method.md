@@ -2433,6 +2433,13 @@ Compare complete output and response time in both cases.
      tile length. Verify cached values as well as logits across
      full tiles, uneven tails and the first generated token.
      [Per-query attention](perf-notes-quant-generation.md#batched-projections-with-per-query-attention).
+241. Check which allocator the cache inherits on its first append.
+     A view can outlive the workspace that produced its source.
+     Overwrite all temporary storage and verify every cached row.
+     Compare the lifetime change alone with the version that
+     also removes conversions, and report allocation traffic and
+     request latency separately.
+     [Prompt workspace and rotary angles](perf-notes-quant-generation.md#prompt-workspace-and-rotary-angle-reuse).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.

@@ -238,7 +238,9 @@ func (m *QuantFalcon) decodeRows(ctx *backend.Context, cache *FalconCache, token
 	if err != nil {
 		return nil, err
 	}
+	rope := newDecodeRotary(ctx, cfg.ropeBase(), cfg.Dim/cfg.Heads, pos, len(tokens))
 	for l, b := range m.Blocks {
+		resetPromptLayer(ctx, x)
 		// Single-norm parallel residual: ONE norm feeds both sublayers.
 		xn, err := b.InputNorm.Forward(ctx, x)
 		if err != nil {
@@ -256,16 +258,13 @@ func (m *QuantFalcon) decodeRows(ctx *backend.Context, cache *FalconCache, token
 		if err != nil {
 			return nil, err
 		}
-		// Full split-half RoPE at the token's absolute position, then append k,v.
-		//perfscan:ignore PS6016,PS6017 OpRoPE dispatch orchestration; work in backend kernel | OpRoPE dispatch orchestration; kernel-dominated, no ho
-		if q, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.ropeBase(), Heads: cfg.Heads, PosOffset: pos}, q); err != nil {
+		if q, err = rope.apply(ctx, q, cfg.Heads); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6016,PS6017 OpRoPE(k) dispatch; kernel-dominated orchestration
-		if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.ropeBase(), Heads: kv, PosOffset: pos}, k); err != nil {
+		if k, err = rope.apply(ctx, k, kv); err != nil {
 			return nil, err
 		}
-		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
+		kNew, vNew := cache.bufs.appendPromptKV(ctx, cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
 		// All keys and values are live. Only the final query feeds the sampler.
 		if !wantLogits && l == len(m.Blocks)-1 {
@@ -288,12 +287,10 @@ func (m *QuantFalcon) decodeRows(ctx *backend.Context, cache *FalconCache, token
 			return nil, err
 		}
 		// Sum both sublayer outputs onto the raw residual.
-		//perfscan:ignore PS6017 OpAdd residual dispatch; memory-bound, <1% of block
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, a); err != nil {
+		if x, err = addDecodeResidual(ctx, x, a); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 OpAdd residual dispatch; memory-bound, <1% of block
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, f); err != nil {
+		if x, err = addDecodeResidual(ctx, x, f); err != nil {
 			return nil, err
 		}
 	}

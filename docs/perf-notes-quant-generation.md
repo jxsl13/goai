@@ -289,3 +289,66 @@ export GOAI_BENCH_PYTHIA_GGUF=/path/to/pythia-70m.Q8_0.gguf
 GOEXPERIMENT=simd go test ./nlp -run 'TestQuantGPTNeoXPrefillState|TestQuantAttentionPromptTiles|TestDecodeAttentionRowPrefixes' -count=1
 GOEXPERIMENT=simd go test ./nlp -run '^$' -bench 'BenchmarkQuantGenerateStepPrefill/.*(StarCoder2|GPTNeoX|Falcon|Mamba)$' -benchtime=500x -count=3
 ```
+
+## Prompt workspace and rotary angle reuse
+
+At 512 inputs the [Pythia decoder](#pythia-70m-q8_0-results)
+allocated about 287 MB per request, including intermediate
+projections, partial rotary transformations and repeated
+cache growth. A request can reuse the same storage across both
+layers and tiles once all workers for the current layer return.
+
+The ARM64 CPU path shares one private allocator across the prompt
+tiles of GPT-NeoX, StarCoder2, Falcon and Mamba. Keep the residual
+in ordinary storage. Allocate keys and values separately before
+the first append so the cache cannot inherit a temporary device.
+Reserve the prompt length and at most one more tile of continuation.
+A single-token step uses the ordinary context. The tests overwrite
+the scratch blocks after append and check the cache again.
+
+For full and partial split-half rotary embeddings, compute one
+angle table per tile. Rotate the private query and key buffers
+in place and leave any pass-through channels alone. This removes
+the reshape, slice and concatenate sequence on the private path.
+The ordinary operator graph still handles recorded calls.
+
+### Allocation and latency measurements
+
+Repeat the Pythia 70M Q8_0 protocol on M2 Pro with Go 1.27.5,
+SIMD and twelve logical CPUs. Compare `348d54354`, a workspace
+prototype that retained the old rotations and the revision.
+Run in that order and then in reverse, twice. Read
+`runtime.MemStats.TotalAlloc` immediately outside the timing
+interval for each Generate call. The table shows medians across
+four monitored processes per version. MB measures cumulative
+allocation traffic. It does not measure peak memory.
+
+| Inputs | Parent ms | Prototype ms | Revision ms | Parent MB | Revision MB |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1.702 | 1.816 | 1.788 | 0.967 | 0.959 |
+| 8 | 3.251 | 3.470 | 2.860 | 4.162 | 1.020 |
+| 32 | 7.721 | 6.969 | 6.417 | 15.683 | 3.307 |
+| 64 | 14.975 | 13.739 | 12.608 | 29.587 | 4.595 |
+| 128 | 28.788 | 29.183 | 25.600 | 62.257 | 7.318 |
+| 256 | 57.511 | 64.546 | 54.683 | 132.341 | 15.940 |
+| 512 | 131.560 | 141.005 | 128.419 | 287.489 | 46.589 |
+
+The workspace alone reduced allocation traffic to 104.07 MB at
+512 inputs but was slower than the parent. Shared rotations cut
+another 57.48 MB. Overall latency barely moved at 512 inputs and
+the single-input control ran 5% slower. The earlier llama.cpp CPU
+control still leads. A six-output Q8_0 tile and smaller causal
+attention calls showed no consistent latency advantage and were
+discarded.
+
+In the five-input fixture benchmark, median throughput improved
+1.45× on GPT-NeoX, 1.14× on Falcon and StarCoder2, and 1.01× on
+Mamba. All 36 trained Pythia score vectors matched the parent.
+Repeat the [regression checks](#regression-checks) with both
+checkpoint paths set and run the following.
+
+```sh
+export GOAI_BENCH_PYTHIA_GGUF=/path/to/pythia-70m.Q8_0.gguf
+export GOAI_BENCH_MAMBA_GGUF=/path/to/mamba-370m-hf.Q8_0.gguf
+GOEXPERIMENT=simd go test ./nlp -run 'TestQuantGPTNeoXPrefillState|TestQuantMambaPrefillState|TestPromptCacheSurvivesWorkspaceReuse|TestPromptRotaryMatchesCPU' -count=1
+```
