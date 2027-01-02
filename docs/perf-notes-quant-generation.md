@@ -90,3 +90,72 @@ score vectors matched the parent byte for byte. Two other files
 failed on the parent and were excluded. Mamba 130M Q8_0 hit
 a 48-element row incompatible with 32-element blocks. Its F16
 counterpart failed the quantized loader's projection type check.
+
+## Bounded Mamba prefill on ARM64
+
+After removing unused vocabulary projections, Mamba 370M still
+took over two seconds to read 64 tokens. A CPU profile placed
+roughly three quarters of samples in condition variable waits,
+signals and sleeps. Those samples include idle workers. Test
+whether dispatch matters by batching with the original weight
+dot product before changing its arithmetic or assembly.
+
+The CPU path groups up to 32 tokens per layer. Prepend the last
+K−1 pre-convolution rows to each new tile and save the combined
+window's last K−1 rows for the next tile. Parallelize the scan
+over independent channels. Each channel updates its double state
+in token order. Keep the final prompt row for normalization and
+the vocabulary projection. Decode continues with the same state.
+
+For Q8_0, the ordinary two-input matrix product uses a different
+reduction order on ARM64. Use the decode-order GGUF interface.
+The four-input NEON kernel unpacks each group of 16 weights once,
+updates four independent sets of accumulators and reduces each
+set like a single input. One to three remaining inputs reuse
+the existing single-row kernel. Weights with unsupported shapes
+or formats fall back to individual calls.
+
+### Separate dispatch from weight reuse
+
+Repeat the [trained checkpoint protocol](#trained-checkpoints)
+on the same M2 Pro with Go 1.27.5, SIMD and Mamba 370M Q8_0.
+Compare `b333f33ad`, a prototype with tiled prefill and the
+original NEON row dots, and the final four-row kernel. Run all
+three in that order and then in reverse. Repeat twice, discarding
+runs that overlap builds or tests. Median milliseconds from four
+processes per version follow.
+
+| Inputs | Parent | Tiled, original dots | Four-row dots | Overall speedup |
+| --- | --- | --- | --- | --- |
+| 1 | 42.35 | 40.10 | 39.24 | 1.08× |
+| 8 | 285.37 | 89.75 | 73.09 | 3.90× |
+| 32 | 1096.05 | 277.50 | 211.10 | 5.19× |
+| 64 | 2166.81 | 513.25 | 409.70 | 5.29× |
+
+The four-row kernel added 1.25× over the tiled prototype at
+64 inputs. The one-input case never enters it. The earlier
+llama.cpp CPU measurement was 147.58 ms at 64 inputs and
+selected a different token. A separate three-iteration Go
+benchmark allocated about 374 MB cumulatively per 64-token
+request. The tile bounds the number of live prompt rows, but
+temporary buffers still accumulate allocation costs across layers.
+
+On a 2048 × 2048 Q8_0 projection, median time for 32 inputs
+fell from 2.55 ms for serial calls to 0.714 ms for a batch.
+Allocations fell from 256 to 7. A separate direct last-row
+convolution experiment gave inconsistent results during
+generation and was discarded.
+
+The parent, prototype and revision agreed on every timed token
+and all 12 sampled score vectors. Compare every convolution
+window, recurrent state and logit bit to serial decoding after
+successive batches of 2, 3, 4, 7, 31, 32 and 1 input rows. The
+trained file passed with SIMD and with cgo disabled. Qwen3.5 2B
+Q4_K_M also passed its CPU checkpoint state comparison after
+the shared GGUF kernel changed.
+
+```sh
+export GOAI_BENCH_MAMBA_GGUF=/path/to/mamba-370m-hf.Q8_0.gguf
+GOEXPERIMENT=simd go test ./nlp -run '^TestQuantMamba(PrefillState|PromptTiles)$' -bench '^BenchmarkQuantMambaGenerate$' -benchtime=3x
+GOEXPERIMENT=simd go test ./format/gguf -run '^TestQMatMulDecodeRows' -bench 'BenchmarkQMatMulDecodeRows/8/' -benchtime=250ms
+```

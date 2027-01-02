@@ -3,9 +3,11 @@ package nlp
 import (
 	"fmt"
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -353,64 +355,36 @@ func (m *QuantMamba) NewDecodeState() *MambaDecodeState {
 	return st
 }
 
-// step advances the quantized mixer a single token in recurrent mode — the
-// single-token twin of [QuantMambaMixer.forward] and the quantized twin of the
-// float [mixerStep], replaying the exact op sequence (InX/InZ, OpConv1D over the
-// sliding window, SiLU, the Δ/B/C projections, the host S6 recurrence against
-// the persistent f64 state, the D skip, the SiLU(z) gate and OutProj) so the
-// output row is bit-identical to row t of a full forward over the same prefix —
-// the same argument as the float pair: the conv window's taps and ascending-k
-// accumulation match the batched kernel, the projections are row-independent
-// through the SAME QuantLinear kernels, and the host per-(d,n) loop replays the
-// OpSSM kernel's order (abar first, then h, then y in ascending n, D-skip after
-// the n loop) with one f32 rounding at the stored output.
+// step runs either a prompt tile or a single token against the same
+// persistent convolution window and double-precision recurrent state.
 func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *tensor.Tensor) (*tensor.Tensor, error) {
 	K, D, N := b.DConv, b.DInner, b.N
 	if len(ls.ConvBuf) != (K-1)*D || len(ls.H) != D*N {
 		return nil, fmt.Errorf("nlp: Mamba decode state sized for a different model (conv %d, h %d)", len(ls.ConvBuf), len(ls.H))
 	}
-	xin, err := b.InX.Forward(ctx, u)
+	xin, err := mambaProject(ctx, b.InX, u)
 	if err != nil {
 		return nil, err
 	}
-	z, err := b.InZ.Forward(ctx, u)
+	z, err := mambaProject(ctx, b.InZ, u)
 	if err != nil {
 		return nil, err
 	}
-	//perfscan:ignore PS3012 single rows2D extraction, trivial
-	xrow := rows2D(xin)[0]
-
-	// Causal depthwise conv over the sliding window; keep only the last row.
-	win := tensor.New(xin.Dtype(), tensor.Shape{K, D})
-	for r := range K - 1 {
-		//perfscan:ignore PS1005 window build K*D SetF64 <<projection GEMVs per token
-		for c := range D {
-			win.SetF64(ls.ConvBuf[r*D+c], r, c)
-		}
-	}
-	for c := range D {
-		win.SetF64(xrow[c], K-1, c)
-	}
-	convFull, err := exec1(ctx, backend.OpConv1D, nil, win, b.ConvW, b.ConvB)
+	xc, err := b.decodeConv(ctx, ls, xin)
 	if err != nil {
 		return nil, err
-	}
-	xc, err := exec1(ctx, backend.OpSiLU, nil, rowCopy(convFull, K-1))
-	if err != nil {
-		return nil, err
-	}
-	// Shift the window: drop the oldest row, append this token's pre-conv row.
-	if K > 1 {
-		copy(ls.ConvBuf, ls.ConvBuf[D:])
-		copy(ls.ConvBuf[(K-2)*D:], xrow)
 	}
 
 	// Input-dependent Δ, B, C — the same projection ops as forward.
-	dtLow, err := b.DtLow.Forward(ctx, xc)
+	dtLow, err := mambaProject(ctx, b.DtLow, xc)
 	if err != nil {
 		return nil, err
 	}
-	dtPre, err := quantProjBias(ctx, dtLow, b.DtProj, b.DtBias)
+	projected, err := mambaProject(ctx, b.DtProj, dtLow)
+	if err != nil {
+		return nil, err
+	}
+	dtPre, err := addBiasIf(ctx, projected, b.DtBias)
 	if err != nil {
 		return nil, err
 	}
@@ -418,39 +392,16 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 	if err != nil {
 		return nil, err
 	}
-	bRow, err := b.BProj.Forward(ctx, xc)
+	bRow, err := mambaProject(ctx, b.BProj, xc)
 	if err != nil {
 		return nil, err
 	}
-	cRow, err := b.CProj.Forward(ctx, xc)
+	cRow, err := mambaProject(ctx, b.CProj, xc)
 	if err != nil {
 		return nil, err
 	}
 
-	// One step of the S6 recurrence, replaying the OpSSM kernel loop.
-	//perfscan:ignore PS3012 single-row rows2D extraction, trivial
-	uu := rows2D(xc)[0]
-	//perfscan:ignore PS3012 single-row rows2D extraction, trivial
-	dd := rows2D(delta)[0]
-	//perfscan:ignore PS3012 single-row rows2D extraction, trivial
-	bb := rows2D(bRow)[0]
-	//perfscan:ignore PS3012 single-row rows2D extraction, trivial
-	cc := rows2D(cRow)[0]
-	y := tensor.New(xc.Dtype(), tensor.Shape{1, D})
-	for d := range D {
-		dt := dd[d]
-		ut := uu[d]
-		base := d * N
-		var yv float64
-		for n := range N {
-			abar := math.Exp(dt * ls.a[base+n])
-			hv := abar*ls.H[base+n] + dt*bb[n]*ut
-			ls.H[base+n] = hv
-			yv += cc[n] * hv
-		}
-		yv += b.Dskip.AtF64(d) * ut
-		y.SetF64(yv, 0, d)
-	}
+	y := b.scanRows(ls, xc, delta, bRow, cRow)
 
 	// Gate y ⊙ SiLU(z), then down-project.
 	gate, err := exec1(ctx, backend.OpSiLU, nil, z)
@@ -460,7 +411,7 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 	if y, err = exec1(ctx, backend.OpMul, nil, y, gate); err != nil {
 		return nil, err
 	}
-	return b.OutProj.Forward(ctx, y)
+	return mambaProject(ctx, b.OutProj, y)
 }
 
 // DecodeStep advances the quantized model one token in recurrent mode and
@@ -471,17 +422,29 @@ func (b *QuantMambaMixer) step(ctx *backend.Context, ls *MambaLayerState, u *ten
 // logits match a full [QuantMamba.Forward] over the same prefix bit-for-bit.
 // Inference-only, like the rest of the type.
 func (m *QuantMamba) DecodeStep(ctx *backend.Context, st *MambaDecodeState, token int) (*tensor.Tensor, error) {
-	return m.decodeStep(ctx, st, token, 0, true)
+	return m.decodeRows(ctx, st, []int{token}, 0, true)
 }
 
-func (m *QuantMamba) decodeStep(ctx *backend.Context, st *MambaDecodeState, token, _ int, wantLogits bool) (*tensor.Tensor, error) {
+func (m *QuantMamba) decodeRows(ctx *backend.Context, st *MambaDecodeState, tokens []int, _ int, wantLogits bool) (*tensor.Tensor, error) {
 	if len(st.Layers) != len(m.Layers) {
 		return nil, fmt.Errorf("nlp: Mamba decode state has %d layers, model has %d", len(st.Layers), len(m.Layers))
 	}
-	if token < 0 || token >= m.Config.Vocab {
-		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
+	for _, token := range tokens {
+		if token < 0 || token >= m.Config.Vocab {
+			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
+		}
 	}
-	x := embedRow(m.Embed, token, m.Config.DModel)
+	dim := m.Config.DModel
+	var x *tensor.Tensor
+	if len(tokens) == 1 {
+		x = embedRow(m.Embed, tokens[0], dim)
+	} else {
+		x = tensor.New(tensor.F32, tensor.Shape{len(tokens), dim})
+		data := m.Embed.Contiguous().Storage().F32()
+		for i, token := range tokens {
+			copy(x.Storage().F32()[i*dim:], data[token*dim:][:dim])
+		}
+	}
 	var err error
 	for l := range m.Layers {
 		n, err := m.Layers[l].Norm.Forward(ctx, x)
@@ -500,6 +463,9 @@ func (m *QuantMamba) decodeStep(ctx *backend.Context, st *MambaDecodeState, toke
 	if !wantLogits {
 		return nil, nil
 	}
+	if len(tokens) > 1 {
+		x = rowCopy(x, len(tokens)-1)
+	}
 	if x, err = m.Norm.Forward(ctx, x); err != nil {
 		return nil, err
 	}
@@ -512,7 +478,11 @@ func (m *QuantMamba) decodeStep(ctx *backend.Context, st *MambaDecodeState, toke
 // (Greedy() for deterministic argmax). Unlike the attention twins there is no
 // context-length ceiling — the state is constant-size at any sequence length.
 func (m *QuantMamba) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	return generateQuantSteps(prompt, maxNew, m.Config.Vocab, s, opts, m.NewDecodeState, m.decodeStep)
+	width := 1
+	if runtime.GOARCH == "arm64" && m.Embed.Dtype() == tensor.F32 {
+		width = 32 // QMatMulDecodeRows tile limit
+	}
+	return generateQuantBatches(prompt, maxNew, m.Config.Vocab, s, opts, m.NewDecodeState, width, m.decodeRows)
 }
 
 // Close frees every device-resident weight buffer held by the model's quantized
@@ -540,4 +510,88 @@ func (m *QuantMamba) Close() error {
 		note(m.Head.Close())
 	}
 	return first
+}
+
+// Batch only projections with the same reduction order as single-token
+// decoding. In particular, ordinary multi-row Q8_0 uses different sums.
+func mambaProject(ctx *backend.Context, w *nn.QuantLinear, x *tensor.Tensor) (*tensor.Tensor, error) {
+	rows := x.Shape()[0]
+	if rows == 1 {
+		return w.Forward(ctx, x)
+	}
+	if y, ok := gguf.QMatMulDecodeRows(x, w.Weight, w.QT, w.Out, w.In); ok {
+		return y, nil
+	}
+	out := tensor.New(tensor.F32, tensor.Shape{rows, w.Out})
+	for i := range rows {
+		row, err := w.Forward(ctx, rowCopy(x, i))
+		if err != nil {
+			return nil, err
+		}
+		copy(out.Storage().F32()[i*w.Out:], row.Storage().F32()[row.Offset():][:w.Out])
+	}
+	return out, nil
+}
+
+// Prefix each tile with the previous K-1 pre-convolution rows. The
+// window tail is valid even when the new tile is shorter than K-1.
+func (b *QuantMambaMixer) decodeConv(ctx *backend.Context, ls *MambaLayerState, xin *tensor.Tensor) (*tensor.Tensor, error) {
+	rows, d, k := xin.Shape()[0], b.DInner, b.DConv
+	win := tensor.New(tensor.F32, tensor.Shape{rows + k - 1, d})
+	buf := win.Storage().F32()
+	for i, v := range ls.ConvBuf {
+		buf[i] = float32(v)
+	}
+	copy(buf[len(ls.ConvBuf):], xin.Contiguous().Storage().F32())
+	full, err := exec1(ctx, backend.OpConv1D, nil, win, b.ConvW, b.ConvB)
+	if err != nil {
+		return nil, err
+	}
+	tail, err := full.Slice(0, k-1, k-1+rows)
+	if err != nil {
+		return nil, err
+	}
+	xc, err := exec1(ctx, backend.OpSiLU, nil, tail.Contiguous())
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range buf[rows*d:] {
+		ls.ConvBuf[i] = float64(v)
+	}
+	return xc, nil
+}
+
+// Each channel owns a disjoint state slice. Visit tokens in order within
+// the channel and round once per output, as in single-token decoding.
+func (b *QuantMambaMixer) scanRows(ls *MambaLayerState, xc, delta, bRow, cRow *tensor.Tensor) *tensor.Tensor {
+	rows, d, n := xc.Shape()[0], b.DInner, b.N
+	y := tensor.New(tensor.F32, xc.Shape())
+	uu, dd := xc.Contiguous().Storage().F32(), delta.Contiguous().Storage().F32()
+	bb, cc := bRow.Contiguous().Storage().F32(), cRow.Contiguous().Storage().F32()
+	dst := y.Storage().F32()
+	run := func(lo, hi int) {
+		for ch := lo; ch < hi; ch++ {
+			base := ch * n
+			skip := b.Dskip.AtF64(ch)
+			for t := range rows {
+				i := t*d + ch
+				dt, ut := float64(dd[i]), float64(uu[i])
+				var yv float64
+				for j := range n {
+					abar := math.Exp(dt * ls.a[base+j])
+					hv := abar*ls.H[base+j] + dt*float64(bb[t*n+j])*ut
+					ls.H[base+j] = hv
+					yv += float64(cc[t*n+j]) * hv
+				}
+				yv += skip * ut
+				dst[i] = float32(yv)
+			}
+		}
+	}
+	if rows > 1 {
+		parallel.Rows(d, run)
+	} else {
+		run(0, d)
+	}
+	return y
 }

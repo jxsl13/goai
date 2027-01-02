@@ -2412,6 +2412,13 @@ Compare complete output and response time in both cases.
      Compare complete score vectors at every sampling point with
      public single-token decoding, including the first continuation.
      [Quantized generation across 14 models](perf-notes-quant-generation.md).
+238. When synchronization dominates a profile, separate batching
+     from kernel changes. First amortize dispatch with the existing
+     single-row dot product. Then share weight loads and compare
+     against both baselines. For a recurrent model check every
+     state element after a tile shorter than the convolution
+     window, a full tile and a single continuation token.
+     [Mamba prefill on ARM64](perf-notes-quant-generation.md#bounded-mamba-prefill-on-arm64).
 
 For an existing same-binary sampler comparison and the targeted correctness
 checks on macOS, run the following from the repository root.
