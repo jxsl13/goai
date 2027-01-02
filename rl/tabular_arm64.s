@@ -49,6 +49,11 @@ row:
 	LDP (R1), (R5, R6)
 	CMP R3, R6
 	BLT done
+	CMP $128, R3
+	BLT short
+	TST $63, R3
+	BEQ blocks
+short:
 	MOVD R5, R7
 	VLD1.P 64(R7), [V0.D2, V1.D2, V2.D2, V3.D2]
 	SUBS $8, R3, R8
@@ -108,3 +113,49 @@ found:
 done:
 	MOVD R4, ret+32(FP)
 	RET
+
+// Independent 64-action maxima break the dependency chain across
+// blocks. Keep the start of the first winning block and rescan only
+// that block. VFMAX propagates NaNs to the ordered Go fallback.
+blocks:
+	MOVD R5, R7
+	MOVD ZR, R8
+	MOVD ZR, R9
+	MOVD $0xfff0000000000000, R10
+	VDUP R10, V16.D2
+block:
+	VLD1.P 64(R7), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R7), [V8.D2, V9.D2, V10.D2, V11.D2]
+	MOVD $3, R11
+chunk:
+	VLD1.P 64(R7), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R7), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VFMAX V0.D2, V4.D2, V4.D2
+	VFMAX V1.D2, V5.D2, V5.D2
+	VFMAX V2.D2, V6.D2, V6.D2
+	VFMAX V3.D2, V7.D2, V7.D2
+	VFMAX V12.D2, V8.D2, V8.D2
+	VFMAX V13.D2, V9.D2, V9.D2
+	VFMAX V14.D2, V10.D2, V10.D2
+	VFMAX V15.D2, V11.D2, V11.D2
+	SUBS $1, R11
+	BNE chunk
+	VFMAX V8.D2, V4.D2, V4.D2
+	VFMAX V9.D2, V5.D2, V5.D2
+	VFMAX V10.D2, V6.D2, V6.D2
+	VFMAX V11.D2, V7.D2, V7.D2
+	VFMAX V5.D2, V4.D2, V4.D2
+	VFMAX V7.D2, V6.D2, V6.D2
+	VFMAX V6.D2, V4.D2, V4.D2
+	VFMAXP V4.D2, V4.D2, V4.D2
+	FCMPD F16, F4
+	VFMAX V4.D2, V16.D2, V16.D2
+	CSEL GT, R8, R9, R9
+	ADD $64, R8
+	CMP R3, R8
+	BLT block
+	FCMPD F16, F16
+	BVS done
+	ADD R9<<3, R5, R5
+	VMOV V16.B16, V4.B16
+	B load

@@ -63,6 +63,7 @@ type tdAgent interface {
 	Episode(rl.Env) (float64, error)
 	QTable() [][]float64
 	Policy() []int
+	PolicyInto([]int)
 }
 
 func (tc tabularCase) agent(e *tabularCycle, sarsa bool, epsilon float64) tdAgent {
@@ -97,6 +98,14 @@ func BenchmarkTabularWorkload(b *testing.B) {
 			seedTabular(a.QTable())
 			for b.Loop() {
 				_ = a.Policy()
+			}
+		})
+		b.Run(tc.name+"/reuse", func(b *testing.B) {
+			a := tc.agent(e, false, 0)
+			seedTabular(a.QTable())
+			dst := make([]int, tc.n)
+			for b.Loop() {
+				a.PolicyInto(dst)
 			}
 		})
 		for _, sarsa := range []bool{false, true} {

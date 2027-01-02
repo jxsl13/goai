@@ -1,0 +1,60 @@
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    14035             42600 ns/op          262211 B/op          3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    13894             43228 ns/op          262210 B/op          3 allocs/op
+BenchmarkTabularWorkload/long/reuse-12                     19556             30649 ns/op              64 B/op          2 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    13800             43507 ns/op          262210 B/op          3 allocs/op
+BenchmarkTabularWorkload/long/reuse-12                     19179             31159 ns/op              64 B/op          2 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    13603             43999 ns/op          262211 B/op          3 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    13917             43027 ns/op          262210 B/op          3 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    10000             56797 ns/op          262214 B/op          3 allocs/op
+BenchmarkTabularWorkload/long/reuse-12                     19540             30778 ns/op              64 B/op          2 allocs/op
+PASS
+new
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    13760             43440 ns/op          262210 B/op          3 allocs/op
+BenchmarkTabularWorkload/long/reuse-12                     19446             30641 ns/op              64 B/op          2 allocs/op
+PASS
+base
+goos: darwin
+goarch: arm64
+pkg: github.com/jxsl13/goai/rl
+cpu: Apple M2 Pro
+BenchmarkTabularWorkload/long/policy-12                    14179             42812 ns/op          262210 B/op          3 allocs/op
+PASS
