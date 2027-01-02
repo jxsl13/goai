@@ -8,10 +8,7 @@ import (
 )
 
 // BenchmarkTIESMerge measures TIES merging of 3 fine-tunes over a critic-sized base
-// (~131k params). The dominant cost is trimTopK's stable sort of every parameter by
-// |task-vector|, run once per (model × param); slices.SortStableFunc replaces the
-// reflection-based sort.SliceStable, and the base/task/output passes take the typed
-// contiguous path instead of per-element AtF64/SetF64.
+// (~131k params). Each parameter uses an independent magnitude cutoff.
 func BenchmarkTIESMerge(b *testing.B) {
 	shapes := []tensor.Shape{{256, 256}, {256, 256}, {256, 1}}
 	base := make([]*tensor.Tensor, len(shapes))
@@ -43,7 +40,7 @@ func BenchmarkTIESMerge(b *testing.B) {
 }
 
 // BenchmarkTIESMergeManyTensors merges 3 fine-tunes over a realistic tensor count (32
-// tensors of 128×128). Each tensor's top-k magnitude sort is compute-bound, so fanning
+// tensors of 128×128). Each tensor selects its own cutoff, so fanning
 // the per-tensor work across cores scales better than a memory-bound merge.
 func BenchmarkTIESMergeManyTensors(b *testing.B) {
 	const M, nTensors = 3, 32

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reduced TIES checkpoint merge time and memory use. Merging four FP16 fine-tunes of 524,288 weights at 20% density fell from 59.59 to 4.34 ms on eight M2 Pro workers. [TIES measurements](docs/benchmarking.md#ties-checkpoint-merging-on-apple-m2-pro-2027-01-02)
+
 - Accelerated EMA and SWA updates, initialization and export. Eight-worker BF16 EMA updates for 524,288 weights fell from 2.78 ms to 58 µs on M2 Pro. [Weight averaging measurements](docs/benchmarking.md#weight-averaging-on-apple-m2-pro-2027-01-02)
 
 - Accelerated Fisher and MAS importance estimation for continual fine-tuning. Eight-worker BF16 Fisher estimation over eight samples of 524,288 weights fell from 46.09 to 0.30 ms on M2 Pro. [Importance measurements](docs/benchmarking.md#fisher-and-mas-importance-on-apple-m2-pro-2027-01-02)
