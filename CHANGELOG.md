@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed CPU broadcast reads beyond prefix views and removed offset copies in binary operations. Scaling a 512 × 2,048 FP32 offset matrix fell from 0.410 to 0.184 ms on eight M2 Pro workers. [Channel scaling measurements](docs/benchmarking.md#channel-scaling-on-apple-m2-pro-2027-01-02)
+
 - Reduced ARM64 channel-gradient memory traffic by accumulating rounded products directly. An eight-worker FP64 scale gradient over 1,048,576 activations fell from 16.83 to 8.44 MB allocated on M2 Pro. [Channel product measurements](docs/benchmarking.md#channel-product-gradients-on-apple-m2-pro-2027-01-02)
 
 - Skipped unused multiplication gradients in consuming backward passes and accelerated ordered channel reductions. Frozen BF16 scaling over 524,288 activations fell from 6.06 to 0.40 ms on eight M2 Pro workers. [Channel gradient measurements](docs/benchmarking.md#channel-gradients-on-apple-m2-pro-2027-01-02)

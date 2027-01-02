@@ -192,8 +192,25 @@ func bcastBlockApply[T normFloat | uint16](f func(dst, a, b []T), out, full, sma
 	})
 }
 
+// A contiguous slice already has the required layout even when it
+// starts inside another tensor. Limit reads to the logical extent so
+// a prefix view used as a bias cannot repeat its parent's trailing data.
+func binaryF32(t *tensor.Tensor) []float32 {
+	if !t.IsContiguous() {
+		t = t.Contiguous()
+	}
+	return t.Storage().F32()[t.Offset():][:t.Numel()]
+}
+
+func binaryF64(t *tensor.Tensor) []float64 {
+	if !t.IsContiguous() {
+		t = t.Contiguous()
+	}
+	return t.Storage().F64()[t.Offset():][:t.Numel()]
+}
+
 // binOp builds a binary kernel from the per-dtype simd primitives.
-func binOp(f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) backend.Kernel {
+func binOp(op backend.Op, f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) backend.Kernel {
 	return func(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
 		if len(in) != 2 {
 			return nil, fmt.Errorf("cpu: binary op wants 2 inputs, got %d", len(in))
@@ -219,26 +236,27 @@ func binOp(f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) backend
 			}
 			if full != nil {
 				if period, ok := suffixPeriod(small.Shape(), outShape); ok {
-					fc, sc := full.Contiguous(), small.Contiguous()
 					out := tensor.NewOn(ctx.Device(), a.Dtype(), outShape)
+					if !smallIsA && channelRows(op, out, full, small, period) {
+						return []*tensor.Tensor{out}, nil
+					}
 					switch a.Dtype() {
 					case tensor.F64:
-						bcastSuffixApply(f64, out.Storage().F64(), fc.Storage().F64(), sc.Storage().F64(), period, smallIsA)
+						bcastSuffixApply(f64, out.Storage().F64(), binaryF64(full), binaryF64(small), period, smallIsA)
 					case tensor.F32:
-						bcastSuffixApply(f32, out.Storage().F32(), fc.Storage().F32(), sc.Storage().F32(), period, smallIsA)
+						bcastSuffixApply(f32, out.Storage().F32(), binaryF32(full), binaryF32(small), period, smallIsA)
 					default:
 						return nil, fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
 					}
 					return []*tensor.Tensor{out}, nil
 				}
 				if block, ok := prefixBlock(small.Shape(), outShape); ok {
-					fc, sc := full.Contiguous(), small.Contiguous()
 					out := tensor.NewOn(ctx.Device(), a.Dtype(), outShape)
 					switch a.Dtype() {
 					case tensor.F64:
-						bcastBlockApply(f64, out.Storage().F64(), fc.Storage().F64(), sc.Storage().F64(), block, smallIsA)
+						bcastBlockApply(f64, out.Storage().F64(), binaryF64(full), binaryF64(small), block, smallIsA)
 					case tensor.F32:
-						bcastBlockApply(f32, out.Storage().F32(), fc.Storage().F32(), sc.Storage().F32(), block, smallIsA)
+						bcastBlockApply(f32, out.Storage().F32(), binaryF32(full), binaryF32(small), block, smallIsA)
 					default:
 						return nil, fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
 					}
@@ -258,18 +276,17 @@ func binOp(f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) backend
 }
 
 func binarySameShapeInto(out, a, b *tensor.Tensor, f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) error {
-	ac, bc := a.Contiguous(), b.Contiguous()
 	n := out.Numel()
 	switch a.Dtype() {
 	case tensor.F64:
-		da, db, do := ac.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
+		da, db, do := binaryF64(a), binaryF64(b), out.Storage().F64()
 		if n < parThreshold {
 			f64(do[:n], da[:n], db[:n])
 		} else {
 			parallel(n, func(lo, hi int) { f64(do[lo:hi], da[lo:hi], db[lo:hi]) })
 		}
 	case tensor.F32:
-		da, db, do := ac.Storage().F32(), bc.Storage().F32(), out.Storage().F32()
+		da, db, do := binaryF32(a), binaryF32(b), out.Storage().F32()
 		if n < parThreshold {
 			f32(do[:n], da[:n], db[:n])
 		} else {
@@ -297,7 +314,7 @@ func addF32(dst, a, b []float32) {
 	simd.AddF32(dst, a, b)
 }
 
-var addKernelCPU = binOp(addF64, addF32)
+var addKernelCPU = binOp(backend.OpAdd, addF64, addF32)
 
 func addIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs backend.Attrs) error {
 	if len(in) != 2 {
@@ -325,7 +342,9 @@ func addIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs bac
 		return fmt.Errorf("cpu: add into needs a dense output matching the broadcast shape and input dtype")
 	}
 	if sameShape {
-		return binarySameShapeInto(out, a, b, addF64, addF32)
+		// Preserve the independent snapshots of offset or strided
+		// inputs when the caller provides potentially overlapping storage.
+		return binarySameShapeInto(out, a.Contiguous(), b.Contiguous(), addF64, addF32)
 	}
 	// The ordinary broadcasting kernel produces a separate result, so even
 	// a broadcast operand that shares the destination remains valid.
@@ -1027,18 +1046,18 @@ func init() {
 		std.add(op, tensor.F64, k)
 	}
 	reg(backend.OpAdd, addKernelCPU)
-	reg(backend.OpSub, binOp(simd.SubF64, simd.SubF32))
-	reg(backend.OpMul, binOp(simd.MulF64, simd.MulF32))
+	reg(backend.OpSub, binOp(backend.OpSub, simd.SubF64, simd.SubF32))
+	reg(backend.OpMul, binOp(backend.OpMul, mulF64, mulF32))
 	for _, dt := range []tensor.Dtype{tensor.F16, tensor.BF16} {
 		std.add(backend.OpMul, dt, halfBinary{dt, true}.run)
 		std.add(backend.OpAdd, dt, halfBinary{dt, false}.run)
 	}
-	reg(backend.OpDiv, binOp(simd.DivF64, simd.DivF32))
+	reg(backend.OpDiv, binOp(backend.OpDiv, simd.DivF64, simd.DivF32))
 	// Elementwise Max/Min of two tensors and unary Abs/Sqrt: previously CPU-unregistered, so they
 	// fell to the single-threaded reference kernels (a per-element func-VALUE indirect call). These
 	// devirtualize the math and fan it across cores via binOp/parallel. Bit-exact with the ref.
-	reg(backend.OpMaximum, binOp(maxSliceF64, maxSliceF32))
-	reg(backend.OpMinimum, binOp(minSliceF64, minSliceF32))
+	reg(backend.OpMaximum, binOp(backend.OpMaximum, maxSliceF64, maxSliceF32))
+	reg(backend.OpMinimum, binOp(backend.OpMinimum, minSliceF64, minSliceF32))
 	reg(backend.OpAbs, absKernelCPU)
 	reg(backend.OpSqrt, sqrtKernelCPU)
 	// Select/clamp: devirtualized in ref but single-threaded and CPU-unregistered → parallelize.
