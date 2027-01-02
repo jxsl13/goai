@@ -86,3 +86,25 @@ func ExampleDQN_QValues() {
 	// 4 2
 	// 2
 }
+
+func ExampleNewIndexedEnv() {
+	// Two decisions, with a reward for reaching the end.
+	state := 0
+	env := rl.NewIndexedEnv(3, 2, func() int {
+		state = 0
+		return state
+	}, func(action int) (int, float64, bool) {
+		if action == 1 {
+			return -1, 0, true
+		}
+		state++
+		if state == 2 {
+			return state, 1, true
+		}
+		return state, 0, false
+	})
+	agent := rl.NewQLearning(env, .5, .9, 0, 7)
+	reward, err := agent.Episode(env)
+	fmt.Println(reward, err)
+	// Output: 1 <nil>
+}
