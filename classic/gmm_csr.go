@@ -95,7 +95,18 @@ func gmmSeedsCSR(x CSR, k int, seed int64) [][]float64 {
 			if c == 0 {
 				dist[i] = math.Inf(1)
 			}
-			dist[i] = min(dist[i], csrDistance(q, x.row(i), false, dist[i]))
+			row := x.row(i)
+			if len(row.cols) == x.Cols && len(q.cols) == x.Cols {
+				// Full rows already have matching coordinates in feature order.
+				var sum float64
+				for j, v := range row.vals {
+					delta := q.vals[j] - v
+					sum += delta * delta
+				}
+				dist[i] = min(dist[i], sum)
+			} else {
+				dist[i] = min(dist[i], csrDistance(q, row, false, dist[i]))
+			}
 			total += dist[i]
 		}
 		target := rng.Float64() * total
@@ -119,6 +130,10 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 	clear(v)
 	clear(seen)
 	var sum float64
+	// Each validated row has at most len(mean) entries. Division avoids
+	// overflowing the product of sparse dimensions.
+	full := len(x.Values)/len(resp) == len(mean)
+	active := 0
 	for i, r := range resp {
 		w := r[c]
 		if w == 0 {
@@ -126,19 +141,32 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 		}
 		sum += w
 		q := x.row(i)
+		if full {
+			for j, value := range q.vals {
+				mean[j] += w * value
+			}
+			continue
+		}
+		active++
 		for a, j := range q.cols {
 			mean[j] += w * q.vals[a]
 			seen[j] += w
+			v[j]++ // Reuse variance storage for unweighted occurrence counts.
 		}
 	}
 	inv := 1 / (sum + 1e-300)
 	m.Weights[c] = sum / float64(len(resp))
 	for j := range mean {
 		mean[j] *= inv
+		if full {
+			continue
+		}
 		missing := sum - seen[j]
 		// Nearly universal features can hide a tiny missing responsibility
 		// in the subtraction. Recover it directly before scaling by mean².
-		if missing < sum*1e-5 && mean[j] != 0 {
+		// Strictly increasing column indices make equal counts proof of
+		// full coverage while integer counts remain exact.
+		if missing < sum*1e-5 && mean[j] != 0 && (v[j] != float64(active) || uint64(active) > 1<<53) {
 			missing = 0
 			for i, r := range resp {
 				if r[c] == 0 {
@@ -158,6 +186,13 @@ func (m *GaussianMixture) momentCSR(x CSR, resp [][]float64, c int) error {
 			continue
 		}
 		q := x.row(i)
+		if full {
+			for j, value := range q.vals {
+				diff := value - mean[j]
+				v[j] += w * diff * diff
+			}
+			continue
+		}
 		for a, j := range q.cols {
 			diff := q.vals[a] - mean[j]
 			v[j] += w * diff * diff
