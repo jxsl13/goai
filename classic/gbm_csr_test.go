@@ -66,7 +66,7 @@ func exportCSRBoost(t *testing.T, hist bool) {
 	}
 }
 
-func checkBoostQueries(t *testing.T, reg *GradientBoostingRegressor, cls *GradientBoostingClassifier, q [][]float64) {
+func checkBoostQueries(t testing.TB, reg *GradientBoostingRegressor, cls *GradientBoostingClassifier, q [][]float64) {
 	t.Helper()
 	query := regTreeCSR(q)
 	want, err := reg.Predict(q)

@@ -189,15 +189,31 @@ func boostScoresCSR(x CSR, fitted bool, d int, init, lr float64, trees []*gbmTre
 		return out, nil
 	}
 	var projection *boostProjection
+	cached := false
 	count := len(trees) + len(packed)
-	if n >= 64 && d > 2048 && len(x.Values)/n <= 128 && count >= 4 && count <= 256 {
+	wide := n >= 64 && d > 2048 && len(x.Values)/n <= 128
+	// Short worker ranges cannot amortize building independent
+	// caches for a long ensemble, especially with native packed walks.
+	serial := serialForest(n, count)
+	reuse := n >= 512 && d >= 64 && len(x.Values)/n <= 16 && count >= 8 && count <= n/16
+	if gbmNativePrefix && !serial && len(packed) > 16 && count > n/64 {
+		reuse = false
+	}
+	if (wide || reuse) && count >= 4 && count <= 256 {
 		p := boostProjectionPool.Get().(*boostProjection)
 		defer boostProjectionPool.Put(p)
 		if p.prepare(trees, packed) {
-			projection = p
+			cached = reuse && p.sparseQueries(x) && p.intervals()
+			if wide || cached {
+				projection = p
+			}
 		}
 	}
 	work := func(lo, hi int) {
+		if cached {
+			projection.cached(x, lo, hi, out, init, lr)
+			return
+		}
 		if projection != nil {
 			projection.score(x, lo, hi, out, init, lr)
 			return
@@ -230,7 +246,7 @@ func boostScoresCSR(x CSR, fitted bool, d int, init, lr float64, trees []*gbmTre
 			out[i] = s
 		}
 	}
-	if serialForest(n, len(trees)+len(packed)) {
+	if serial || (cached && n <= 2048 && len(packed) > 0 && count <= 16) {
 		work(0, n)
 	} else {
 		parallel.Rows(n, work)

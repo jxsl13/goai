@@ -2,6 +2,8 @@
 
 package classic
 
+const gbmNativePrefix = true
+
 //go:noescape
 func gbmScore4(dst *float64, rows *[]float64, trees *gbmShallow, count int, base, rate float64)
 
