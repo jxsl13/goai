@@ -15,6 +15,104 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 The [inference investigation guide](inference-performance-method.md) covers prompt-boundary sweeps, work counts, bandwidth limits, and output checks on real requests.
 
+## Checkpoint averaging on Apple M2 Pro, 2027-01-02
+
+UniformSoup now sums independent tiles in FP64, preserving checkpoint
+order. GreedySoup begins caching accepted sums once two checkpoints
+have been accepted with at least two trials remaining. It folds the
+last accepted checkpoint into the next pass and never subtracts a
+rejected candidate. Each evaluation gets independent weights. Source
+checkpoints must stay fixed during selection. The running sum retains
+eight bytes per weight until selection finishes, which can increase
+peak memory for large multi-tensor models.
+
+Against `8a17c2054`, uniform averaging improved 1.37–93.56× and
+greedy averaging improved 1.55–122.19×. For 32 BF16 adapters with all
+trials accepted on eight workers, cumulative allocation per selection
+fell from 21.65 to 4.87 MB. Scores are predetermined to isolate the
+cost of averaging. These times exclude validation inference and I/O.
+
+GoAI won 11 of 16 uniform and four of 32 greedy comparisons against
+the fastest tested PyTorch 2.12.1 CPU variant. The largest lead was
+11.79× for uniform averaging of 32 BF16 adapters on eight workers.
+Longer 32-call trials measured 0.128 ms for GoAI and 1.332 ms for
+the fastest PyTorch variant (10.44×). On one worker the same control
+measured 0.411 vs 0.743 ms (1.81×). PyTorch itself ran faster with
+one worker for this control.
+
+Median milliseconds per call over eight alternating rounds of two
+calls. Shape lists tensor count, rows and columns. Accept takes every
+model and alternate rejects every second trial. Tile recomputes each
+trial with the tiled mean. PyTorch uses pre-batched equal shapes and
+the same selection order with FP64 or native running sums. Reuse
+uses a stacked native mean for uniform averaging and reusable trial
+storage for greedy selection. Native precision can round differently.
+
+| Workers | Mode | Type | Models | Shape | Layout | Before | Tile | After | Torch FP64 | Native | Reuse |
+|---:|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | uniform | F16 | 8 | 1 × 1024 × 512 | dense | 24.405 | 0.944 | 0.967 | 1.907 | 0.324 | 1.609 |
+| 1 | accept | F16 | 8 | 1 × 1024 × 512 | dense | 145.839 | 5.763 | 3.785 | 3.011 | 0.581 | 0.572 |
+| 1 | alternate | F16 | 8 | 1 × 1024 × 512 | dense | 105.583 | 3.915 | 2.977 | 3.225 | 0.581 | 0.575 |
+| 1 | uniform | BF16 | 8 | 1 × 1024 × 512 | dense | 23.944 | 0.924 | 0.927 | 2.060 | 1.616 | 1.626 |
+| 1 | accept | BF16 | 8 | 1 × 1024 × 512 | dense | 141.186 | 5.577 | 3.423 | 4.597 | 2.279 | 2.280 |
+| 1 | alternate | BF16 | 8 | 1 × 1024 × 512 | dense | 99.611 | 3.825 | 2.906 | 4.672 | 2.277 | 2.273 |
+| 1 | uniform | F32 | 8 | 1 × 1024 × 512 | dense | 2.306 | 0.960 | 0.951 | 1.893 | 0.610 | 0.976 |
+| 1 | accept | F32 | 8 | 1 × 1024 × 512 | dense | 14.112 | 6.205 | 3.746 | 3.054 | 0.940 | 0.934 |
+| 1 | alternate | F32 | 8 | 1 × 1024 × 512 | dense | 9.678 | 3.634 | 2.657 | 3.185 | 0.941 | 0.941 |
+| 1 | uniform | F64 | 8 | 1 × 1024 × 512 | dense | 2.671 | 1.443 | 1.307 | 1.239 | 1.226 | 2.000 |
+| 1 | accept | F64 | 8 | 1 × 1024 × 512 | dense | 14.513 | 8.836 | 5.263 | 2.059 | 2.023 | 2.117 |
+| 1 | alternate | F64 | 8 | 1 × 1024 × 512 | dense | 9.322 | 4.704 | 3.505 | 2.082 | 1.981 | 2.048 |
+| 1 | uniform | BF16 | 32 | 1 × 4096 × 16 | adapter | 10.926 | 0.427 | 0.415 | 0.894 | 0.791 | 0.766 |
+| 1 | accept | BF16 | 32 | 1 × 4096 × 16 | adapter | 194.696 | 7.422 | 1.593 | 2.184 | 1.194 | 1.170 |
+| 1 | alternate | BF16 | 32 | 1 × 4096 × 16 | adapter | 112.605 | 4.162 | 1.418 | 2.184 | 1.191 | 1.168 |
+| 1 | uniform | F32 | 8 | 1 × 512 × 512 | transpose | 9.308 | 2.725 | 2.616 | 3.179 | 1.697 | 1.768 |
+| 1 | accept | F32 | 8 | 1 × 512 × 512 | transpose | 51.757 | 14.701 | 6.320 | 3.231 | 1.729 | 1.734 |
+| 1 | alternate | F32 | 8 | 1 × 512 × 512 | transpose | 33.814 | 9.232 | 5.120 | 3.249 | 1.732 | 1.733 |
+| 1 | uniform | F64 | 8 | 16 × 128 × 128 | dense | 1.173 | 0.615 | 0.518 | 0.610 | 0.610 | 0.988 |
+| 1 | accept | F64 | 8 | 16 × 128 × 128 | dense | 6.691 | 3.658 | 2.677 | 0.950 | 0.941 | 0.939 |
+| 1 | alternate | F64 | 8 | 16 × 128 × 128 | dense | 4.551 | 2.263 | 1.939 | 0.953 | 0.944 | 0.937 |
+| 1 | uniform | F32 | 3 | 1 × 4096 × 16 | adapter | 0.117 | 0.059 | 0.052 | 0.108 | 0.041 | 0.053 |
+| 1 | accept | F32 | 3 | 1 × 4096 × 16 | adapter | 0.564 | 0.174 | 0.163 | 0.168 | 0.063 | 0.060 |
+| 1 | alternate | F32 | 3 | 1 × 4096 × 16 | adapter | 0.461 | 0.128 | 0.126 | 0.169 | 0.062 | 0.061 |
+| 8 | uniform | F16 | 8 | 1 × 1024 × 512 | dense | 25.487 | 0.296 | 0.298 | 1.968 | 0.606 | 1.231 |
+| 8 | accept | F16 | 8 | 1 × 1024 × 512 | dense | 152.860 | 2.121 | 1.840 | 3.334 | 1.169 | 1.148 |
+| 8 | alternate | F16 | 8 | 1 × 1024 × 512 | dense | 109.336 | 1.788 | 1.792 | 3.357 | 1.154 | 1.112 |
+| 8 | uniform | BF16 | 8 | 1 × 1024 × 512 | dense | 25.061 | 0.270 | 0.268 | 1.810 | 1.169 | 1.250 |
+| 8 | accept | BF16 | 8 | 1 × 1024 × 512 | dense | 147.751 | 2.127 | 1.873 | 3.543 | 1.574 | 1.510 |
+| 8 | alternate | BF16 | 8 | 1 × 1024 × 512 | dense | 104.860 | 1.724 | 1.701 | 3.713 | 1.533 | 1.501 |
+| 8 | uniform | F32 | 8 | 1 × 1024 × 512 | dense | 2.572 | 0.333 | 0.287 | 1.878 | 0.828 | 0.893 |
+| 8 | accept | F32 | 8 | 1 × 1024 × 512 | dense | 15.635 | 2.291 | 2.094 | 3.386 | 1.451 | 1.407 |
+| 8 | alternate | F32 | 8 | 1 × 1024 × 512 | dense | 10.956 | 1.901 | 1.867 | 3.323 | 1.424 | 1.394 |
+| 8 | uniform | F64 | 8 | 1 × 1024 × 512 | dense | 2.808 | 0.555 | 0.575 | 1.141 | 1.249 | 1.408 |
+| 8 | accept | F64 | 8 | 1 × 1024 × 512 | dense | 15.587 | 3.599 | 2.958 | 1.992 | 2.004 | 1.956 |
+| 8 | alternate | F64 | 8 | 1 × 1024 × 512 | dense | 10.095 | 2.634 | 2.423 | 2.038 | 1.952 | 1.946 |
+| 8 | uniform | BF16 | 32 | 1 × 4096 × 16 | adapter | 11.254 | 0.168 | 0.155 | 3.537 | 1.993 | 1.832 |
+| 8 | accept | BF16 | 32 | 1 × 4096 × 16 | adapter | 201.457 | 3.366 | 1.813 | 6.876 | 3.399 | 3.231 |
+| 8 | alternate | BF16 | 32 | 1 × 4096 × 16 | adapter | 116.184 | 2.454 | 1.588 | 7.218 | 3.405 | 3.190 |
+| 8 | uniform | F32 | 8 | 1 × 512 × 512 | transpose | 9.737 | 0.586 | 0.649 | 2.254 | 0.995 | 0.954 |
+| 8 | accept | F32 | 8 | 1 × 512 × 512 | transpose | 54.227 | 4.139 | 2.490 | 3.152 | 1.472 | 1.339 |
+| 8 | alternate | F32 | 8 | 1 × 512 × 512 | transpose | 35.439 | 3.180 | 2.212 | 3.153 | 1.446 | 1.377 |
+| 8 | uniform | F64 | 8 | 16 × 128 × 128 | dense | 0.373 | 0.267 | 0.272 | 0.790 | 0.787 | 0.909 |
+| 8 | accept | F64 | 8 | 16 × 128 × 128 | dense | 2.814 | 1.795 | 1.691 | 1.493 | 1.419 | 1.379 |
+| 8 | alternate | F64 | 8 | 16 × 128 × 128 | dense | 2.273 | 1.362 | 1.462 | 1.489 | 1.440 | 1.347 |
+| 8 | uniform | F32 | 3 | 1 × 4096 × 16 | adapter | 0.129 | 0.050 | 0.058 | 0.477 | 0.236 | 0.292 |
+| 8 | accept | F32 | 3 | 1 × 4096 × 16 | adapter | 0.645 | 0.239 | 0.215 | 0.797 | 0.427 | 0.370 |
+| 8 | alternate | F32 | 3 | 1 × 4096 × 16 | adapter | 0.587 | 0.189 | 0.185 | 0.784 | 0.395 | 0.387 |
+
+Build with Go 1.27.5 and repeat at the baseline with only
+`nn/soup_training_bench_test.go` copied in, writing to `/tmp/before`.
+For the optional tile pilot, disable the accepted-sum cache and pass
+the resulting binary as a third argument. For the longer control, set
+steps to 32, filter subbenchmarks to `^uniform-bf16-32` and expect one
+case per implementation.
+
+```sh
+CGO_ENABLED=0 go test -c -o /tmp/after ./nn
+python3 internal/benchcompare/soup_compare.py /tmp/before /tmp/after
+```
+
+[Checkpoint averaging trials](../internal/benchcompare/leadership/evidence/m2-soup-20270102/timings.csv) · [Long adapter control](../internal/benchcompare/leadership/evidence/m2-soup-20270102/adapter.csv)
+
 ## TIES checkpoint merging on Apple M2 Pro, 2027-01-02
 
 TIES merges fine-tunes by keeping each task's largest changes, electing
